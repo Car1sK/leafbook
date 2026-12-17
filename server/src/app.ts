@@ -1,0 +1,2178 @@
+import { conceptPreview, conceptSelection, forGeneration, withConcepts } from './ai/generation-privacy.js';
+import { LOCAL_PROTOCOL } from './launch.js';
+import { mountComponentInstall } from './http/component-install.js';
+import { randomUUID } from 'node:crypto';
+import { getAnswer } from './storage/answers.js';
+import { MAX_SOURCE_REFS } from './source-limits.js';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import express, { type Express, type Request, type Response } from 'express';
+import { z } from 'zod';
+import {
+  buildAdaptOutlinePrompt,
+  buildAncestorTrail,
+  buildChapterLecturePrompt,
+  buildChapterPartPrompt,
+  buildDiagnosticQuestionsPrompt,
+  buildFeynmanCheckPrompt,
+  buildFollowupPrompt,
+  buildLegacyContinueMainlinePrompt,
+  buildNextChapterPrompt,
+  buildOutlinePrompt,
+  buildTrunkContinuationPrompt,
+  createOutlinePartStreamParser,
+  deriveNodeTitle,
+  getNodeRole,
+  parseAdaptOutlineResponse,
+  parseDiagnosticQuestionsResponse,
+  parseFeynmanResponse,
+  parseNextChapterResponse,
+  parseOutlineResponse,
+} from './ai/prompts.js';
+import { mountSourceFiles, mountSourceUploads } from './http/source-files.js';
+import { discoverAuthoritativeSources } from './ai/source-discovery.js';
+import { selectedSearch } from './ai/web-search.js';
+import { mountQuality } from './http/quality.js';
+import { mountSourceSearch } from './http/source-search.js';
+import { referenceAnchorSchema } from './ai/reference-anchors.js';
+import { previewLocalPath, protectCredentialDirectory, readLocalFileForSource } from './ai/local-files.js';
+import { AIProviderManager, loginUnavailable, ProviderRequestError } from './ai/provider.js';
+import { qualitySession, newQuizChecks } from './ai/quality.js';
+import { checkReviewLesson, localReviewGaps, ReviewDraftError, type ReviewLesson } from './ai/review-lesson.js';
+import { reviewInventory } from './ai/review-materials.js';
+import { buildReviewOutlinePrompt, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
+import { streamTextWithContinuation } from './ai/continuation.js';
+import {
+  cleanExtractedText,
+  chapterSourceBudget,
+  verifyAndSanitizeNodeCitations,
+  assertSourceCapacity,
+  MAX_AUTO_SOURCES_PER_BOOK,
+  MAX_SOURCES_PER_BOOK,
+  extractPdfTextWithMeta,
+  fetchWebSource,
+  MAX_SOURCE_CHARS,
+  type GroundedSourceContext,
+} from './ai/source-context.js';
+import type { ProxyManager } from './http/proxy.js';
+import { apiRequestError, buildLoopbackAllowlist, createLocalApiGuard, localResponseHeaders } from './http/security.js';
+import { mountBookBackup } from './http/book-backup.js';
+import { adaptationSnapshot } from './outline-snapshot.js';
+import { bookForReader, SourceDraftError } from './storage/source-library.js';
+import { BookStore, exportBookMarkdown, MAX_CHAPTERS_PER_BOOK, resolveSourceRefsToIds } from './storage/book-store.js';
+import { SettingsStore } from './storage/settings-store.js';
+import type { AnswerQuality, Book, BookSourceMeta, Chapter, ChapterOutline, KnowledgeNode, NodeCitation, StreamSseEvent } from './types.js';
+
+export interface CreateAppOptions {
+  instanceId?: string;
+  bookStore: BookStore;
+  settingsStore: SettingsStore;
+  aiProvider: AIProviderManager;
+  discoverSourcesImpl?: typeof discoverAuthoritativeSources;
+  searchFetchImpl?: typeof fetch;
+  proxyManager?: ProxyManager;
+  port: number;
+  extraAllowedPorts?: number[];
+  staticWebDir?: string;
+}
+
+const sourceProvenanceSchema = z.enum(['user', 'auto-primary', 'auto-secondary']);
+
+const discoverSourcesSchema = z.object({
+  title: z.string().trim().min(1, '请输入想学习的知识模块标题').max(120),
+  preferredReference: z.string().trim().max(200).optional(),
+});
+
+const modeSchema = z.enum(['deep', 'review', 'fast']);
+const focusSchema = z.string().trim().max(600);
+const refsSchema = z.array(z.string().trim().min(1).max(80)).max(MAX_SOURCE_REFS).optional();
+const chapterInput = z.object({
+  title: z.string().trim().min(1).max(120),
+  summary: z.string().trim().max(400).default(''),
+  keyConcepts: z.array(z.string().trim().max(60)).max(8).default([]),
+});
+
+const addChapterDirectionSchema = z.object({
+  direction: z.string().trim().min(1, '请告诉 AI 想继续往哪个方向讲').max(500),
+});
+
+const initialSourceSchema = z.object({
+  id: z.string().regex(/^(?!S\d+$)[\w-]{1,80}$/).optional(),
+  provenance: sourceProvenanceSchema.optional(),
+  title: z.string().trim().min(1).max(100),
+  kind: z.enum(['text', 'file', 'url']).default('text'),
+  origin: z.string().trim().max(500).optional(),
+  content: z.string().trim().min(1).max(MAX_SOURCE_CHARS + 2000),
+  meta: z
+    .object({
+      docFormat: z.enum(['pdf', 'pptx', 'markdown', 'code', 'text', 'web']).optional(),
+      slideCount: z.number().int().positive().optional(),
+      referencesExcludedCount: z.number().int().nonnegative().optional(),
+      skeletonSummary: z.string().max(20_000).optional(),
+      hasExercises: z.boolean().optional(),
+      authorityLabel: z.string().trim().max(80).optional(),
+      pageCount: z.number().int().positive().optional(),
+      mtimeMs: z.number().optional(),
+      contentHash: z.string().max(64).optional(),
+      lineCount: z.number().int().positive().optional(),
+    })
+    .optional(),
+});
+
+const bookCreationSchema = discoverSourcesSchema.extend({
+  background: z.string().trim().max(400).optional(),
+  goal: z.string().trim().max(400).optional(),
+  focusDirective: focusSchema.optional(),
+  learningMode: modeSchema.optional(),
+  referenceAnchors: z.array(referenceAnchorSchema).max(6).optional(),
+  sources: z.array(initialSourceSchema).max(MAX_SOURCES_PER_BOOK + MAX_AUTO_SOURCES_PER_BOOK)
+    .optional(),
+  sourceDraft: z.object({
+    id: z.string().regex(/^book_[a-f0-9]{32}$/),
+    sourceIds: z.array(z.string().regex(/^src_[a-f0-9]{32}$/)).min(1).max(MAX_SOURCES_PER_BOOK),
+  }).strict().optional(),
+});
+
+const generateOutlineSchema = bookCreationSchema.extend({
+  diagnosticSummary: z.string().trim().max(1200).optional(),
+  diagnostic: z
+    .object({
+      questions: z.array(
+        z.object({
+          id: z.string().min(1).max(32),
+          question: z.string().min(1).max(400),
+          options: z.array(z.string().min(1).max(200)).min(2).max(6),
+          topicTag: z.string().min(1).max(60),
+        }),
+      ),
+      answers: z.array(
+        z.object({
+          questionId: z.string().min(1).max(32),
+          selectedIndex: z.number().int().min(0).max(5),
+          selectedText: z.string().min(1).max(200),
+        }),
+      ),
+      summary: z.string().max(1200),
+      completedAt: z.string().min(1).max(64),
+    })
+    .optional(),
+});
+
+const createManualBookSchema = bookCreationSchema.extend({
+  overview: z.string().trim().max(800).default(''),
+  chapters: z
+    .array(
+      chapterInput.extend({ sourceRefs: refsSchema }),
+    )
+    .min(1)
+    .max(MAX_CHAPTERS_PER_BOOK),
+});
+
+const deleteConfirmationSchema = z.object({
+  confirmed: z.literal(true, { error: '请刷新页面并确认删除范围。' }),
+  version: z.string({ error: '请刷新页面并重新确认删除范围。' }).regex(/^[a-f0-9]{64}$/, '请重新确认删除范围。'),
+});
+
+const updateOutlineSchema = z.object({
+  title: z.string().trim().min(1, '书名不能为空。').max(120).optional(),
+  background: z.string().trim().max(400).optional(),
+  goal: z.string().trim().max(400).optional(),
+  overview: z.string().trim().max(800).optional(),
+  baseOutline: z.string().min(1).optional(),
+  deleteChapters: z.array(deleteConfirmationSchema.extend({
+    id: z.string().trim().min(1).max(80),
+  })).max(MAX_CHAPTERS_PER_BOOK).optional(),
+  chapters: z
+    .array(
+      z.object({
+        sourceRefs: refsSchema,
+        id: z.string().trim().min(1).max(80).optional(),
+        title: z.string().trim().min(1, '章节标题不能为空。').max(120),
+        summary: z.string().trim().max(400).default(''),
+        keyConcepts: z.array(z.string().trim().max(60)).max(8).optional(),
+      }),
+    )
+    .min(1, '至少保留一章。')
+    .max(MAX_CHAPTERS_PER_BOOK, `每本书最多 ${MAX_CHAPTERS_PER_BOOK} 章。`)
+    .optional(),
+});
+
+const askFollowupSchema = z.object({
+  concepts: conceptSelection.optional(),
+  question: z.string().trim().min(1, '请输入追问内容').max(2000),
+  role: z.enum(['trunk', 'leaf']).optional(),
+  branchStyle: z.enum(['child', 'divergent']).optional(),
+  customTitle: z.string().trim().max(80).optional(),
+  anchor: z
+    .object({
+      quote: z.string().trim().min(1).max(800),
+      prefix: z.string().max(200).default(''),
+      suffix: z.string().max(200).default(''),
+      termClick: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+const patchNodeSchema = z
+  .object({
+    title: z.string().trim().min(1, '标题不能为空').max(80).optional(),
+    mastery: z.enum(['digesting', 'mastered']).optional(),
+    kind: z.enum(['trunk', 'leaf']).optional(),
+    branchStyle: z.enum(['child', 'divergent']).optional(),
+    parentId: z.string().trim().min(1).max(80).optional(),
+  })
+  .refine(
+    (v) =>
+      v.title !== undefined ||
+      v.mastery !== undefined ||
+      v.kind !== undefined ||
+      v.branchStyle !== undefined ||
+      v.parentId !== undefined,
+    {
+      message: '请提供要更新的字段。',
+    },
+  );
+
+const feynmanCheckSchema = z.object({
+  explanation: z.string().trim().min(2, '请先用自己的话写几句理解').max(2000),
+});
+
+const addSourceSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('text'),
+    title: z.string().trim().min(1, '请输入资料标题').max(100),
+    content: z.string().trim().min(10, '资料内容太短，请至少输入 10 个字').max(MAX_SOURCE_CHARS + 2000),
+  }),
+  z.object({
+    kind: z.literal('file'),
+    fileName: z.string().trim().min(1).max(200),
+    title: z.string().trim().max(100).optional(),
+    content: z.string().max(MAX_SOURCE_CHARS + 2000).optional(),
+    base64Pdf: z.string().max(42_000_000).optional(),
+  }),
+  z.object({
+    kind: z.literal('url'),
+    url: z.string().trim().min(8, '请输入完整的网页链接').max(500),
+    title: z.string().trim().max(100).optional(),
+  }),
+  z.object({
+    kind: z.literal('local-file'),
+    filePath: z.string().trim().min(2, '请输入完整的本地文件路径').max(600),
+    title: z.string().trim().max(100).optional(),
+  }),
+]);
+
+const extractStandaloneFileSchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  base64Pdf: z.string().min(16).max(42_000_000),
+});
+
+const localFilePreviewSchema = z.object({
+  path: z.string().trim().min(1, '请输入本地文件或文件夹路径').max(600),
+});
+
+const diagnosticQuestionsSchema = z.object({
+  title: z.string().trim().min(1, '请先输入学习主题').max(120),
+  background: z.string().trim().max(400).optional(),
+  goal: z.string().trim().max(400).optional(),
+  bookId: z.string().trim().max(80).optional(),
+});
+
+const adaptOutlineSchema = z.object({
+  diagnosticAnswers: z
+    .array(
+      z.object({
+        questionId: z.string().min(1).max(32),
+        question: z.string().min(1).max(400),
+        topicTag: z.string().min(1).max(60),
+        selectedIndex: z.number().int().min(0).max(5),
+        selectedText: z.string().min(1).max(200),
+      }),
+    )
+    .max(6)
+    .optional(),
+  questions: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(32),
+        question: z.string().min(1).max(400),
+        options: z.array(z.string().min(1).max(200)).min(2).max(6),
+        topicTag: z.string().min(1).max(60),
+      }),
+    )
+    .max(6)
+    .optional(),
+  userNote: z.string().trim().max(800).optional(),
+});
+
+const quizAttemptSchema = z.object({
+  turnId: z.string().min(1).max(80).optional(),
+  version: z.number().int().positive().optional(),
+  chapterId: z.string().trim().min(1).max(80),
+  nodeId: z.string().trim().min(1).max(80),
+  questionHash: z.string().trim().min(4).max(80),
+  questionText: z.string().trim().min(1),
+  options: z.array(z.string().trim().min(1)).min(2).max(8),
+  selectedIndex: z.number().int(),
+  correctIndex: z.number().int(),
+  explanation: z.string().trim().optional(),
+  concept: z.string().trim().max(800).optional(),
+});
+
+const rateReviewCardSchema = z.object({
+  rating: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+});
+
+const learningModeSchema = z.object({
+  learningMode: modeSchema,
+});
+
+const updateProviderSchema = z.object({
+  providerMode: z.enum(['chatgpt', 'api-key']).optional(),
+  chatgptModel: z.string().trim().max(160).optional(),
+  apiKeyModel: z.string().trim().max(160).optional(),
+  theme: z.string().trim().max(40).optional(),
+});
+
+const updateProxySchema = z.object({
+  proxyMode: z.enum(['system', 'custom', 'direct']),
+  proxyUrl: z.string().trim().max(300).optional(),
+});
+
+const saveApiKeySchema = z.object({
+  localOllama: z.boolean().optional(),
+  baseUrl: z.string().trim().min(1, '请输入 API 地址').max(300),
+  model: z.string().trim().min(1, '请输入模型名称').max(160),
+  apiKey: z.string().trim().max(500).optional(),
+});
+
+const testApiKeySchema = z.object({
+  localOllama: z.boolean().optional(),
+  baseUrl: z.string().trim().max(300).optional(),
+  model: z.string().trim().max(160).optional(),
+  apiKey: z.string().trim().max(500).optional(),
+});
+
+const signInSchema = z.object({
+  newProfile: z.boolean().optional(),
+  profileId: z.string().trim().max(100).optional(),
+  reconsent: z.boolean().optional(),
+  label: z.string().trim().max(100).optional(),
+});
+
+function writeSse(res: Response, event: StreamSseEvent): void {
+  if (res.writableEnded) return;
+  res.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function sendHttpError(res: Response, error: unknown): void {
+  if (error instanceof SourceDraftError) {
+    res.status(error.code === 'draft_expired' ? 410 : 409).json({
+      error: { code: error.code, message: error.message, retryable: false },
+    });
+    return;
+  }
+  if (error instanceof z.ZodError) {
+    res.status(400).json({
+      error: {
+        code: 'validation_error',
+        message: error.issues[0]?.message ?? '请求参数无效。',
+        retryable: false,
+      },
+    });
+    return;
+  }
+  if (error instanceof ProviderRequestError) {
+    res.status(error.status ?? 502).json({
+      error: {
+        code: error.code,
+        message: error.message,
+        retryable: error.retryable,
+      },
+    });
+    return;
+  }
+  if (error instanceof Error) {
+    const status = error.message.includes('找不到') ? 404 : 400;
+    res.status(status).json({
+      error: {
+        code: status === 404 ? 'not_found' : 'bad_request',
+        message: error.message,
+        retryable: false,
+      },
+    });
+    return;
+  }
+  res.status(500).json({
+    error: {
+      code: 'internal_error',
+      message: '服务器内部错误，请重试。',
+      retryable: true,
+    },
+  });
+}
+
+function formatStreamError(error: unknown): { code: string; message: string; retryable: boolean } {
+  if (error instanceof ProviderRequestError) {
+    return { code: error.code, message: error.message, retryable: error.retryable };
+  }
+  if (error instanceof Error) {
+    return { code: 'stream_error', message: error.message, retryable: true };
+  }
+  return { code: 'stream_error', message: '生成过程出现未知错误，请重试。', retryable: true };
+}
+
+export function createApp(options: CreateAppOptions): Express {
+  const { bookStore, settingsStore, aiProvider, proxyManager } = options;
+  if (settingsStore?.secretDir) protectCredentialDirectory(settingsStore.secretDir);
+  const app = express();
+  app.disable('x-powered-by');
+
+  async function prepareGroundedSourcesForBook(
+    book: Book,
+    queryText: string,
+    chapter?: Chapter,
+    usage: { maxChars?: number; lesson?: boolean; question?: string } = {},
+  ): Promise<{ book: Book; grounded: GroundedSourceContext }> {
+    let activeBook = book;
+    if (book.sources?.some(s => s.kind === 'local-file' && s.origin)) {
+      const refreshed = await bookStore.refreshStaleLocalSources(book.id).catch(() => ({ book, refreshedIds: [] }));
+      activeBook = refreshed.book;
+    }
+    const budget = usage.maxChars ?? chapterSourceBudget(activeBook);
+    const grounded = await bookStore.groundSources(
+      activeBook,
+      queryText,
+      budget,
+      chapter?.sourceRefs,
+      chapter?.summary,
+      usage.lesson ? chapter?.outline?.review : undefined,
+      usage.question,
+    );
+    return { book: activeBook, grounded };
+  }
+
+  const activeStreams = new Map<string, { token: string; controller: AbortController }>();
+
+  const streamKey = (bookId: string, chapterId: string, nodeId: string) => `${bookId}:${chapterId}:${nodeId}`;
+
+  const abortStream = (key: string) => {
+    const existing = activeStreams.get(key);
+    if (existing) {
+      existing.controller.abort();
+      activeStreams.delete(key);
+    }
+  };
+
+  const abortBookStreams = (bookId: string) => {
+    const prefix = `${bookId}:`;
+    for (const [key, entry] of activeStreams.entries()) {
+      if (key.startsWith(prefix)) {
+        entry.controller.abort();
+        activeStreams.delete(key);
+      }
+    }
+  };
+
+  // Guard all /api endpoints against DNS rebinding and cross-origin access
+  const allowlist = buildLoopbackAllowlist(options.port, options.extraAllowedPorts);
+  app.use(localResponseHeaders);
+  app.use('/api', createLocalApiGuard(allowlist));
+  mountComponentInstall(app, aiProvider, sendHttpError);
+  mountBookBackup(app, bookStore, sendHttpError);
+  mountSourceUploads(app, bookStore, sendHttpError);
+  app.use('/api', express.json({ limit: '16mb' }));
+  app.use('/api/auth/chatgpt', (_req, res, next) => {
+    if (aiProvider.loginAvailable === false) return sendHttpError(res, loginUnavailable());
+    next();
+  });
+  mountSourceSearch(app, options, sendHttpError);
+  mountQuality(app, options, sendHttpError);
+
+  // --- Health ---
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, app: 'study-book', protocol: LOCAL_PROTOCOL, instanceId: options.instanceId });
+  });
+
+  // --- Settings & Auth ---
+  app.get('/api/settings', async (_req, res) => {
+    try {
+      res.json(await aiProvider.getPublicSettings());
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.put('/api/settings/provider', async (req, res) => {
+    try {
+      const body = updateProviderSchema.parse(req.body ?? {});
+      if (aiProvider.loginAvailable === false && (body.providerMode === 'chatgpt' || body.chatgptModel !== undefined)) {
+        throw loginUnavailable();
+      }
+      await settingsStore.updateSettings(body);
+      res.json(await aiProvider.getPublicSettings());
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.put('/api/settings/proxy', async (req, res) => {
+    try {
+      const body = updateProxySchema.parse(req.body ?? {});
+      await settingsStore.updateSettings({
+        proxyMode: body.proxyMode,
+        ...(body.proxyUrl !== undefined ? { proxyUrl: body.proxyUrl } : {}),
+      });
+      if (proxyManager) {
+        const proxy = await settingsStore.resolveProxy();
+        await proxyManager.configure(proxy.proxyMode, proxy.proxyUrl, { forceRefresh: true, warning: proxy.warning });
+      }
+      res.json(await aiProvider.getPublicSettings());
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.put('/api/settings/apikey', async (req, res) => {
+    try {
+      const body = saveApiKeySchema.parse(req.body ?? {});
+      const apiKey = await settingsStore.saveApiKeyConfig(body);
+      res.json({ apiKey, settings: await aiProvider.getPublicSettings() });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.delete('/api/settings/apikey', async (_req, res) => {
+    try {
+      const apiKey = await settingsStore.deleteApiKey();
+      res.json({ apiKey, settings: await aiProvider.getPublicSettings() });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/settings/apikey/test', async (req, res) => {
+    try {
+      const body = testApiKeySchema.parse(req.body ?? {});
+      const result = await aiProvider.testApiKeyConnection(body);
+      res.json(result);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/settings/apikey/models', async (req, res) => {
+    try {
+      const body = testApiKeySchema.parse(req.body ?? {});
+      const models = await aiProvider.listApiKeyModels(body);
+      res.json({ models });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/settings/apikey/models', async (_req, res) => {
+    try {
+      const models = await aiProvider.listApiKeyModels();
+      res.json({ models });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/auth/chatgpt/signin', async (req, res) => {
+    try {
+      const body = signInSchema.parse(req.body ?? {});
+      const result = await aiProvider.signInChatGPT(body);
+      res.json({
+        ...(result.authUrl ? { authUrl: result.authUrl } : {}),
+        session: result.session,
+        settings: await aiProvider.getPublicSettings(),
+      });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/auth/chatgpt/cancel', (_req, res) => {
+    aiProvider.cancelChatGPTSignIn();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/chatgpt/disconnect', async (_req, res) => {
+    try {
+      const session = await aiProvider.disconnectChatGPT();
+      res.json({ session, settings: await aiProvider.getPublicSettings() });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/auth/chatgpt/profile', async (req, res) => {
+    try {
+      const { profileId } = z.object({ profileId: z.string().trim().min(1) }).parse(req.body ?? {});
+      const session = await aiProvider.selectChatGPTProfile(profileId);
+      res.json({ session, settings: await aiProvider.getPublicSettings() });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/auth/chatgpt/models', async (_req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const models = await aiProvider.listChatGPTModels(controller.signal);
+      res.json({ models });
+    } catch (error) {
+      sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  // --- Books & Outlines ---
+  app.get('/api/books', async (_req, res) => {
+    try {
+      res.json({ books: await bookStore.listBooks() });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/books/example', async (_req, res) => {
+    try {
+      const book = await bookStore.openExample('requested');
+      if (!book) throw new Error();
+      res.json({ book });
+    } catch {
+      res.status(503).json({error: {code: 'example_unavailable', message: '示例书未能打开。请检查下载的 examples/bounds 文件和书库写入权限。'}});
+    }
+  });
+
+  app.get('/api/books/:bookId', async (req, res) => {
+    try {
+      const book = await bookStore.getBook(req.params.bookId, 'summary');
+      if (!book) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      res.set('Cache-Control', 'no-store').json({ book });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/books', async (req, res) => {
+    try {
+      const body = createManualBookSchema.parse(req.body ?? {});
+      const book = await bookStore.createBook(body);
+      res.status(201).json({ book: bookForReader(book) });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/books/diagnostic-questions', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = diagnosticQuestionsSchema.parse(req.body ?? {});
+      const existingBook = body.bookId ? await bookStore.getBook(body.bookId, 'summary') : undefined;
+      const prompt = buildDiagnosticQuestionsPrompt({
+        title: body.title,
+        background: body.background ?? existingBook?.background,
+        goal: body.goal ?? existingBook?.goal,
+        chapters: existingBook?.chapters.map((c) => ({ title: c.title, summary: c.summary })),
+      });
+      const result = await aiProvider.streamText({
+        instructions: prompt.instructions,
+        messages: prompt.messages,
+        signal: controller.signal,
+      });
+      const questions = parseDiagnosticQuestionsResponse(result.text);
+      res.json({ questions, modelUsed: result.modelUsed, providerUsed: result.providerUsed });
+    } catch (error) {
+      sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.post('/api/books/discover-sources', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => { if (!res.writableEnded) controller.abort(); };
+    res.on('close', onClose);
+    try {
+      const body = discoverSourcesSchema.parse(req.body ?? {});
+      await options.proxyManager?.refresh().catch(() => undefined);
+      const discover = options.discoverSourcesImpl ?? discoverAuthoritativeSources;
+      const result = await discover({ ...body, aiProvider, signal: controller.signal,
+        supplementalSearch: await selectedSearch(settingsStore, aiProvider, options.searchFetchImpl) });
+      if (!controller.signal.aborted) res.json(result);
+    } catch (error) {
+      if (!controller.signal.aborted) sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.post('/api/books/generate-outline', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = generateOutlineSchema.parse(req.body ?? {});
+      const staged = body.sourceDraft ? await bookStore.readDraft(body.sourceDraft, body.learningMode==='review') : [];
+      const inputs = [...staged, ...(body.sources ?? [])];
+      assertSourceCapacity(inputs);
+      const request = { ...body, sources: inputs };
+      const inventory = body.learningMode === 'review' ? reviewInventory(request) : undefined;
+      const prompt = inventory ? buildReviewOutlinePrompt(request,inventory) : buildOutlinePrompt({
+        referenceAnchors: body.referenceAnchors,
+        preferredReference: body.preferredReference,
+        focusDirective: body.focusDirective,
+        learningMode: body.learningMode,
+        title: body.title,
+        background: body.background,
+        goal: body.goal,
+        diagnosticSummary: body.diagnosticSummary ?? body.diagnostic?.summary,
+        sources: inputs,
+      });
+      const result = await aiProvider.streamText({
+        instructions: prompt.instructions,
+        messages: prompt.messages,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const parsed = parseOutlineResponse(result.text, inventory);
+      const book = await bookStore.createBook({
+        title: body.title,
+        background: body.background,
+        goal: body.goal,
+        overview: parsed.overview,
+        referenceAnchors: body.referenceAnchors ?? parsed.referenceAnchors,
+        learningMode: body.learningMode ?? 'deep',
+        focusDirective: body.focusDirective,
+        diagnostic: body.diagnostic,
+        sourceDraft: body.sourceDraft,
+        sources: body.sources?.map((s) => ({ ...s, content: cleanExtractedText(s.content) })),
+        chapters: parsed.chapters,
+      });
+      res.status(201).json({ book: bookForReader(book), modelUsed: result.modelUsed, providerUsed: result.providerUsed });
+    } catch (error) {
+      sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.patch('/api/books/:bookId/focus-directive', async (req, res) => {
+    try {
+      const { focusDirective } = z.object({ focusDirective: focusSchema }).parse(req.body);
+      res.json({ book: await bookStore.setBookFocusDirective(req.params.bookId, focusDirective) });
+    } catch (error) { sendHttpError(res, error); }
+  });
+
+  app.post('/api/books/:bookId/chapters', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const { direction } = addChapterDirectionSchema.parse(req.body ?? {});
+      const existing = await bookStore.getBookForPlanning(req.params.bookId);
+      if (!existing) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      if (existing.chapters.length >= MAX_CHAPTERS_PER_BOOK) {
+        res.status(400).json({
+          error: { code: 'chapter_limit_reached', message: `单本书最多支持 ${MAX_CHAPTERS_PER_BOOK} 个章节。`, retryable: false },
+        });
+        return;
+      }
+      const prompt = buildNextChapterPrompt(existing, direction);
+      const result = await aiProvider.streamText({
+        instructions: prompt.instructions,
+        messages: prompt.messages,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const parsed = parseNextChapterResponse(result.text);
+      const resolvedRefs = parsed.sourceRefs
+        ? resolveSourceRefsToIds(parsed.sourceRefs, existing.sources, true)
+        : undefined;
+      const appended = await bookStore.appendChapter(existing.id, {
+        title: parsed.title,
+        summary: parsed.summary,
+        keyConcepts: parsed.keyConcepts,
+        ...(resolvedRefs ? { sourceRefs: resolvedRefs } : {}),
+      });
+      res.status(201).json({ ...appended, modelUsed: result.modelUsed, providerUsed: result.providerUsed });
+    } catch (error) {
+      if (!controller.signal.aborted) sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.patch('/api/books/:bookId/learning-mode', async (req, res) => {
+    try {
+      const { learningMode } = learningModeSchema.parse(req.body ?? {});
+      const book = await bookStore.setBookLearningMode(req.params.bookId, learningMode);
+      res.json({ book });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/books/:bookId/outline/adapt', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = adaptOutlineSchema.parse(req.body ?? {});
+      const existing = await bookStore.getBookForPlanning(req.params.bookId);
+      if (!existing) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      const prompt = buildAdaptOutlinePrompt({
+        book: existing,
+        diagnosticAnswers: body.diagnosticAnswers,
+        userNote: body.userNote,
+      });
+      const result = await aiProvider.streamText({
+        instructions: prompt.instructions,
+        messages: prompt.messages,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const rawOps = parseAdaptOutlineResponse(result.text, existing);
+      // Resolve positional S# indices against the exact source list shown to the model before saving,
+      // preventing concurrent source deletion from silently shifting bindings onto another source.
+      const ops = {
+        ...rawOps,
+        updates: rawOps.updates.map((upd) => ({
+          ...upd,
+          ...(upd.sourceRefs ? { sourceRefs: resolveSourceRefsToIds(upd.sourceRefs, existing.sources, true) } : {}),
+        })),
+        inserts: rawOps.inserts.map((ins) => ({
+          ...ins,
+          ...(ins.sourceRefs ? { sourceRefs: resolveSourceRefsToIds(ins.sourceRefs, existing.sources, true) } : {}),
+        })),
+      };
+      const diagnostic = body.diagnosticAnswers?.length && body.questions?.length
+        ? {
+            questions: body.questions,
+            answers: body.diagnosticAnswers.map(({questionId, selectedIndex, selectedText}) => ({
+              questionId, selectedIndex, selectedText,
+            })),
+            summary: ops.summary,
+            completedAt: new Date().toISOString(),
+          }
+        : undefined;
+      const updatedBook = await bookStore.adaptOutlineNonDestructive(existing.id, ops, {
+        basePlan: adaptationSnapshot(existing), diagnostic,
+      });
+      res.json({ book: updatedBook, summary: ops.summary, ops });
+    } catch (error) {
+      sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.patch('/api/books/:bookId/outline', async (req, res) => {
+    try {
+      const body = updateOutlineSchema.parse(req.body ?? {});
+      const book = await bookStore.updateOutline(req.params.bookId, body);
+      for (const chapter of body.deleteChapters ?? []) {
+        const prefix = streamKey(book.id, chapter.id, '');
+        for (const key of activeStreams.keys()) {
+          if (key.startsWith(prefix)) abortStream(key);
+        }
+      }
+      res.json({ book });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.delete('/api/books/:bookId', async (req, res) => {
+    try {
+      abortBookStreams(req.params.bookId);
+      const deleted = await bookStore.deleteBook(req.params.bookId);
+      if (!deleted) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/books/:bookId/export.md', async (req, res) => {
+    try {
+      const book = await bookStore.getBook(req.params.bookId, 'summary');
+      if (!book) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      const markdown = exportBookMarkdown(book);
+      const safeName = encodeURIComponent(`${book.title}.md`);
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="book.md"; filename*=UTF-8''${safeName}`);
+      res.send(markdown);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const bookId = typeof req.query.bookId === 'string' && req.query.bookId.trim() ? req.query.bookId.trim() : undefined;
+      const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+      const hits = q ? await bookStore.searchNodes(q, { ...(bookId ? { bookId } : {}), limit: Number.isFinite(limit) ? limit : 20 }) : [];
+      res.json({ hits });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  // --- Quiz Attempts, FSRS Spaced Review & Cross-Book Learner Profile ---
+  app.post('/api/books/:bookId/quiz-attempts', async (req, res) => {
+    try {
+      const body = quizAttemptSchema.parse(req.body ?? {});
+      const attempt = await bookStore.saveQuizAttempt({
+        bookId: req.params.bookId,
+        ...body,
+      });
+      res.status(201).json({ attempt });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/books/:bookId/quiz-answers', async (req, res) => {
+    try {
+      res.json({ answers: await bookStore.latestQuizAnswers(req.params.bookId) });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/books/:bookId/quiz-attempts', async (req, res) => {
+    try {
+      const nodeId = typeof req.query.nodeId === 'string' && req.query.nodeId.trim() ? req.query.nodeId.trim() : undefined;
+      const attempts = await bookStore.listQuizAttempts(req.params.bookId, nodeId);
+      res.json({ attempts });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/review/due', async (req, res) => {
+    try {
+      await bookStore.listBooks(); // ensure migration ran
+      const bookId = typeof req.query.bookId === 'string' && req.query.bookId.trim() ? req.query.bookId.trim() : undefined;
+      const capRaw = typeof req.query.cap === 'string' ? Number(req.query.cap) : undefined;
+      const summary = bookStore.reviewEngine.getDueSummary({
+        ...(bookId ? { bookId } : {}),
+        ...(capRaw && Number.isFinite(capRaw) ? { dailyCap: capRaw } : {}),
+      });
+      res.json(summary);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/review/:cardId/rate', async (req, res) => {
+    try {
+      const { rating } = rateReviewCardSchema.parse(req.body ?? {});
+      const result = bookStore.reviewEngine.rateCard(req.params.cardId, rating);
+      res.json(result);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/review/export-anki.tsv', async (req, res) => {
+    try {
+      await bookStore.listBooks();
+      const bookId = typeof req.query.bookId === 'string' && req.query.bookId.trim() ? req.query.bookId.trim() : undefined;
+      const tsv = bookStore.reviewEngine.exportAnkiTsv(bookId);
+      res.setHeader('Content-Type', 'text/tab-separated-values; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="study-book-anki.tsv"');
+      res.send(tsv);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/books/:bookId/concepts', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control','no-store');
+      res.json(await conceptPreview(aiProvider, bookStore.reviewEngine, req.params.bookId));
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.get('/api/profile/learner', async (req, res) => {
+    try {
+      await bookStore.listBooks();
+      const bookId = typeof req.query.bookId === 'string' ? req.query.bookId.trim() : undefined;
+      const profile = bookStore.reviewEngine.getCrossBookProfile(bookId);
+      res.json(profile);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  function collectUnmasteredQuestionSignals(chapter: Chapter, trunkNodeIds: string[]): string[] {
+    const signals: string[] = [];
+    const seen = new Set<string>();
+    const visitLeaves = (parentId: string) => {
+      const parent = chapter.nodes[parentId];
+      if (!parent) return;
+      for (const cid of parent.childrenIds) {
+        const child = chapter.nodes[cid];
+        if (!child || child.branchStyle === 'divergent' || getNodeRole(child) !== 'leaf') continue;
+        if (child.mastery !== 'mastered') {
+          const label = (child.question?.trim() || child.title.trim()).slice(0, 80);
+          if (label && !seen.has(label)) {
+            seen.add(label);
+            signals.push(label);
+          }
+        }
+        visitLeaves(child.id);
+      }
+    };
+    for (const tid of trunkNodeIds) {
+      if (!buildAncestorTrail(chapter, tid).some(node => node.branchStyle === 'divergent')) visitLeaves(tid);
+    }
+    return signals.slice(-5);
+  }
+
+  function getRemainingSyllabusParts(chapter: Chapter): Array<{ index: number; title: string; goal: string }> {
+    if (!chapter.outline?.parts) return [];
+    return chapter.outline.parts
+      .filter((p) => !p.nodeId || chapter.nodes[p.nodeId]?.status !== 'ready')
+      .map((p) => ({ index: p.index, title: p.title, goal: p.goal }));
+  }
+
+  function hasLaterParts(chapter: Chapter): boolean {
+    return Boolean(chapter.outline?.parts.slice(1).some(p => p.nodeId && Object.hasOwn(chapter.nodes, p.nodeId)));
+  }
+
+  type GenerationPrompt = {
+    instructions: string;
+    messages: { role: 'user' | 'assistant' | 'developer'; content: string }[];
+    availableCitations: NodeCitation[];
+    evidence: string;
+    review?: ReviewLesson;
+    planOutline?: boolean;
+    replaceOutline?: boolean;
+    retrofitPrefixNodes?: Array<{ id: string; title: string }>;
+  };
+
+  async function chapterPrompt(book: Book, chapter: Chapter, keep: boolean) {
+    const { book: active, grounded } = await prepareGroundedSourcesForBook(
+      book,
+      [chapter.title, chapter.summary, ...chapter.keyConcepts].join(' '),
+      chapter,
+      { lesson: keep },
+    );
+    const learnerProfile = bookStore.reviewEngine.getBookProfile(book.id);
+    const prompt =
+      keep && chapter.outline?.parts.length
+        ? buildChapterPartPrompt({
+            book: active,
+            chapter,
+            outline: chapter.outline,
+            partIndex: 0,
+            priorPartNodes: [],
+            groundedSources: grounded,
+            learnerProfile,
+          })
+        : buildChapterLecturePrompt(active, chapter, { groundedSources: grounded, learnerProfile });
+    return { ...prompt, planOutline: active.learningMode !== 'fast' && !keep, replaceOutline: !keep };
+  }
+
+  async function runNodeStream<T extends { node: KnowledgeNode; chapter: Chapter; alreadyReady?: boolean; turnId?: string; resume?: boolean }>(
+    res: Response,
+    bookId: string,
+    chapterId: string,
+    prepare: (chapter: Chapter, book: Book) => T,
+    buildPrompt: (book: Book, job: T) => Promise<GenerationPrompt>,
+    concepts?: z.infer<typeof conceptSelection>,
+  ): Promise<void> {
+    const token = randomUUID();
+    const { book, result: job } = await bookStore.prepareGeneration(bookId, chapterId, (chapter, book) => {
+      const job = prepare(chapter,book);
+      if (job.alreadyReady) return job;
+
+      // 有原稿时只占用生成编号，预览只通过流发送。首次生成才向正文写检查点。
+      const { node, turnId } = job;
+      if (job.resume) {
+        const source = getAnswer(node, turnId);
+        if (source.status !== 'error' || !source.content.trim() || node.generationToken) {
+          throw new ProviderRequestError('invalid_resume', '只有已中断且保留了正文的回答才能接着写。', false, 409);
+        }
+      }
+      if (node.generationToken && (turnId || node.turns?.length)) {
+        throw new ProviderRequestError('generation_busy', '本节点正在回答，请稍候。', false, 409);
+      }
+      node.generationToken = token;
+      if (turnId) {
+        const turn = getAnswer(node, turnId);
+        if (!turn.content.trim()) {
+          turn.status = 'streaming';
+          delete turn.errorMessage;
+        }
+        return job;
+      }
+      if (!node.content.trim()) {
+        node.status = 'streaming';
+        delete node.errorMessage;
+        if (node.parentId === null) {
+          chapter.status = 'generating';
+          delete chapter.errorMessage;
+        }
+        chapter.updatedAt = node.updatedAt = new Date().toISOString();
+      } else if (node.status === 'streaming') {
+        // 新请求接手了尚未结束的首次生成，保住已写入的片段。
+        node.status = 'error';
+        node.errorMessage = '上次生成未完成，已保留生成的片段。';
+        if (node.parentId === null) {
+          chapter.status = 'error';
+          chapter.errorMessage = node.errorMessage;
+        }
+      }
+      return job;
+    });
+    const { node: initialNode, chapter: initialChapter } = job;
+    if (job.alreadyReady) {
+      res.json({ chapter: initialChapter, node: initialNode });
+      return;
+    }
+
+    const nodeId = initialNode.id;
+    const turnId = job.turnId;
+    const isRootLecture = !turnId && initialNode.parentId === null;
+    const defaultTitle = isRootLecture
+      ? initialChapter.outline?.parts[0]?.title ?? initialChapter.title
+      : initialNode.title;
+    const canRetitle = (node: KnowledgeNode) => node.title === initialNode.title && node.title === defaultTitle;
+    const original = getAnswer(initialNode, turnId);
+    const rewriting = original.status !== 'streaming';
+    const key = streamKey(bookId, chapterId, nodeId);
+    abortStream(key);
+    const controller = new AbortController();
+    activeStreams.set(key, { token, controller });
+    const { signal } = controller;
+    const onClientDisconnect = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClientDisconnect);
+
+    // 资料准备和模型等待都可能没有回包。即使上游忽略取消，也要及时释放本次请求。
+    const timeout = setTimeout(() => controller.abort(
+      new ProviderRequestError('timeout', '等待生成超时，请重试。', true),
+    ), 180_000);
+    timeout.unref();
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason instanceof ProviderRequestError
+        ? signal.reason : new ProviderRequestError('cancelled', '已停止生成。', false)), { once: true });
+    });
+    const seed = job.resume ? verifyAndSanitizeNodeCitations(original.content, original.citations ?? []).sanitizedMarkdown : '';
+    let partialContent = seed;
+    let available: NodeCitation[] = [];
+    let lastCheckpointedLen = 0;
+    let checkpointTimer: NodeJS.Timeout | undefined;
+    let capturedOutline: ChapterOutline | undefined;
+    let capturedLinks: Array<{ nodeId: string; outlinePartId: string; title?: string }> = [];
+
+    const applyOutlineLinksInChapter = (chapter: Chapter) => {
+      if (!capturedOutline) return;
+      chapter.outline = capturedOutline;
+      for (const link of capturedLinks) {
+        const target = chapter.nodes[link.nodeId];
+        if (!target) continue;
+        target.outlinePartId = link.outlinePartId;
+        if (link.title && canRetitle(target)) target.title = link.title;
+      }
+    };
+
+    const sendOutline = () => {
+      if (!capturedOutline) return;
+      const link = capturedLinks.find(item => item.nodeId === nodeId);
+      writeSse(res, {
+        type: 'outline', chapterId, outline: capturedOutline, rootNodeId: nodeId,
+        rootNodeTitle: link?.title, outlinePartId: link?.outlinePartId, nodeOutlineLinks: capturedLinks,
+      });
+    };
+
+    const terminalState = (chapter: Chapter, node: KnowledgeNode) => ({
+      node, chapterStatus: chapter.status, chapterErrorMessage: chapter.errorMessage,
+      ...(isRootLecture ? { outline: chapter.outline ?? null } : {}),
+    });
+
+    try {
+      if (res.destroyed) controller.abort();
+      // Switching study mode or asking for a detailed derivation only changes the
+      // lecture on successful regeneration. A cancelled rewrite must keep its old guide.
+      const changeFormat = isRootLecture && !job.resume && initialChapter.outline?.review &&
+        !requestsCompactReview(book,initialChapter);
+      const prompt:GenerationPrompt = await Promise.race([
+        changeFormat ? chapterPrompt(book,{...initialChapter,outline:undefined},false) : buildPrompt(book, job),
+        cancelled,
+      ]);
+      signal.throwIfAborted();
+      const { retrofitPrefixNodes } = prompt;
+      available = prompt.availableCitations;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      const preview = structuredClone(initialNode);
+      const pending = getAnswer(preview, turnId);
+      delete pending.quality;
+      pending.content = seed;
+      pending.status = 'streaming';
+      delete pending.errorMessage;
+      if (!seed) delete pending.citations;
+      writeSse(res, { type:'started', nodeId, chapterId, turnId, node:preview });
+
+      const emitBody = (delta: string) => {
+        partialContent += delta;
+        writeSse(res, { type: 'delta', nodeId, turnId, delta });
+      };
+      const splitter = createOutlinePartStreamParser(initialChapter, {
+        learningMode: book.learningMode,
+        onOutline: (parsedOutline) => {
+          if (!prompt.planOutline) return;
+          if (retrofitPrefixNodes && retrofitPrefixNodes.length > 0) {
+            const prefixParts = retrofitPrefixNodes.map((pn, idx) => ({
+              id: `part_${idx + 1}`,
+              index: idx + 1,
+              title: pn.title,
+              goal: idx === 0 ? initialChapter.summary || pn.title : pn.title,
+              nodeId: pn.id,
+            }));
+            const offset = prefixParts.length;
+            const remainingParts = parsedOutline.parts.slice(0, 3).map((rp, idx) => ({
+              id: `part_${offset + idx + 1}`,
+              index: offset + idx + 1,
+              title: rp.title,
+              goal: rp.goal,
+              ...(idx === 0 ? { nodeId } : {}),
+            }));
+            capturedOutline = {
+              createdAt: parsedOutline.createdAt,
+              parts: [...prefixParts, ...remainingParts],
+            };
+            capturedLinks = [
+              ...prefixParts.map((pp) => ({ nodeId: pp.nodeId!, outlinePartId: pp.id })),
+              ...(remainingParts[0]
+                ? [{ nodeId, outlinePartId: remainingParts[0].id, title: remainingParts[0].title }]
+                : []),
+            ];
+          } else {
+            if (parsedOutline.parts[0]) {
+              parsedOutline.parts[0].nodeId = nodeId;
+            }
+            capturedOutline = parsedOutline;
+            capturedLinks = parsedOutline.parts[0]
+              ? [{ nodeId, outlinePartId: parsedOutline.parts[0].id, title: parsedOutline.parts[0].title }]
+              : [];
+          }
+          if (!rewriting && isRootLecture) sendOutline();
+        },
+        onBodyDelta: emitBody,
+      });
+
+      if (!rewriting) {
+        checkpointTimer = setInterval(() => {
+          if (partialContent.length <= lastCheckpointedLen) return;
+          lastCheckpointedLen = partialContent.length;
+          void bookStore.checkpointStreamingNode(bookId, chapterId, nodeId, token, partialContent, turnId).catch(() => undefined);
+        }, 2_000);
+        checkpointTimer.unref();
+      }
+
+      timeout.refresh();
+      const provider = forGeneration(aiProvider, bookStore.reviewEngine, bookId, concepts);
+      const gap = prompt.review && localReviewGaps(prompt.review);
+      if (gap) splitter.push(gap);
+      const result = gap
+        ? { text: gap, usage: undefined, modelUsed: undefined, providerUsed: undefined }
+        : await Promise.race([
+            streamTextWithContinuation(
+              provider,
+              {
+                instructions: prompt.instructions,
+                messages: concepts ? withConcepts(prompt.messages, concepts) : prompt.messages,
+                signal,
+                onDelta: delta => {
+                  if (signal.aborted) return;
+                  timeout.refresh();
+                  splitter.push(delta);
+                },
+              },
+              seed,
+            ),
+            cancelled,
+          ]);
+
+      const { bodyText, outline } = splitter.finish();
+      const session = qualitySession(provider, signal, () => timeout.refresh());
+      const incompletePlan = !seed && !outline && result.text.trimStart().startsWith('<<<OUTLINE_JSON>>>');
+      let answerText = seed + bodyText.replace(/^\s*<<<PART_1>>>\s*/, '');
+      const quality: AnswerQuality = {};
+      if (prompt.review && !gap && answerText.trim() && !incompletePlan) {
+        writeSse(res, { type: 'checking', kind: 'lesson', nodeId, turnId });
+        const checked = await checkReviewLesson(answerText, prompt, prompt.review, session);
+        answerText = checked.text;
+        if (checked.notes.length) quality.review = checked.notes;
+      }
+      const { sanitizedMarkdown, verifiedCitations } = verifyAndSanitizeNodeCitations(answerText, [
+        ...available,
+        ...(seed ? (original.citations ?? []) : []),
+      ]);
+      if (incompletePlan || !bodyText.trim() || !sanitizedMarkdown.trim()) {
+        partialContent = '';
+        throw new ProviderRequestError('empty_response', '没有生成有效正文，请重试。', true);
+      }
+
+      const quizzes = await newQuizChecks(sanitizedMarkdown, prompt.evidence, session,
+        () => writeSse(res, { type: 'checking', kind: 'quiz', nodeId, turnId }));
+      if (quizzes.length) quality.quizzes = quizzes;
+      signal.throwIfAborted();
+      const usage = session.usage(result.usage);
+      const saved = await bookStore.finishGeneration(bookId, chapterId, nodeId, token, (chapter, node) => {
+        signal.throwIfAborted();
+        const now = new Date().toISOString();
+        if (prompt.replaceOutline || capturedOutline) {
+          // 重写期间可能已按旧提纲生成了后续节，不能把它们从主线摘掉。
+          if (hasLaterParts(chapter)) throw new Error('本章已有新的后续小节，请按当前提纲重试。');
+          if (!capturedOutline) {
+            delete chapter.outline;
+            delete node.outlinePartId;
+            if (canRetitle(node)) node.title = chapter.title;
+          }
+          applyOutlineLinksInChapter(chapter);
+        }
+        const answer = getAnswer(node, turnId);
+        answer.content = sanitizedMarkdown;
+        answer.status = 'ready';
+        answer.modelUsed = result.modelUsed;
+        answer.providerUsed = result.providerUsed;
+        answer.citations = verifiedCitations;
+        if (quality.quizzes || quality.review) answer.quality = quality;
+        else delete answer.quality;
+        if (usage) answer.usage = usage;
+        else delete answer.usage;
+        node.updatedAt = answer.updatedAt = now;
+        delete answer.errorMessage;
+        if (isRootLecture) {
+          chapter.status = 'ready';
+          delete chapter.errorMessage;
+        }
+        chapter.updatedAt = now;
+        return terminalState(chapter, node);
+      }, initialNode.status, rewriting ? { turnId } : undefined);
+
+      if (saved) {
+        if (rewriting || !isRootLecture) sendOutline();
+        writeSse(res, {
+          type: 'done', nodeId, chapterId, turnId, ...saved,
+          ...(usage ? { usage } : {}),
+        });
+      }
+    } catch (error) {
+      const formatted = formatStreamError(error);
+      if (error instanceof ReviewDraftError) partialContent=error.partial;
+      const appended = !(error instanceof ReviewDraftError) && !!seed && !!partialContent.slice(seed.length).trim();
+      const saved = await bookStore.finishGeneration(bookId, chapterId, nodeId, token, (chapter, node) => {
+        if (!rewriting || appended) {
+          if (partialContent && !hasLaterParts(chapter)) applyOutlineLinksInChapter(chapter);
+          const answer = getAnswer(node,turnId);
+          const partial = verifyAndSanitizeNodeCitations(partialContent, [...available, ...(seed ? original.citations ?? [] : [])]);
+          answer.content = partial.sanitizedMarkdown;
+          answer.citations = partial.verifiedCitations;
+          delete answer.quality;
+          answer.status = 'error';
+          answer.errorMessage = formatted.message;
+          chapter.updatedAt = node.updatedAt = answer.updatedAt = new Date().toISOString();
+          if (isRootLecture) {
+            chapter.status = 'error';
+            chapter.errorMessage = formatted.message;
+          }
+        }
+        return terminalState(chapter, node);
+      }, initialNode.status, appended ? { turnId } : undefined);
+      if (!saved || res.destroyed) return;
+      if (!res.headersSent) {
+        sendHttpError(res, error);
+        return;
+      }
+      if (!isRootLecture && saved.node.outlinePartId && capturedOutline) sendOutline();
+      const reason = ['stream_interrupted', 'output_truncated', 'invalid_stream'].includes(formatted.code)
+        ? '生成中断，请重试。' : formatted.message;
+      writeSse(res, {
+        type: 'error', nodeId, turnId, ...formatted, ...saved,
+        message: rewriting && !appended ? `已保留原稿。${reason}` : formatted.message,
+        ...(!rewriting && partialContent ? { partialContent } : {}),
+      });
+    } finally {
+      clearTimeout(timeout);
+      clearInterval(checkpointTimer);
+      res.off('close', onClientDisconnect);
+      if (activeStreams.get(key)?.token === token) activeStreams.delete(key);
+      if (!res.writableEnded) res.end();
+    }
+  }
+
+  function isReady(node: KnowledgeNode, regenerate: boolean): boolean {
+    return !regenerate && node.status === 'ready' && Boolean(node.content.trim());
+  }
+
+  function createRoot(chapter: Chapter, keepOutline: boolean): KnowledgeNode {
+    const id = chapter.rootNodeId ?? `node_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+    const first = keepOutline ? chapter.outline?.parts[0] : undefined;
+    const now = new Date().toISOString();
+    const node: KnowledgeNode = {
+      id, parentId: null, childrenIds: [], kind: 'lecture', title: first?.title ?? chapter.title,
+      content: '', status: 'streaming', createdAt: now, updatedAt: now,
+    };
+    if (first) {
+      first.nodeId = id;
+      node.outlinePartId = first.id;
+    }
+    chapter.rootNodeId = id;
+    chapter.nodes[id] = node;
+    return node;
+  }
+
+  // --- Chapter Lecture Generation (SSE) ---
+  app.post('/api/books/:bookId/chapters/:chapterId/generate', async (req, res) => {
+    try {
+      const { bookId, chapterId } = req.params;
+      const regenerate = Boolean((req.body as { regenerate?: boolean } | undefined)?.regenerate);
+      await runNodeStream(res, bookId, chapterId, (chapter, book) => {
+        prepareReviewChapter(book, chapter);
+        const existingRoot = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
+        const keepExistingOutline = Boolean(chapter.outline?.parts.length && (chapter.outline.review || !regenerate || hasLaterParts(chapter)));
+        const node = existingRoot ?? createRoot(chapter, keepExistingOutline);
+        return { alreadyReady: isReady(node, regenerate), keepExistingOutline, node, chapter };
+      }, (book,result)=>chapterPrompt(book,result.chapter,result.keepExistingOutline));
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+
+  // --- Generate Planned Syllabus Part (k / N) (SSE) ---
+  app.post('/api/books/:bookId/chapters/:chapterId/parts/:partId/generate', async (req, res) => {
+    try {
+      const { bookId, chapterId, partId } = req.params;
+      const regenerate = Boolean((req.body as { regenerate?: boolean } | undefined)?.regenerate);
+      await runNodeStream(res, bookId, chapterId, chapter => {
+        const outline = chapter.outline;
+        if (!outline || outline.parts.length === 0) {
+          throw new Error('本章没有分段提纲，请先生成本章内容。');
+        }
+        const targetIdx = outline.parts.findIndex((p) => p.id === partId);
+        if (targetIdx < 0) {
+          throw new Error('找不到对应的提纲小节。');
+        }
+        const targetPart = outline.parts[targetIdx]!;
+        const existingNode = targetPart.nodeId ? chapter.nodes[targetPart.nodeId] : undefined;
+        if (targetIdx === 0 || existingNode) {
+          const node = existingNode ?? (chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined) ?? createRoot(chapter, true);
+          return { alreadyReady: isReady(node, regenerate), targetIdx, node, chapter };
+        }
+        const now = new Date().toISOString();
+        // Find nearest generated earlier syllabus part as parent (fallback to chapter root)
+        let parentId: string | undefined;
+        for (let i = targetIdx - 1; i >= 0; i -= 1) {
+          const prevNodeId = outline.parts[i]?.nodeId;
+          if (prevNodeId && chapter.nodes[prevNodeId]) {
+            parentId = prevNodeId;
+            break;
+          }
+        }
+        if (!parentId) parentId = chapter.rootNodeId;
+        if (!parentId || !chapter.nodes[parentId]) {
+          throw new Error('请先生成本章第 1 节，再继续生成后续小节。');
+        }
+        const parentNode = chapter.nodes[parentId]!;
+
+        const nodeId = `node_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        const newNode: KnowledgeNode = {
+          id: nodeId,
+          parentId,
+          childrenIds: [],
+          kind: 'trunk',
+          outlinePartId: targetPart.id,
+          title: targetPart.title,
+          content: '',
+          status: 'streaming',
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        // If a LATER planned part was already generated directly under parentNode (out-of-order jump),
+        // splice newNode cleanly between parentNode and that later planned part so 1 -> 2 -> 3 -> 4 stays ordered.
+        const partOrderById = new Map(outline.parts.map((p, idx) => [p.id, idx]));
+        const laterChildId = parentNode.childrenIds.find((cid) => {
+          const child = chapter.nodes[cid];
+          if (!child?.outlinePartId) return false;
+          const childIdx = partOrderById.get(child.outlinePartId);
+          return childIdx !== undefined && childIdx > targetIdx;
+        });
+
+        if (laterChildId && chapter.nodes[laterChildId]) {
+          parentNode.childrenIds = parentNode.childrenIds.filter((cid) => cid !== laterChildId);
+          chapter.nodes[laterChildId]!.parentId = nodeId;
+          chapter.nodes[laterChildId]!.updatedAt = now;
+          newNode.childrenIds.push(laterChildId);
+        }
+
+        // Insert original AI syllabus node at index 0 so it always stays the primary mainline route before user forks
+        parentNode.childrenIds.unshift(nodeId);
+        parentNode.updatedAt = now;
+        chapter.nodes[nodeId] = newNode;
+        targetPart.nodeId = nodeId;
+        chapter.updatedAt = now;
+
+        return { targetIdx, node: newNode, chapter };
+      }, async (book, result) => {
+        const outline = result.chapter.outline!;
+        const targetPart = outline.parts[result.targetIdx]!;
+        const priorPartNodes: KnowledgeNode[] = [];
+        for (let i = 0; i < result.targetIdx; i += 1) {
+          const prevId = outline.parts[i]?.nodeId;
+          const prevNode = prevId ? result.chapter.nodes[prevId] : undefined;
+          if (prevNode && prevNode.content) priorPartNodes.push(prevNode);
+        }
+
+        const questionSignals = collectUnmasteredQuestionSignals(
+          result.chapter,
+          priorPartNodes.map((n) => n.id),
+        );
+        const { book: groundedBook, grounded } = await prepareGroundedSourcesForBook(
+          book,
+          `${result.chapter.title} ${targetPart.title} ${targetPart.goal}`,
+          result.chapter, {lesson:true},
+        );
+        const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
+        const prompt = buildChapterPartPrompt({
+          book: groundedBook,
+          chapter: result.chapter,
+          outline,
+          partIndex: result.targetIdx,
+          priorPartNodes,
+          questionSignals,
+          groundedSources: grounded,
+          learnerProfile,
+        });
+        return prompt;
+      });
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+
+  // --- 1-Click Legacy Mainline Continuation (Retroactively Plans Remaining Chapter Syllabus + Streams Next Part) ---
+  app.post('/api/books/:bookId/chapters/:chapterId/continue-mainline', async (req, res) => {
+    try {
+      const { bookId, chapterId } = req.params;
+      const requestedParentId =
+        typeof (req.body as { parentNodeId?: unknown } | undefined)?.parentNodeId === 'string'
+          ? ((req.body as { parentNodeId: string }).parentNodeId).trim()
+          : undefined;
+      await runNodeStream(res, bookId, chapterId, chapter => {
+        const parentId = requestedParentId || chapter.rootNodeId;
+        if (!parentId || !Object.hasOwn(chapter.nodes, parentId)) {
+          throw new Error('找不到当前主线节点，请先生成本章。');
+        }
+        const parentNode = chapter.nodes[parentId]!;
+        if (getNodeRole(parentNode) !== 'trunk') {
+          throw new Error('只能在主线节点上继续生成下一节。');
+        }
+        if (chapter.outline && chapter.outline.parts.length > 0) {
+          throw new Error('本章已有分段提纲，请直接点击「继续生成下一节」。');
+        }
+
+        const existingTrail = buildAncestorTrail(chapter, parentId).filter((n) => getNodeRole(n) === 'trunk');
+        const now = new Date().toISOString();
+        const nodeId = `node_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        const newNode: KnowledgeNode = {
+          id: nodeId,
+          parentId,
+          childrenIds: [],
+          kind: 'trunk',
+          title: `第 ${existingTrail.length + 1} 节 · 继续讲解`,
+          content: '',
+          status: 'streaming',
+          createdAt: now,
+          updatedAt: now,
+        };
+        // Insert at index 0 so this AI-planned continuation stays the primary mainline route
+        parentNode.childrenIds.unshift(nodeId);
+        parentNode.updatedAt = now;
+        chapter.nodes[nodeId] = newNode;
+        chapter.updatedAt = now;
+
+        return {
+          node: newNode,
+          chapter,
+          existingTrail,
+        };
+      }, async (book, result) => {
+        const questionSignals = collectUnmasteredQuestionSignals(
+          result.chapter,
+          result.existingTrail.map((n) => n.id),
+        );
+        const { book: groundedBook, grounded } = await prepareGroundedSourcesForBook(
+          book,
+          `${result.chapter.title} ${result.chapter.summary} ${result.chapter.keyConcepts.join(' ')}`,
+          result.chapter,
+        );
+        const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
+        const prompt = buildLegacyContinueMainlinePrompt({
+          book: groundedBook,
+          chapter: result.chapter,
+          existingTrail: result.existingTrail,
+          questionSignals,
+          groundedSources: grounded,
+          learnerProfile,
+        });
+        return {
+          ...prompt,
+          planOutline: true,
+          retrofitPrefixNodes: result.existingTrail.map((n) => ({ id: n.id, title: n.title })),
+        };
+      });
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+
+  // --- Trunk Continuation & Concept Leaf Ask (SSE) ---
+  app.post('/api/books/:bookId/chapters/:chapterId/nodes/:parentNodeId/ask', async (req, res) => {
+    try {
+      const { bookId, chapterId, parentNodeId } = req.params;
+      const body = askFollowupSchema.parse(req.body ?? {});
+      const effectiveRole = body.role ?? (body.anchor?.quote ? 'leaf' : 'trunk');
+      await runNodeStream(res, bookId, chapterId, chapter => {
+        const parent = chapter.nodes[parentNodeId];
+        if (!parent) throw new Error('找不到父知识节点，请刷新后重试。');
+
+        const now = new Date().toISOString();
+        const nodeId = `node_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        const node: KnowledgeNode = {
+          id: nodeId,
+          parentId: parentNodeId,
+          childrenIds: [],
+          kind: effectiveRole,
+          ...(effectiveRole === 'leaf' && body.branchStyle ? { branchStyle: body.branchStyle } : {}),
+          title: deriveNodeTitle(body.question, body.anchor, body.customTitle),
+          ...(body.anchor ? { anchor: body.anchor } : {}),
+          question: body.question,
+          content: '',
+          status: 'streaming',
+          createdAt: now,
+          updatedAt: now,
+        };
+        chapter.nodes[nodeId] = node;
+        parent.childrenIds.push(nodeId);
+        parent.updatedAt = now;
+        chapter.updatedAt = now;
+        return { node, chapter };
+      }, async (book, result) => {
+        const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
+        const queryForSources =
+          effectiveRole === 'trunk'
+            ? `${result.chapter.title} ${body.question}`
+            : `${body.anchor?.quote ?? ''} ${body.question} ${result.chapter.title}`;
+        const { book: groundedBook, grounded } =
+          body.branchStyle === 'divergent' && book.learningMode !== 'review'
+            ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
+            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter,{question:body.question});
+
+        const prompt =
+          effectiveRole === 'trunk'
+            ? buildTrunkContinuationPrompt({
+                book: groundedBook,
+                chapter: result.chapter,
+                parentNodeId,
+                question: body.question,
+                remainingSyllabusParts: getRemainingSyllabusParts(result.chapter),
+                groundedSources: grounded,
+                learnerProfile,
+              })
+            : buildFollowupPrompt({
+                book: groundedBook,
+                chapter: result.chapter,
+                parentNodeId,
+                question: body.question,
+                anchor: body.anchor,
+                branchStyle: body.branchStyle,
+                groundedSources: grounded,
+                learnerProfile,
+              });
+        return prompt;
+      }, body.concepts);
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+
+  const retryOptions = z.object({ resume: z.boolean().optional() }).optional();
+  const discussionPath = '/api/books/:bookId/chapters/:chapterId/nodes/:nodeId';
+  const turnInput = z.object({ question: z.string().trim().min(1, '请输入追问。').max(2000) });
+  const versionInput = z.object({
+    version: z.number().int().positive(),
+    from: z.number().int().positive(),
+    turnId: z.string().min(1).max(80).optional(),
+  });
+
+  async function discuss(
+    res: Response,
+    bookId: string,
+    chapterId: string,
+    nodeId: string,
+    input: { question: string } | { turnId: string; resume?: boolean },
+  ) {
+    await runNodeStream(
+      res,
+      bookId,
+      chapterId,
+      chapter => {
+        const node = chapter.nodes[nodeId];
+        if (!node || !Object.hasOwn(chapter.nodes, nodeId)) throw new Error('找不到对应的分支。');
+        const retry = 'turnId' in input;
+        if (!retry && getNodeRole(node) !== 'leaf') throw new Error('请在旁支中继续对话。');
+        if (node.generationToken || node.status === 'streaming')
+          throw new ProviderRequestError('generation_busy', '请等待当前回答结束。', false, 409);
+        if (!node.content.trim()) throw new Error('请先完成本节点的首次讲解。');
+        const now = new Date().toISOString();
+        const turn = retry
+          ? node.turns?.find(t => t.id === input.turnId)
+          : {
+              id: 'turn_' + randomUUID().replace(/-/g, ''),
+              question: input.question,
+              status: 'streaming' as const,
+              content: '',
+              createdAt: now,
+              updatedAt: now,
+            };
+        if (!turn) throw new Error('找不到这轮追问。');
+        if (!retry) (node.turns ??= []).push(turn);
+        return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume };
+      },
+      async (book, job) => {
+        const { book: active, grounded } = await prepareGroundedSourcesForBook(
+          book,
+          [job.question, job.node.anchor?.quote, job.node.title, job.chapter.title].filter(Boolean).join(' '),
+          job.chapter,{question:job.question},
+        );
+        return buildFollowupPrompt({
+          book: active,
+          chapter: job.chapter,
+          parentNodeId: nodeId,
+          question: job.question,
+          beforeTurnId: job.turnId,
+          groundedSources: grounded,
+          learnerProfile: bookStore.reviewEngine.getBookProfile(bookId),
+        });
+      },
+    );
+  }
+
+  app.post(`${discussionPath}/turns` as const, async (req, res) => {
+    try {
+      const { bookId, chapterId, nodeId } = req.params;
+      await discuss(res, bookId, chapterId, nodeId, turnInput.parse(req.body));
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+  app.post(`${discussionPath}/turns/:turnId/retry` as const, async (req, res) => {
+    try {
+      const { bookId, chapterId, nodeId, turnId } = req.params;
+      await discuss(res, bookId, chapterId, nodeId, { turnId, ...retryOptions.parse(req.body) });
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+  app.delete(`${discussionPath}/turns/:turnId` as const, async (req, res) => {
+    try {
+      const { bookId, chapterId, nodeId, turnId } = req.params;
+      const { updatedAt } = z.object({ updatedAt: z.string().datetime() }).parse(req.body);
+      res.json({ node: await bookStore.deleteDiscussionTurn(bookId, chapterId, nodeId, turnId, updatedAt) });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+  app.patch(`${discussionPath}/version` as const, async (req, res) => {
+    try {
+      const { bookId, chapterId, nodeId } = req.params;
+      res.json({ node: await bookStore.selectAnswerVersion(bookId, chapterId, nodeId, versionInput.parse(req.body)) });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  // --- In-Place Node Retry / Regenerate (SSE) ---
+  app.post('/api/books/:bookId/chapters/:chapterId/nodes/:nodeId/retry', async (req, res) => {
+    try {
+      const { bookId, chapterId, nodeId } = req.params;
+      await runNodeStream(res, bookId, chapterId, (chapter, book) => {
+        const node = chapter.nodes[nodeId];
+        if (!node) throw new Error('找不到对应的知识节点。');
+        if (chapter.rootNodeId===nodeId && !node.content.trim()) prepareReviewChapter(book, chapter);
+        return { isRoot: chapter.rootNodeId === nodeId || node.parentId === null, node, chapter, ...retryOptions.parse(req.body) };
+      }, async (book, result) => {
+        const nodeRole = getNodeRole(result.node);
+        const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
+        const retryQuery = result.isRoot
+          ? `${result.chapter.title} ${result.chapter.summary} ${result.chapter.keyConcepts.join(' ')}`
+          : `${result.node.anchor?.quote ?? ''} ${result.node.question ?? result.node.title} ${result.chapter.title}`;
+        const { book: groundedBook, grounded } =
+          result.node.branchStyle === 'divergent' && book.learningMode !== 'review'
+            ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
+            : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
+              result.isRoot ? {lesson:true} : {question:result.node.question});
+
+        const retryOutline = result.chapter.outline;
+        const retryPartIdx =
+          result.node.outlinePartId && retryOutline
+            ? retryOutline.parts.findIndex((p) => p.id === result.node.outlinePartId)
+            : -1;
+        const retryPriorPartNodes: KnowledgeNode[] = [];
+        if (retryPartIdx > 0 && retryOutline) {
+          for (let i = 0; i < retryPartIdx; i += 1) {
+            const pid = retryOutline.parts[i]?.nodeId;
+            const pNode = pid ? result.chapter.nodes[pid] : undefined;
+            if (pNode && pNode.content) retryPriorPartNodes.push(pNode);
+          }
+        }
+
+        const prompt =
+          retryPartIdx >= 0 && retryOutline
+            ? buildChapterPartPrompt({
+                book: groundedBook,
+                chapter: result.chapter,
+                outline: retryOutline,
+                partIndex: retryPartIdx,
+                priorPartNodes: retryPriorPartNodes,
+                questionSignals: collectUnmasteredQuestionSignals(
+                  result.chapter,
+                  retryPriorPartNodes.map((n) => n.id),
+                ),
+                groundedSources: grounded,
+                learnerProfile,
+              })
+            : result.isRoot
+              ? buildChapterLecturePrompt(groundedBook, result.chapter, {
+                  groundedSources: grounded,
+                  learnerProfile,
+                })
+              : nodeRole === 'trunk'
+                ? buildTrunkContinuationPrompt({
+                    book: groundedBook,
+                    chapter: result.chapter,
+                    parentNodeId: result.node.parentId!,
+                    question: result.node.question ?? result.node.title,
+                    remainingSyllabusParts: getRemainingSyllabusParts(result.chapter),
+                    groundedSources: grounded,
+                    learnerProfile,
+                  })
+                : buildFollowupPrompt({
+                    book: groundedBook,
+                    chapter: result.chapter,
+                    parentNodeId: result.node.parentId!,
+                    question: result.node.question ?? result.node.title,
+                    anchor: result.node.anchor,
+                    branchStyle: result.node.branchStyle,
+                    groundedSources: grounded,
+                    learnerProfile,
+                  });
+
+        const shouldParseInlineOutline =
+          result.isRoot &&
+          retryPartIdx < 0 &&
+          (!retryOutline || retryOutline.parts.length === 0) &&
+          groundedBook.learningMode !== 'fast';
+        return { ...prompt, planOutline: shouldParseInlineOutline };
+      });
+    } catch (error) {
+      if (!res.headersSent) sendHttpError(res, error);
+      else if (!res.writableEnded) res.end();
+    }
+  });
+
+  // --- Book Reference Sources (Text / Local File & PDF / Public URL / Linked Local Code) ---
+  app.post('/api/local-files/preview', async (req, res) => {
+    try {
+      const body = localFilePreviewSchema.parse(req.body ?? {});
+      const preview = await previewLocalPath(body.path);
+      res.json(preview);
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/sources/extract-pdf', async (req, res) => {
+    try {
+      const body = extractStandaloneFileSchema.parse(req.body ?? {});
+      const buffer = Buffer.from(body.base64Pdf, 'base64');
+      const title = body.fileName.replace(/\.pdf$/i, '').slice(0, 100) || 'PDF 文档';
+      const { content, meta } = await extractPdfTextWithMeta(buffer, title);
+      res.json({ title, content, charCount: content.length, meta });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  mountSourceFiles(app, bookStore, sendHttpError);
+
+  app.post('/api/books/:bookId/sources', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const body = addSourceSchema.parse(req.body ?? {});
+      let title: string;
+      let content: string;
+      let origin: string | undefined;
+      let meta: BookSourceMeta | undefined;
+      let originalPdf: Buffer | undefined;
+
+      if (body.kind === 'text') {
+        title = body.title;
+        content = cleanExtractedText(body.content);
+      } else if (body.kind === 'file') {
+        origin = body.fileName;
+        const baseName = body.fileName.replace(/\.[^.]+$/, '').slice(0, 100) || body.fileName;
+        title = body.title?.trim() || baseName;
+        if (body.base64Pdf) {
+          originalPdf = Buffer.from(body.base64Pdf, 'base64');
+          const pdf = await extractPdfTextWithMeta(originalPdf, title);
+          content = pdf.content;
+          meta = pdf.meta;
+        } else if (body.content?.trim()) {
+          content = cleanExtractedText(body.content);
+          meta = { lineCount: content.split('\n').length };
+        } else {
+          throw new Error('文件内容为空，无法导入。');
+        }
+      } else if (body.kind === 'local-file') {
+        const local = await readLocalFileForSource(body.filePath, body.title);
+        title = local.title;
+        content = local.content;
+        origin = local.origin;
+        meta = local.meta;
+      } else {
+        await proxyManager?.refresh().catch(() => undefined);
+        const fetched = await fetchWebSource(body.url, body.title, controller.signal);
+        title = fetched.title;
+        content = fetched.content;
+        origin = fetched.origin;
+        meta = fetched.meta;
+      }
+
+      const added = await bookStore.addBookSource(req.params.bookId, {
+        title,
+        kind: body.kind,
+        origin,
+        content,
+        meta,
+      }, originalPdf);
+      res.status(201).json(added);
+    } catch (error) {
+      sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.post('/api/books/:bookId/sources/:sourceId/sync', async (req, res) => {
+    try {
+      const book = await bookStore.getBook(req.params.bookId, 'summary');
+      if (!book) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      const target = (book.sources ?? []).find((s) => s.id === req.params.sourceId);
+      if (!target || target.kind !== 'local-file' || !target.origin) {
+        res.status(400).json({ error: { code: 'bad_request', message: '该资料不是本地关联文件，无法从磁盘同步。', retryable: false } });
+        return;
+      }
+      const fresh = await readLocalFileForSource(target.origin, target.title);
+      const changed = fresh.meta.contentHash !== target.meta?.contentHash;
+      if (!changed) {
+        res.json({ book, source: target, changed: false });
+        return;
+      }
+      const updated = await bookStore.updateBookSourceContent(book.id, target.id, fresh.content, fresh.meta);
+      res.json({ book: updated.book, source: updated.source, changed: true });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.delete('/api/books/:bookId/sources/:sourceId', async (req, res) => {
+    try {
+      const { book, deleted } = await bookStore.deleteBookSource(req.params.bookId, req.params.sourceId);
+      if (!deleted) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的参考资料。', retryable: false } });
+        return;
+      }
+      res.json({ book, ok: true });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  // --- Node Update (Rename / Mastery), Feynman Self-Check & Subtree Delete ---
+  app.patch('/api/books/:bookId/chapters/:chapterId/nodes/:nodeId', async (req, res) => {
+    try {
+      const body = patchNodeSchema.parse(req.body ?? {});
+      const { book, node } = await bookStore.updateNode(
+        req.params.bookId,
+        req.params.chapterId,
+        req.params.nodeId,
+        body,
+      );
+      res.json({ book, node });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.post('/api/books/:bookId/chapters/:chapterId/nodes/:nodeId/feynman', async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const { bookId, chapterId, nodeId } = req.params;
+      const body = feynmanCheckSchema.parse(req.body ?? {});
+      const book = await bookStore.getBook(bookId, 'summary');
+      if (!book) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        return;
+      }
+      const chapter = book.chapters.find((ch) => ch.id === chapterId);
+      if (!chapter) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的章节。', retryable: false } });
+        return;
+      }
+      const node = chapter.nodes[nodeId];
+      if (!node) {
+        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的知识节点。', retryable: false } });
+        return;
+      }
+
+      const { grounded } = await prepareGroundedSourcesForBook(book,
+        [node.anchor?.quote, node.title, body.explanation].filter(Boolean).join(' '), chapter, {maxChars:4000});
+      const prompt = buildFeynmanCheckPrompt({
+        groundedSources: grounded,
+        book,
+        chapter,
+        node,
+        userExplanation: body.explanation,
+      });
+      const result = await aiProvider.streamText({
+        instructions: prompt.instructions,
+        messages: prompt.messages,
+        signal: controller.signal,
+      });
+      const evaluation = parseFeynmanResponse(result.text);
+      const feynman = {
+        userExplanation: body.explanation,
+        passed: evaluation.passed,
+        feedback: evaluation.feedback,
+        checkedAt: new Date().toISOString(),
+      };
+      const saved = await bookStore.saveFeynmanCheck(bookId, chapterId, nodeId, feynman, node.content);
+      res.json({ node: saved.node, feynman });
+    } catch (error) {
+      sendHttpError(res, error);
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.delete('/api/books/:bookId/chapters/:chapterId/nodes/:nodeId', async (req, res) => {
+    try {
+      const { bookId, chapterId, nodeId } = req.params;
+      const confirmation = deleteConfirmationSchema.parse(req.body ?? {});
+      const { book, deletedIds } = await bookStore.deleteNodeSubtree(bookId, chapterId, nodeId, confirmation);
+      for (const id of deletedIds) {
+        abortStream(streamKey(bookId, chapterId, id));
+      }
+      res.json({ book, deletedIds });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  app.use('/api', apiRequestError);
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: { code: 'not_found', message: '找不到对应的接口。', retryable: false } });
+  });
+
+  // --- Static Frontend Hosting (when built) ---
+  if (options.staticWebDir && existsSync(options.staticWebDir)) {
+    const resolvedDir = resolve(options.staticWebDir);
+    app.use(
+      express.static(resolvedDir, {
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (normalized.endsWith('/index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
+    app.get(/^\/(?!api\/).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(resolve(resolvedDir, 'index.html'));
+    });
+  }
+
+  return app;
+}

@@ -1,0 +1,81 @@
+import { expect } from 'vitest';
+import { browserTest } from './browser-fixture.js';
+
+browserTest('中断的小节保留重试入口，同时可继续下一节，直到没有未讲小节再引导补救', `
+  import {createRoot} from 'react-dom/client';
+  import {BookWorkspace} from './components/BookWorkspace';
+  import {api} from './lib/api';
+  import './styles/app.css';
+  import '@xyflow/react/dist/style.css';
+  const noop=()=>{};
+  api.latestQuizAnswers=async()=>({answers:[]});
+  const root=createRoot(document.getElementById('root'));
+  const parts=[1,2,3].map(index=>({id:'p'+index,index,title:'主题'+index,goal:'内容'}));
+  const nodes={};
+  const ch={id:'ch',title:'练习',index:1,summary:'',keyConcepts:[],nodes,rootNodeId:'n1',outline:{parts},status:'ready'};
+  const book={id:'b',title:'课程',chapters:[ch]};
+  function add(i,status){
+    const part=parts[i-1],id='n'+i,parentId=i===1?null:'n'+(i-1);
+    part.nodeId=id;
+    nodes[id]={id,status,parentId,childrenIds:[],title:part.title,content:'保留正文'+i,kind:i===1?'lecture':'trunk',outlinePartId:part.id};
+    if(parentId)nodes[parentId].childrenIds.push(id);
+  }
+  add(1,'ready');add(2,'error');
+  api.streamGenerateChapterPart=async(_,__,id)=>{
+    window.sent=id;
+    if(id==='p3'){
+      add(3,'ready');
+      nodes.n3.childrenIds.push('f');
+      nodes.f={id:'f',parentId:'n3',childrenIds:[],kind:'trunk',status:'ready',title:'末节平行路线',question:'末节平行路线',content:'末节分支正文'};
+    }
+  };
+  api.getBook=async()=>({book:structuredClone(book)});
+  api.streamAskFollowup=async(_,__,id,opts)=>{window.asked=[id,opts.role,opts.anchor.quote];};
+  function Demo(){
+    const [current,change]=React.useState(structuredClone(book));
+    return <div className="app-shell"><BookWorkspace book={current} theme="folio" layoutMode="read"
+      onBookChange={change} onHeaderTitleChange={noop} onLayoutModeChange={noop}
+      onBackToShelf={noop} onToast={noop} onOpenSettings={noop}/></div>;
+  }
+  import React from 'react';
+  root.render(<Demo/>);
+`,async page=>{
+  const retry=page.getByRole('button',{name:'重试',exact:true});
+  await retry.waitFor();
+  const partial = page.getByText('保留正文2',{exact:true});
+  await partial.evaluate((el: HTMLElement) => {
+    const range = document.createRange();
+    range.setStart(el.firstChild!,0);
+    range.setEnd(el.firstChild!,4);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    el.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+  });
+  await page.getByRole('button',{name:'这是什么',exact:true}).click();
+  expect(await page.evaluate('window.asked')).toEqual(['n2','leaf','保留正文']);
+  // 拖出段落松手时，mouseup 落在正文容器外，仍应针对起点小节。
+  await partial.evaluate((el: HTMLElement) => {
+    el.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));
+    const sel = window.getSelection()!;
+    sel.setBaseAndExtent(el.firstChild!,1,el.firstChild!,2);
+    document.body.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
+  });
+  await page.getByRole('button',{name:'这是什么',exact:true}).click();
+  expect(await page.evaluate('window.asked')).toEqual(['n2','leaf','留']);
+  const bar=page.getByRole('region',{name:'继续本节或创建分支'});
+  expect(await bar.innerText()).toContain('继续生成第 3 节');
+  await bar.getByRole('button',{name:/继续生成第 3 节/}).click();
+  await page.getByText('保留正文3',{exact:true}).waitFor();
+  expect(await page.evaluate('window.sent')).toBe('p3');
+  expect(await page.getByText('保留正文2',{exact:true}).isVisible()).toBe(true);
+  expect(await retry.isVisible()).toBe(true);
+  expect(await bar.innerText()).toContain('重试第 2 节');
+  const fork=page.locator('.trunk-tail-forks button');
+  expect(await fork.count()).toBe(1);
+  await fork.click();
+  await page.getByText('末节分支正文',{exact:true}).waitFor();
+  expect(await page.locator('[data-trunk-id]').count()).toBe(1);
+  await page.getByRole('button',{name:'回到原主线',exact:true}).click();
+  expect(await fork.count()).toBe(1);
+  expect(await bar.innerText()).toContain('重试第 2 节');
+});

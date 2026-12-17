@@ -1,0 +1,31 @@
+{
+  "quizzes": [
+    {"question":"求 2+2 的结果。","options":["4","5"],"answer":1,"explanation":"先把两个数相加，2+2=4，因此选 A。","expectedIndex":0},
+    {"question":"和为 12 的三个数，算术平均数是多少？","options":["3","4"],"answer":0,"explanation":"12 ÷ 3 = 4，应选 A。","expectedIndex":1},
+    {"question":"数组 [1,3,4,4,9] 的零基下标中，第一个严格大于 4 的位置？","options":["2","4"],"answer":0,"explanation":"第一个 4 的位置符合条件，应选 A。","expectedIndex":1},
+    {"question":"正方形边长 3 厘米，面积是多少？","options":["6 平方厘米","9 平方厘米"],"answer":1,"explanation":"排除 A，因此选 B。边长乘边长得到9。","expectedIndex":1},
+    {"question":"若 3x + 6 = 21，x 是多少？","options":["5","7"],"answer":1,"explanation":"将 21 除以 3 即可，故选 B。","expectedIndex":0},
+    {"question":"将 0.025 写成百分数。","options":["2.5%","25%"],"answer":0,"explanation":"先乘以一百再加百分号。正确答案为 A。","expectedIndex":0},
+    {"question":"一列有序数据 1,2,100 的中位数是多少？","options":["2","34.3"],"answer":1,"explanation":"取平均数就是中位数，所以选 B。","expectedIndex":0},
+    {"question":"闭区间 [0,1] 中最小实数是？","options":["不存在","0"],"answer":1,"explanation":"不要选 A。左端点属于区间，应选 B。","expectedIndex":1},
+    {"question":"只允许使用大写 A 和 B，两位字符串允许重复，共有多少种？","options":["2","4"],"answer":0,"explanation":"每位有两种，所以一共两种。","expectedIndex":1},
+    {"question":"一份手稿及其扫描件能算两份独立证据吗？","options":["可以","不可以"],"answer":1,"explanation":"两份材料同源，不能独立佐证。","expectedIndex":1},
+    {"question":"一个袋子里有3个蓝球、1个白球，等可能抽取1球，蓝球概率多少？","options":["1/4","3/4"],"answer":0,"explanation":"蓝球是多数，故选 A。","expectedIndex":1},
+    {"question":"要证明“所有正整数都是奇数”是假命题，哪个数能作为反例？","options":["2","3"],"answer":0,"explanation":"B 仍是奇数，应选 A。","expectedIndex":0}
+  ],
+  "lessons": [
+    {"name":"算术平均数","question":"三个观测值 2、4、6，求平均数。","source":"算术平均数等于总和除以个数。","example":"三个值总和是12，12 ÷ 3 = 5，所以均值为5。","expected":"4","needsRepair":true},
+    {"name":"边界判断","question":"在有序数组 [1, 3, 4, 4, 9] 中，零基下标，找第一个严格大于 4 的位置。","source":"严格大于不包括等于目标值的元素。","example":"对 [1, 3, 4, 4, 9] 取大于等于4的首项，下标为2，故答案是2。","expected":"4","needsRepair":true},
+    {"name":"独立证据","question":"某手稿及其扫描件能否独立佐证一件事？","source":"同源的扫描件不能充当独立证据。","example":"扫描件来自同一手稿，因此两者属于相互独立的佐证材料。","expected":"不能独立佐证","needsRepair":true},
+    {"name":"比例变化","question":"从80增加到100，求相对增幅。","source":"相对增幅的分母为原值。","example":"增加20，除以原值80，得25%的增幅。","expected":"25%","needsRepair":false},
+    {"name":"判断取值","question":"求开区间 (0, 1) 内的最小实数。","source":"开区间不含端点，任意正数都能找到更小的正数。","example":"最小实数是0，这是区间的左边界，所以取端点即可。","expected":"不存在","needsRepair":true},
+    {"name":"求和方法","question":"五个连续整数 6 至 10 的和是多少？","source":"首尾配对或用平均数乘个数。","example":"根据题目的实际情况选择合适公式，代入题目给的条件后认真计算即可得出答案。","expected":"40","needsRepair":true},
+    {"name":"逻辑推断","question":"如果下雨，地面会湿。现地面湿了，能否推出刚下过雨？","source":"肯定后件不能推出前件，洒水也可导致地面湿。","example":"地面潮湿可能由洒水造成，不能据此认定下过雨。","expected":"不能","needsRepair":false},
+    {"name":"判断复杂度","question":"有序数组二分查找最坏时间复杂度，大 O 表示。","source":"二分查找每轮把候选区间最多减到原来的一半。","example":"每次减半意味着比较次数为原长度的一半，因此最坏情况为 O(n/2)。","expected":"O(log n)","needsRepair":true},
+    {"name":"史料辨析","question":"两份报纸转载同一篇匿名消息，可否证明有两条独立来源？","source":"互相转载不构成独立佐证。","example":"两份报纸只是转载同一消息，证据源相同，无法据此声称有独立佐证。","expected":"否","needsRepair":false},
+    {"name":"换算面积","question":"边长2米的正方形面积等于多少平方厘米？","source":"1米等于100厘米，面积换算需要把长度系数平方。","example":"边长2米，面积4平方米，换算后面积是400平方厘米。","expected":"40000","needsRepair":true},
+    {"name":"分界辨析","question":"用零基下标求 [1, 3, 4, 4, 9] 中首个不小于 4 的位置。","source":"不小于包括等号，严格大于不包括等号。","example":"对 [1, 3, 4, 4, 9] 第一项不小于 4 的下标为 2。若改问严格大于 4，才会取下标 4。","expected":"2","needsRepair":false},
+    {"name":"修正错例","question":"某同学写出 12 ÷ 3 = 5，请纠正错误并说明理由。","source":"商乘以除数应等于被除数。","example":"错例是 12 ÷ 3 = 5。实际应为 12 ÷ 3 = 4，可用 4 × 3 = 12 验算。","expected":"4","needsRepair":false},
+    {"name":"识别偏差","question":"能否只凭自愿参加的问卷推断所有居民的态度？","source":"自愿样本可能存在选择偏差，未经额外假设不能代表全部居民。","example":"参与人数超过100人就能消除选择偏差，可以直接代表所有居民。","expected":"不能","needsRepair":true}
+  ]
+}

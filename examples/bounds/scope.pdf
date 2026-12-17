@@ -1,0 +1,62 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [7 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+7 0 obj
+<< /Type /Page /MediaBox [0 0 480 585] /Parent 2 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 1263 >>
+stream
+0.04 0.38 0.38 rg 0 579 480 6 re f
+BT 0.04 0.38 0.38 rg /F2 11 Tf 32 546 Td (DATA STRUCTURES    /    MIDTERM) Tj ET
+BT 0.30 0.39 0.45 rg /F2 11 Tf 358 546 Td (EXAMPLE   /   01) Tj ET
+.80 .85 .86 rg 32 531 416 1 re f
+BT 0.075 0.15 0.20 rg /F3 32 Tf 32 486 Td (Exam outline) Tj ET
+.80 .85 .86 rg 32 55 416 1 re f
+BT 0.30 0.39 0.45 rg /F2 10 Tf 32 32 Td (STUDY BOOK    /    PRACTICE MATERIAL) Tj ET
+BT 0.04 0.38 0.38 rg /F2 10 Tf 390 32 Td (P. 01) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 453 Td (Use zero-based indexing for every question.) Tj ET
+.89 .96 .94 rg 32 305 416 111 re f
+BT 0.04 0.38 0.38 rg /F2 12 Tf 48 390 Td (01    BINARY SEARCH) Tj ET
+BT 0.075 0.15 0.20 rg /F2 15 Tf 48 359 Td (Find the first element at or above a target.) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 48 334 Td (Contrast with a strict upper bound.) Tj ET
+BT 0.04 0.38 0.38 rg /F2 12 Tf 32 261 Td (02    SEARCH INTERVALS) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 230 Td (Explain why the interval shrinks at each step.) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 205 Td (Account for equal values and empty ranges.) Tj ET
+.80 .85 .86 rg 32 168 416 1 re f
+BT .75 .29 .10 rg /F2 12 Tf 32 134 Td (OUT OF SCOPE) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 107 Td (Deletion in red-black trees.) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000185 00000 n 
+0000000260 00000 n 
+0000000331 00000 n 
+0000000399 00000 n 
+0000000555 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+1869
+%%EOF

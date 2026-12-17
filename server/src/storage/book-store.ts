@@ -1,0 +1,2294 @@
+import { existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { syncNodeFts, writeChapterChanges } from './chapter-rows.js';
+import { checkBackupSize, insertHistory, prepareBackup, readBackup } from './book-backup.js';
+import type { BookBackup, LearningHistory } from './backup-schema.js';
+import { protectSharedCopy, sharedLabel, sharedOrigin } from './sharing-privacy.js';
+import { mkdir, readFile, readdir, rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { checkLocalFileChanged } from '../ai/local-files.js';
+import { classifyAuthorityUrl, urlKey } from '../ai/source-discovery.js';
+import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO_SOURCES_PER_BOOK, SOURCE_PRIORITY, sourceLabel } from '../ai/source-context.js';
+import { buildChunksForSource } from '../ai/source-chunks.js';
+export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
+import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
+import { getNodeRole } from '../ai/prompts.js';
+import { currentQuiz, changedQuiz, exportQuizzes, type QuizEdit } from '../ai/quiz-blocks.js';
+import { adaptationSnapshot, outlineSnapshot, verifiedDeletion, type DeleteConfirmation } from '../outline-snapshot.js';
+import type {
+  AnchorQuote,
+  AnswerQuality,
+  Book,
+  BookReferenceAnchor,
+  BookSource,
+  SourceDocument,
+  SourceDraft,
+  BookSourceProvenance,
+  BookSourceKind,
+  BookSourceMeta,
+  BookSummary,
+  BranchStyle,
+  Chapter,
+  ChapterOutline,
+  DiagnosticRecord,
+  DiscoveredSourceCandidate,
+  DiscussionTurn,
+  FeynmanCheck,
+  KnowledgeNode,
+  LearningMode,
+  MasteryStatus,
+  NodeCitation,
+  NodeRole,
+  QuizAttempt,
+  TokenUsage,
+} from '../types.js';
+import { readJsonFile } from './atomic-fs.js';
+import { ReviewEngine } from './review-engine.js';
+import { archiveAnswer, getAnswer, recoverTurns, switchAnswer, type VersionChange } from './answers.js';
+import { groundReview } from '../ai/review-evidence.js';
+import { prepareReviewChapter, studyOutline } from '../ai/review-plan.js';
+import type { ReviewGuide } from '../types.js';
+import { PdfOriginals } from './pdf-originals.js';
+import { isUploadedPdf } from '../shared/pdf-source.js';
+import { extractPdfTextWithMeta } from '../ai/pdf-parser.js';
+import { buildFtsIndexText, buildFtsMatchQuery, openStudyBookDatabase } from './sqlite-db.js';
+
+import { MAX_CHAPTERS_PER_BOOK, MAX_SOURCE_REFS } from '../source-limits.js';
+import { newDocument, sourceSummary, SourceLibrary, type NewSource, type SourceProjection } from './source-library.js';
+
+const BOOK_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+export { MAX_CHAPTERS_PER_BOOK };
+
+export function resolveSourceRefsToIds(
+  refs: string[] | undefined,
+  sources: BookSource[] = [],
+  allowPositional = true,
+): string[] | undefined {
+  if (!refs) return undefined;
+  const ids = refs
+    .map((ref) => {
+      if (allowPositional) {
+        const index = /^S([1-9]\d*)$/.exec(ref);
+        if (index) return sources[Number(index[1]) - 1]?.id;
+      }
+      return sources.find((source) => source.id === ref)?.id;
+    })
+    .filter((id): id is string => Boolean(id));
+  return [...new Set(ids)].slice(0, MAX_SOURCE_REFS);
+}
+
+function sourceBindings(
+  refs: string[] | undefined,
+  sources: BookSource[] = [],
+  allowPositional = true,
+): Pick<Chapter, 'sourceRefs'> {
+  const resolved = resolveSourceRefsToIds(refs, sources, allowPositional);
+  return resolved === undefined ? {} : { sourceRefs: resolved };
+}
+
+function retainReviewSources(guide: ReviewGuide, refs: string[]) {
+  const allowed = new Set(refs);
+  guide.scopeSourceIds = guide.scopeSourceIds.filter(id => allowed.has(id));
+  for (const m of guide.methods) {
+    m.sourceIds = m.sourceIds.filter(id => allowed.has(id));
+    if (m.questions) m.questions = m.questions.filter(q => allowed.has(q.sourceId));
+  }
+}
+
+function assertBookId(bookId: string): void {
+  if (!BOOK_ID_RE.test(bookId)) {
+    throw new Error('无效的书本 ID。');
+  }
+}
+
+function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function recoverInterruptedBookInPlace(book: Book): boolean {
+  let changed = false;
+  for (const chapter of book.chapters) {
+    if (chapter.status === 'generating') {
+      chapter.status = 'error';
+      chapter.errorMessage = '上次生成未完成（服务已重启），可点击重试继续。';
+      changed = true;
+    }
+    for (const node of Object.values(chapter.nodes)) {
+      if (recoverTurns(node.turns)) changed = true;
+      if (node.status === 'streaming') {
+        node.status = 'error';
+        node.errorMessage = '上次生成未完成（服务已重启），已保留已生成的片段，可点击重试。';
+        changed = true;
+      }
+      if (node.generationToken !== undefined) {
+        delete node.generationToken;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality): string {
+  return exportQuizzes(markdown, quality?.quizzes).replace(/```(reveal|think)\s*\n([\s\S]*?)```/gi, (full, _kind: string, rawBody: string) => {
+    try {
+      const parsed = JSON.parse(rawBody.trim()) as Record<string, unknown>;
+      const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+      const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
+      const answer = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
+      if (title && answer) {
+        const out = [`> **思考与揭晓**：${title}`];
+        if (prompt) out.push(`> ${prompt.replace(/\n/g, '\n> ')}`);
+        out.push('>');
+        out.push(`> **解析**：${answer.replace(/\n/g, '\n> ')}`);
+        return out.join('\n');
+      }
+    } catch {
+      // Keep original fenced block if non-JSON
+    }
+    return full;
+  });
+}
+
+export function stripTermMarkers(markdown: string, quality?: AnswerQuality): string {
+  // Match quiz checks before stripping term markers from the displayed text.
+  const segments = formatStudyBlocksForExport(markdown, quality).split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  const cleaned = segments
+    .map((segment, idx) => (idx % 2 === 1 ? segment : segment.replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1')))
+    .join('');
+  const notes = quality?.review?.filter(n => n.status !== 'clear' && n.status !== 'corrected' && n.status !== 'deduction') ?? [];
+  return [cleaned, ...notes.map(n => '> **待核对** ' + n.name + ' · ' + (n.reason ?? '未完成核验'))].join('\n\n');
+}
+
+/** 旧版单纯书本序列化。含学习记录的下载使用 BookStore.exportBackup。 */
+export function exportBookJson(book: Book): string {
+  const copy = structuredClone(book);
+  protectSharedCopy(copy);
+  return JSON.stringify(copy, null, 2) + '\n';
+}
+
+export function exportBookMarkdown(book: Book): string {
+  const lines: string[] = [];
+  lines.push(`# ${book.title}`);
+  lines.push('');
+  if (book.overview) {
+    lines.push(`> ${book.overview}`);
+    lines.push('');
+  }
+  if (book.background || book.goal) {
+    if (book.background) lines.push(`- **当前基础**：${book.background}`);
+    if (book.goal) lines.push(`- **学习侧重**：${book.goal}`);
+    lines.push('');
+  }
+  if (book.referenceAnchors?.length) {
+    lines.push('## 参照体系', '');
+    for (const anchor of book.referenceAnchors) {
+      lines.push(`- **${sharedLabel(anchor.name)}** · ${sharedLabel(anchor.role)}`);
+    }
+    lines.push('', '> 以上为本书目录与脉络编排参照的经典体系（未挂载对应原件时不虚构页码与逐字引文）。', '');
+  }
+  if (book.sources && book.sources.length > 0) {
+    lines.push('## 参考资料');
+    lines.push('');
+    for (const src of book.sources) {
+      const origin = sharedOrigin(src);
+      const originSuffix = origin ? `（${origin}）` : '';
+      const label = src.provenance && src.provenance !== 'user' ? `[${sharedLabel(sourceLabel(src.provenance, src.meta?.authorityLabel))}] ` : '';
+      lines.push(`- ${label}**${sharedLabel(src.title)}**${originSuffix} · ${src.charCount} 字`);
+    }
+    lines.push('');
+  }
+
+  lines.push('## 目录');
+  lines.push('');
+  for (const chapter of book.chapters) {
+    const followupCount = Object.values(chapter.nodes).reduce((count, node) =>
+      count + (getNodeRole(node) === 'leaf' || node.question ? 1 : 0) + (node.turns?.length ?? 0), 0);
+    const badge = chapter.status === 'ready' ? `已生成，${followupCount} 条追问` : chapter.status === 'error' ? '生成中断' : '未生成';
+    lines.push(`${chapter.index}. **${chapter.title}**（${badge}）— ${chapter.summary}`);
+  }
+  lines.push('');
+
+  const renderTurns = (node: KnowledgeNode) => {
+    for (const turn of node.turns ?? []) {
+      lines.push('**追问**　' + turn.question, '', stripTermMarkers(turn.content || '_（暂未收到回答）_', turn.quality), '');
+      if (turn.status !== 'ready') lines.push('_本轮尚未完成。_', '');
+    }
+  };
+
+  const renderLeafCluster = (chapter: Chapter, nodeId: string, depth: number): void => {
+    const node = chapter.nodes[nodeId];
+    if (!node) return;
+    const headingLevel = Math.min(6, depth + 3);
+    const prefix = '#'.repeat(headingLevel);
+    const masteryTag = node.mastery === 'mastered' ? ' [已掌握]' : '';
+    const leafKindLabel = node.branchStyle === 'divergent' ? '发散探索' : '子对话深挖';
+    lines.push(`${prefix} ${leafKindLabel}：${node.title}${masteryTag}`);
+    lines.push('');
+    if (node.anchor?.quote) {
+      lines.push(`> 摘录：「${node.anchor.quote}」`);
+      lines.push('');
+    }
+    if (node.question) {
+      lines.push(`**问题**：${node.question}`);
+      lines.push('');
+    }
+    lines.push(stripTermMarkers(node.content || '_（暂无内容）_', node.quality));
+    lines.push('');
+    renderTurns(node);
+    if (node.feynman) {
+      lines.push(`> **我的复述**（${node.feynman.passed ? '已通过' : '待完善'}）：${node.feynman.userExplanation}`);
+      lines.push(`> **AI 点评**：${node.feynman.feedback}`);
+      lines.push('');
+    }
+    for (const childId of node.childrenIds) {
+      renderLeafCluster(chapter, childId, depth + 1);
+    }
+  };
+
+  for (const chapter of book.chapters) {
+    lines.push('---');
+    lines.push('');
+    lines.push(`## 第 ${chapter.index} 章：${chapter.title}`);
+    lines.push('');
+    const rootNode = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
+    if (!rootNode) {
+      lines.push(`_${chapter.summary}_`);
+      lines.push('');
+      lines.push('_（本章尚未生成讲解）_');
+      lines.push('');
+      continue;
+    }
+
+    const visitedTrunks = new Set<string>();
+    const exportTrunkBranch = (trunk: KnowledgeNode, stepNum: number, branchTag: string): void => {
+      if (visitedTrunks.has(trunk.id)) return;
+      visitedTrunks.add(trunk.id);
+
+      if (stepNum > 1 || branchTag) {
+        const labelPrefix = `${String(stepNum).padStart(2, '0')}${branchTag ? `-${branchTag}` : ''}`;
+        lines.push(`### ${labelPrefix} · ${trunk.question || trunk.title}`);
+        lines.push('');
+      }
+      lines.push(stripTermMarkers(trunk.content, trunk.quality));
+      lines.push('');
+      renderTurns(trunk);
+      if (trunk.feynman) {
+        lines.push(`> **我的复述**（${trunk.feynman.passed ? '已通过' : '待完善'}）：${trunk.feynman.userExplanation}`);
+        lines.push(`> **AI 点评**：${trunk.feynman.feedback}`);
+        lines.push('');
+      }
+
+      const leafIds = trunk.childrenIds.filter((cid) => {
+        const child = chapter.nodes[cid];
+        return child && getNodeRole(child) === 'leaf';
+      });
+      for (const leafId of leafIds) {
+        renderLeafCluster(chapter, leafId, 1);
+      }
+
+      const childTrunks = trunk.childrenIds
+        .map((cid) => chapter.nodes[cid])
+        .filter((child): child is KnowledgeNode => Boolean(child && getNodeRole(child) === 'trunk'));
+
+      if (childTrunks.length === 1) {
+        exportTrunkBranch(childTrunks[0]!, stepNum + 1, branchTag);
+      } else if (childTrunks.length > 1) {
+        childTrunks.forEach((childTrunk, idx) => {
+          const letter = String.fromCharCode(65 + idx);
+          const nextTag = branchTag ? `${branchTag}.${letter}` : letter;
+          exportTrunkBranch(childTrunk, stepNum + 1, nextTag);
+        });
+      }
+    };
+
+    exportTrunkBranch(rootNode, 1, '');
+  }
+
+  return lines.join('\n').trim() + '\n';
+}
+
+export interface NodeSearchHit {
+  bookId: string;
+  bookTitle: string;
+  chapterId: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  nodeId: string;
+  role: 'trunk' | 'leaf';
+  title: string;
+  mastery?: MasteryStatus;
+  snippet: string;
+}
+
+export interface SourceChunkHit {
+  chunkId: string;
+  bookId: string;
+  sourceId: string;
+  sourceTitle: string;
+  sourceKind: BookSourceKind;
+  sourceOrigin?: string;
+  provenance?: BookSourceProvenance;
+  authorityLabel?: string;
+  chunkIndex: number;
+  pageNum?: number;
+  lineStart?: number;
+  lineEnd?: number;
+  heading?: string;
+  text: string;
+  score: number;
+}
+
+export class BookStore {
+  readonly #dataDir: string;
+  readonly #dbPath: string;
+  readonly #legacyBooksDir: string;
+  readonly #legacyBackupDir: string;
+  readonly #db: DatabaseSync;
+  readonly #review: ReviewEngine;
+  readonly #library: SourceLibrary;
+  readonly #pdfs: PdfOriginals;
+  readonly #draftCleanup: ReturnType<typeof setInterval>;
+  readonly #bookQueues = new Map<string, Promise<unknown>>();
+  #initPromise: Promise<void> | undefined;
+  #closed = false;
+
+  constructor(dataDir: string) {
+    this.#dataDir = dataDir;
+    this.#dbPath = join(dataDir, 'study-book.db');
+    this.#legacyBooksDir = join(dataDir, 'books');
+    this.#legacyBackupDir = join(dataDir, 'books_backup_v1');
+    this.#db = openStudyBookDatabase(this.#dbPath);
+    this.#review = new ReviewEngine(this.#db);
+    this.#library = new SourceLibrary(this.#db);
+    this.#pdfs = new PdfOriginals(this.#db, dataDir);
+    this.expireDrafts();
+    this.#draftCleanup = setInterval(() => {
+      try { this.expireDrafts(); } catch { console.warn('临时资料清理未完成，将在下一轮重试。'); }
+    }, 60 * 60_000);
+    this.#draftCleanup.unref();
+    this.#recoverInterruptedRows();
+  }
+
+  get dbPath(): string {
+    return this.#dbPath;
+  }
+
+  get database(): DatabaseSync {
+    return this.#db;
+  }
+
+  get reviewEngine(): ReviewEngine {
+    return this.#review;
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    clearInterval(this.#draftCleanup);
+    try {
+      this.#db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore
+    }
+    this.#db.close();
+  }
+
+  #recoverInterruptedRows(): void {
+    const now = new Date().toISOString();
+    this.#db
+      .prepare(
+        `UPDATE chapters
+         SET status = 'error',
+             error_message = COALESCE(error_message, '上次生成未完成（服务已重启），可点击重试继续。'),
+             updated_at = ?
+         WHERE status = 'generating'`,
+      )
+      .run(now);
+    this.#db
+      .prepare(
+        `UPDATE nodes
+         SET status = 'error',
+             error_message = COALESCE(error_message, '上次生成未完成（服务已重启），已保留已生成的片段，可点击重试。'),
+             generation_token = NULL,
+             updated_at = ?
+         WHERE status = 'streaming'`,
+      )
+      .run(now);
+    const interrupted = this.#db.prepare('SELECT rowid, turns_json FROM nodes WHERE turns_json IS NOT NULL AND generation_token IS NOT NULL').all();
+    for (const row of interrupted) {
+      const turns = JSON.parse(String(row.turns_json));
+      if (recoverTurns(turns)) this.#db.prepare('UPDATE nodes SET turns_json=? WHERE rowid=?').run(JSON.stringify(turns),row.rowid!);
+    }
+    // 重写只登记生成编号，原稿和原有状态一直有效。服务重启后注销旧请求。
+    this.#db.prepare('UPDATE nodes SET generation_token = NULL WHERE generation_token IS NOT NULL').run();
+  }
+
+  async #ensureMigrated(): Promise<void> {
+    this.#initPromise ??= this.#migrateLegacyJsonBooksOnce().catch((err) => {
+      this.#initPromise = undefined;
+      throw err;
+    });
+    return this.#initPromise;
+  }
+
+  /**
+   * One-time, idempotent, lossless import of legacy `data/books/*.json` files into SQLite,
+   * archiving originals safely into `data/books_backup_v1/` without ever deleting user data.
+   */
+  async #migrateLegacyJsonBooksOnce(): Promise<void> {
+    if (!existsSync(this.#legacyBooksDir)) return;
+    const entries = await readdir(this.#legacyBooksDir);
+    const jsonFiles = entries.filter((f) => f.endsWith('.json') && !f.startsWith('.'));
+    if (jsonFiles.length === 0) return;
+
+    const checkExists = this.#db.prepare('SELECT 1 FROM books WHERE id = ?');
+    for (const file of jsonFiles) {
+      const legacyId = file.slice(0, -5);
+      if (!BOOK_ID_RE.test(legacyId)) continue;
+      const srcPath = join(this.#legacyBooksDir, file);
+      let book: Book | undefined;
+      try {
+        book = await readJsonFile<Book>(srcPath);
+      } catch {
+        continue;
+      }
+      if (!book || !book.id || !BOOK_ID_RE.test(book.id)) continue;
+
+      const alreadyInDb = checkExists.get(book.id);
+      if (!alreadyInDb) {
+        for (const ch of book.chapters) Object.assign(ch, sourceBindings(ch.sourceRefs, book.sources));
+        recoverInterruptedBookInPlace(book);
+        this.#writeBookTransaction(book);
+      }
+
+      // Safely move original JSON into backup directory so repeated boots are O(1) and original stays recoverable
+      try {
+        await mkdir(this.#legacyBackupDir, { recursive: true });
+        const backupPath = join(this.#legacyBackupDir, file);
+        if (!existsSync(backupPath)) {
+          await rename(srcPath, backupPath);
+        }
+      } catch {
+        // Leave original in place if move fails; idempotency check prevents duplicate import
+      }
+    }
+  }
+
+  #enqueue<T>(bookId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.#bookQueues.get(bookId) ?? Promise.resolve();
+    const run = previous.then(task, task);
+    const settled = run.then(() => undefined, () => undefined);
+    this.#bookQueues.set(bookId, settled);
+    void settled.finally(() => {
+      if (this.#bookQueues.get(bookId) === settled) {
+        this.#bookQueues.delete(bookId);
+      }
+    });
+    return run;
+  }
+
+  #runInTx<T>(fn: () => T): T {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.#db.exec('COMMIT');
+      return out;
+    } catch (error) {
+      try {
+        this.#db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw error;
+    }
+  }
+
+  #insertSourceWithChunks(bookId: string, src: BookSource, replacing = false): void {
+    if (src.content === undefined) throw new Error('缺少资料原文，不能写入书库。');
+    this.#db
+      .prepare(
+        `INSERT INTO sources (id, book_id, title, kind, origin, content, char_count, meta_json, added_at, provenance)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(book_id, id) DO UPDATE SET
+           content = excluded.content, char_count = excluded.char_count, meta_json = excluded.meta_json,
+           provenance = excluded.provenance`,
+      )
+      .run(
+        src.id,
+        bookId,
+        src.title,
+        src.kind,
+        src.origin ?? null,
+        src.content,
+        src.charCount,
+        src.meta ? JSON.stringify(src.meta) : null,
+        src.addedAt,
+        src.provenance ?? 'user',
+      );
+
+    if (replacing) {
+      this.#db.prepare('DELETE FROM source_chunks WHERE book_id = ? AND source_id = ?').run(bookId, src.id);
+      this.#db.prepare('DELETE FROM source_chunks_fts WHERE book_id = ? AND source_id = ?').run(bookId, src.id);
+    }
+
+    const chunks = buildChunksForSource(src.content);
+    const insChunk = this.#db.prepare(
+      `INSERT INTO source_chunks (id, book_id, source_id, chunk_index, page_num, line_start, line_end, heading, text)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insFts = this.#db.prepare(
+      `INSERT INTO source_chunks_fts (chunk_id, book_id, source_id, title, heading, text)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    const indexedTitle = buildFtsIndexText(src.title);
+    for (const ch of chunks) {
+      const chunkId = `${src.id}#${ch.chunkIndex}`;
+      insChunk.run(
+        chunkId,
+        bookId,
+        src.id,
+        ch.chunkIndex,
+        ch.pageNum ?? null,
+        ch.lineStart ?? null,
+        ch.lineEnd ?? null,
+        ch.heading ?? null,
+        ch.text,
+      );
+      insFts.run(
+        chunkId,
+        bookId,
+        src.id,
+        indexedTitle,
+        buildFtsIndexText(ch.heading ?? ''),
+        buildFtsIndexText(ch.text),
+      );
+    }
+  }
+
+  #writeBookTransaction(book: Book, before?: Book, draft?: SourceDraft, history?: LearningHistory, afterInsert?: () => void): void {
+    this.#runInTx(() => {
+      if (draft) {
+        this.#library.checkDraft(draft, 'summary');
+        this.#db.prepare('UPDATE books SET draft_expires_at=NULL WHERE id=?').run(draft.id);
+      }
+      if (history && this.#db.prepare('SELECT 1 FROM books WHERE id = ?').get(book.id)) {
+        throw new Error('新书编号冲突，已取消恢复，请重新导入。');
+      }
+      this.#db
+        .prepare(
+          `INSERT INTO books (id, title, background, goal, overview, learning_mode, focus_directive, diagnostic_json, reference_anchors_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             title = excluded.title,
+             background = excluded.background,
+             goal = excluded.goal,
+             overview = excluded.overview,
+             learning_mode = excluded.learning_mode,
+             focus_directive = excluded.focus_directive,
+             diagnostic_json = excluded.diagnostic_json,
+             reference_anchors_json = excluded.reference_anchors_json,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          book.id,
+          book.title,
+          book.background ?? null,
+          book.goal ?? null,
+          book.overview,
+          book.learningMode ?? 'deep',
+          book.focusDirective ?? null,
+          book.diagnostic ? JSON.stringify(book.diagnostic) : null,
+          book.referenceAnchors ? JSON.stringify(book.referenceAnchors) : null,
+          book.createdAt,
+          book.updatedAt,
+        );
+
+      // Reconcile chapters & nodes cleanly in one atomic transaction
+      writeChapterChanges(this.#db, book.id, before?.chapters ?? [], book.chapters);
+      if (before) {
+        if (!isDeepStrictEqual(before.sources, book.sources)) throw new Error('请通过资料管理修改原文。');
+      } else {
+        for (const src of book.sources?.slice(draft?.sourceIds.length ?? 0) ?? []) {
+          this.#insertSourceWithChunks(book.id, src);
+        }
+      }
+      if (history) insertHistory(this.#db, book.id, history);
+      afterInsert?.();
+    });
+  }
+
+  #readChapters(bookId: string, onlyId?: string, nodeId?: string): Chapter[] {
+    const params = onlyId ? [bookId, onlyId] : [bookId];
+    const chRows = this.#db
+      .prepare(
+        `SELECT id, idx, title, summary, key_concepts_json, status, archived, error_message, root_node_id, outline_json, source_refs_json, updated_at
+         FROM chapters WHERE book_id = ?${onlyId ? ' AND id = ?' : ''} ORDER BY idx ASC`,
+      )
+      .all(...params) as Array<{
+      id: string;
+      idx: number;
+      title: string;
+      summary: string;
+      key_concepts_json: string;
+      status: Chapter['status'];
+      archived: number;
+      error_message: string | null;
+      root_node_id: string | null;
+      outline_json: string | null;
+      source_refs_json: string | null;
+      updated_at: string;
+    }>;
+
+    const nodeRows = this.#db
+      .prepare(
+        `SELECT id, chapter_id, parent_id, children_ids_json, kind, branch_style, outline_part_id, title,
+                anchor_json, question, content, status, mastery, feynman_json, citations_json, error_message,
+                generation_token, model_used, provider_used, usage_json, created_at, updated_at, turns_json, answer_number, answer_count, quality_json
+         FROM nodes WHERE book_id = ?${onlyId ? ' AND chapter_id = ?' : ''}${nodeId ? ' AND id = ?' : ''}`,
+      )
+      .all(...params, ...(nodeId ? [nodeId] : [])) as Array<{
+      id: string;
+      chapter_id: string;
+      parent_id: string | null;
+      children_ids_json: string;
+      kind: KnowledgeNode['kind'];
+      branch_style: KnowledgeNode['branchStyle'] | null;
+      outline_part_id: string | null;
+      title: string;
+      anchor_json: string | null;
+      question: string | null;
+      content: string;
+      status: KnowledgeNode['status'];
+      mastery: MasteryStatus | null;
+      feynman_json: string | null;
+      citations_json: string | null;
+      error_message: string | null;
+      generation_token: string | null;
+      model_used: string | null;
+      provider_used: KnowledgeNode['providerUsed'] | null;
+      usage_json: string | null;
+      turns_json: string | null;
+      quality_json: string | null;
+      answer_number: number;
+      answer_count: number;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    const nodesByChapter = new Map<string, Record<string, KnowledgeNode>>();
+    for (const row of nodeRows) {
+      let bucket = nodesByChapter.get(row.chapter_id);
+      if (!bucket) {
+        bucket = {};
+        nodesByChapter.set(row.chapter_id, bucket);
+      }
+      const anchor = parseJsonSafe<AnchorQuote | undefined>(row.anchor_json, undefined);
+      const feynman = parseJsonSafe<FeynmanCheck | undefined>(row.feynman_json, undefined);
+      const citations = parseJsonSafe<NodeCitation[] | undefined>(row.citations_json, undefined);
+      const usage = parseJsonSafe<TokenUsage | undefined>(row.usage_json, undefined);
+      const node: KnowledgeNode = {
+        id: row.id,
+        parentId: row.parent_id,
+        childrenIds: parseJsonSafe<string[]>(row.children_ids_json, []),
+        kind: row.kind,
+        ...(row.branch_style ? { branchStyle: row.branch_style } : {}),
+        ...(row.outline_part_id ? { outlinePartId: row.outline_part_id } : {}),
+        title: row.title,
+        ...(anchor ? { anchor } : {}),
+        ...(row.question !== null ? { question: row.question } : {}),
+        content: row.content,
+        status: row.status,
+        ...(row.mastery ? { mastery: row.mastery } : {}),
+        ...(feynman ? { feynman } : {}),
+        ...(citations ? { citations } : {}),
+        ...(row.error_message !== null ? { errorMessage: row.error_message } : {}),
+        ...(row.generation_token !== null ? { generationToken: row.generation_token } : {}),
+        ...(row.model_used !== null ? { modelUsed: row.model_used } : {}),
+        ...(row.provider_used ? { providerUsed: row.provider_used } : {}),
+        ...(usage ? { usage } : {}),
+        ...(row.quality_json ? { quality: JSON.parse(row.quality_json) } : {}),
+        ...(row.turns_json ? { turns: JSON.parse(row.turns_json) } : {}),
+        ...(row.answer_count > 1 ? { version:row.answer_number, versionCount:row.answer_count } : {}),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+      bucket[node.id] = node;
+    }
+
+    return chRows.map((ch) => {
+      const outline = parseJsonSafe<ChapterOutline | undefined>(ch.outline_json, undefined);
+      return {
+        id: ch.id,
+        index: ch.idx,
+        title: ch.title,
+        summary: ch.summary,
+        keyConcepts: parseJsonSafe<string[]>(ch.key_concepts_json, []),
+        ...(ch.source_refs_json ? { sourceRefs: parseJsonSafe<string[]>(ch.source_refs_json, []) } : {}),
+        status: ch.status,
+        ...(ch.archived ? { archived: true } : {}),
+        ...(ch.error_message !== null ? { errorMessage: ch.error_message } : {}),
+        ...(ch.root_node_id !== null ? { rootNodeId: ch.root_node_id } : {}),
+        ...(outline && Array.isArray(outline.parts) ? { outline } : {}),
+        nodes: nodesByChapter.get(ch.id) ?? {},
+        updatedAt: ch.updated_at,
+      };
+    });
+  }
+
+  #readSources(bookId: string, projection: SourceProjection = 'full'): BookSource[] {
+    return this.#library.read(bookId, projection);
+  }
+
+  #readBookFromDb(bookId: string, projection: SourceProjection = 'summary'): Book | undefined {
+    const bRow = this.#db
+      .prepare('SELECT id, title, background, goal, overview, learning_mode, focus_directive, diagnostic_json, reference_anchors_json, created_at, updated_at FROM books WHERE id = ? AND draft_expires_at IS NULL')
+      .get(bookId) as
+      | {
+          id: string;
+          title: string;
+          background: string | null;
+          goal: string | null;
+          overview: string;
+          learning_mode: LearningMode | null;
+          focus_directive: string | null;
+          diagnostic_json: string | null;
+          reference_anchors_json: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!bRow) return undefined;
+
+    const chapters = this.#readChapters(bookId);
+    const sources = this.#readSources(bookId, projection);
+    const referenceAnchors = parseJsonSafe<BookReferenceAnchor[] | undefined>(bRow.reference_anchors_json, undefined);
+    const diagnostic = parseJsonSafe<DiagnosticRecord | undefined>(bRow.diagnostic_json, undefined);
+
+    return {
+      id: bRow.id,
+      title: bRow.title,
+      ...(bRow.background !== null ? { background: bRow.background } : {}),
+      ...(bRow.goal !== null ? { goal: bRow.goal } : {}),
+      overview: bRow.overview,
+      learningMode: bRow.learning_mode ?? 'deep',
+      ...(bRow.focus_directive ? { focusDirective: bRow.focus_directive } : {}),
+      ...(diagnostic ? { diagnostic } : {}),
+      ...(referenceAnchors ? { referenceAnchors } : {}),
+      sources,
+      createdAt: bRow.created_at,
+      updatedAt: bRow.updated_at,
+      chapters,
+    };
+  }
+
+  /**
+   * Pure SQLite aggregate shelf query — never loads chapter prose or 80K source blobs into RAM.
+   */
+  async listBooks(): Promise<BookSummary[]> {
+    await this.#ensureMigrated();
+    const example = this.#exampleId();
+    const rows = this.#db
+      .prepare(
+        `SELECT
+           b.id,
+           b.title,
+           b.background,
+           b.goal,
+           b.overview,
+           b.learning_mode,
+           b.focus_directive,
+           b.created_at,
+           b.updated_at,
+           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id) AS chapter_count,
+           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.status = 'ready') AS generated_chapter_count,
+           (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id) AS total_nodes,
+           (SELECT COUNT(*) FROM sources s WHERE s.book_id = b.id) AS source_count,
+           (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id AND n.role = 'leaf') AS total_leaf_count,
+           (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id AND n.role = 'leaf' AND n.mastery = 'mastered') AS mastered_leaf_count,
+           (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id AND n.mastery = 'mastered') AS mastered_node_count
+         FROM books b WHERE b.draft_expires_at IS NULL
+         ORDER BY b.updated_at DESC`,
+      )
+      .all() as Array<{
+      id: string;
+      title: string;
+      background: string | null;
+      goal: string | null;
+      overview: string;
+      created_at: string;
+      updated_at: string;
+      learning_mode: LearningMode | null;
+      focus_directive: string | null;
+      chapter_count: number;
+      generated_chapter_count: number;
+      total_nodes: number;
+      source_count: number;
+      total_leaf_count: number;
+      mastered_leaf_count: number;
+      mastered_node_count: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      ...(r.background !== null ? { background: r.background } : {}),
+      ...(r.goal !== null ? { goal: r.goal } : {}),
+      overview: r.overview,
+      learningMode: r.learning_mode ?? 'deep',
+      ...(r.focus_directive ? { focusDirective: r.focus_directive } : {}),
+      ...(r.id === example ? { isExample: true } : {}),
+      chapterCount: Number(r.chapter_count),
+      generatedChapterCount: Number(r.generated_chapter_count),
+      totalNodes: Number(r.total_nodes),
+      sourceCount: Number(r.source_count),
+      masteredNodeCount: Number(r.mastered_node_count),
+      masteredLeafCount: Number(r.mastered_leaf_count),
+      totalLeafCount: Number(r.total_leaf_count),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  async getBook(bookId: string, projection: SourceProjection = 'full'): Promise<Book | undefined> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => this.#readBookFromDb(bookId, projection));
+  }
+
+  async getBookForPlanning(bookId: string) {
+    const book = await this.getBook(bookId, 'outline');
+    if (book?.learningMode !== 'review' || !book.sources?.length) return book;
+    return { ...book, sources: this.#library.forReview(book.id, book.sources) };
+  }
+
+  async getBookSource(bookId: string, sourceId: string): Promise<SourceDocument | undefined> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => this.#library.readOne(bookId, sourceId));
+  }
+
+  async groundSources(
+    book: Book,
+    query: string,
+    budget: number,
+    refs?: string[],
+    summary?: string,
+    guide?: ReviewGuide,
+    question?: string,
+  ) {
+    const sources = book.sources ?? [];
+    if (book.learningMode === 'review' && guide?.methods.length) {
+      return groundReview(
+        sources,
+        guide,
+        query,
+        budget,
+        refs,
+        this.#library.reviewIndex(book.id, (terms, ids) => this.searchSourceChunks(book.id, terms, 18, ids)),
+      );
+    }
+    return groundChapterSources(
+      sources,
+      query,
+      budget,
+      refs,
+      async (terms, ids) => {
+        const hits = await this.searchSourceChunks(book.id, terms, 30, ids);
+        return hits.length ? hits : this.#library.openingChunks(book.id, sources, ids);
+      },
+      async ids => ids.flatMap(id => this.#library.read(book.id, 'full', id)),
+      reviewSourceHints(book, query, summary),
+      book.learningMode === 'review' ? question : undefined,
+    );
+  }
+
+  // Manual checks may only consult the stored locations the displayed answer
+  // cited. Do not rescan local folders or silently read updated files.
+  citedText(book: Book, citations: NodeCitation[]): string {
+    const excerpts: string[] = [];
+    let room = 18_000;
+    for (const c of citations) {
+      const source = book.sources?.find(s => s.id === c.sourceId);
+      if (!source || (c.sourceHash && c.sourceHash !== source.meta?.contentHash)) continue;
+      const byPage = c.pageNum !== undefined;
+      if (!byPage && c.lineStart === undefined) continue;
+      const rows = this.#db.prepare(`SELECT text,line_start, line_end FROM source_chunks
+        WHERE book_id=? AND source_id=? AND ${byPage ? 'page_num=?' : 'line_end>=? AND line_start<=?'}
+        ORDER BY chunk_index`).iterate(book.id, c.sourceId, ...(byPage ? [c.pageNum!] : [c.lineStart!, c.lineEnd ?? c.lineStart!]));
+      let body = '';
+      for (const row of rows) {
+        let part = String(row.text);
+        if (!byPage) part = part.split('\n').slice(Math.max(0, c.lineStart! - Number(row.line_start)), (c.lineEnd ?? c.lineStart!) - Number(row.line_start) + 1).join('\n');
+        if (body.length + part.length > room) break;
+        body += (body ? '\n' : '') + part;
+      }
+      if (!body || !c.snippet.trim() || !body.replace(/\s/g, '').includes(c.snippet.replace(/\s/g, ''))) continue;
+      const excerpt = '【[' + c.tag + '] ' + source.title + '】\n' + body;
+      if (excerpt.length + 2 > room) continue;
+      room -= excerpt.length + 2; excerpts.push(excerpt);
+    }
+    return excerpts.join('\n\n');
+  }
+
+  getOriginalPdf(bookId: string, sourceId: string) {
+    assertBookId(bookId);
+    return this.#pdfs.original(bookId, sourceId);
+  }
+
+  async attachOriginalPdf(bookId: string, sourceId: string, pdf: Buffer) {
+    const previous = await this.getBookSource(bookId, sourceId);
+    if (!previous) throw new Error('找不到该资料，可能已被移除。');
+    if (!isUploadedPdf(previous)) throw new Error('只能为已上传的 PDF 资料补选原件。');
+    const { content, meta } = await extractPdfTextWithMeta(pdf, previous.title, previous);
+    return this.#enqueue(bookId, async () => {
+      const source = this.#library.readOne(bookId, sourceId);
+      if (!source || source.content !== previous.content) throw new Error('资料已变化，请刷新后再补选原件。');
+      return this.#pdfs.save(pdf, original => this.#runInTx(() => {
+        if (!original) throw new Error('请选择 PDF 原件。');
+        this.#pdfs.link(bookId, sourceId, original);
+        // Refresh only this document's extracted text. Page numbers and source ID stay stable.
+        if (source.content !== content || source.meta?.docFormat !== 'pdf') {
+          source.content = content;
+          source.charCount = content.length;
+          source.meta = { ...source.meta, ...meta };
+          this.#insertSourceWithChunks(bookId, source, true);
+        }
+        return { source: { ...sourceSummary(source), originalPdfBytes: original.size } };
+      }));
+    });
+  }
+
+  async stageSource(draftId: string | undefined, file: NewSource, pdf?: Buffer) {
+    if (file.kind !== 'file' && file.kind !== 'text') throw new Error('请上传文本或文档。');
+    await this.#ensureMigrated();
+    const source = newDocument({ ...file, id: undefined, provenance: 'user' }, new Date().toISOString());
+    return this.#pdfs.save(pdf, original => this.#runInTx(() => {
+      const id = this.#library.startOrExtend(draftId, Date.now());
+      this.#library.checkRoom(id);
+      this.#insertSourceWithChunks(id, source);
+      if (original) {
+        this.#pdfs.link(id, source.id, original);
+        source.originalPdfBytes = original.size;
+      }
+      return { draftId: id, source: sourceSummary(source) };
+    }));
+  }
+
+  listDraft(id: string) {
+    return this.#library.listDraft(id);
+  }
+
+  async readDraft(draft: SourceDraft, review = false) {
+    const sources = this.#library.checkDraft(draft, 'outline');
+    return review ? this.#library.forReview(draft.id, sources) : sources;
+  }
+
+  async removeDraftSource(id: string, sourceId: string): Promise<void> {
+    this.#runInTx(() => this.#library.removeFromDraft(id, sourceId));
+    this.#pdfs.collect();
+  }
+
+  expireDrafts(now = Date.now()): void {
+    this.#runInTx(() => this.#library.expire(now));
+    this.#pdfs.collect();
+  }
+
+  async exportBackup(bookId: string): Promise<BookBackup | undefined> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      checkBackupSize(this.#db, bookId);
+      // 备份始终需要所有章节、节点和资料的全文，不能用按需加载的阅读视图。
+      const book = this.#readBookFromDb(bookId, 'full');
+      return book && readBackup(this.#db, book, MAX_CHAPTERS_PER_BOOK);
+    });
+  }
+
+  #exampleId() {
+    return this.#db.prepare("SELECT value FROM schema_meta WHERE key='example_book'").get()?.value as string | undefined;
+  }
+
+  // Run after legacy migration, before serving the shelf. The marker survives
+  // deletion so opening the app again never reverses a user's choice.
+  async openExample(reason: 'startup' | 'requested'): Promise<Book | undefined> {
+    await this.#ensureMigrated();
+    return this.#enqueue('example:install', async () => {
+      const previous = this.#exampleId();
+      if (previous !== undefined && reason === 'startup') return;
+      if (previous) {
+        const saved = this.#readBookFromDb(previous, 'summary');
+        if (saved) return saved;
+      }
+      const mark = this.#db.prepare("INSERT OR REPLACE INTO schema_meta (key,value) VALUES ('example_book',?)");
+      if (reason === 'startup' && this.#db.prepare('SELECT 1 FROM books WHERE draft_expires_at IS NULL LIMIT 1').get()) {
+        mark.run('');
+        return;
+      }
+
+      // Only read the three fixed, bundled assets, never a path supplied by a backup.
+      const folder = new URL('../../../examples/bounds/', import.meta.url);
+      const [json, scope, practice] = await Promise.all([
+        readFile(new URL('study-book.json', folder), 'utf8'),
+        readFile(new URL('scope.pdf', folder)),
+        readFile(new URL('practice.pdf', folder)),
+      ]);
+      const id = 'book_' + randomUUID().replace(/-/g, '').slice(0, 12);
+      const { backupVersion, quizAttempts, reviewCards, answerVersions, ...book } =
+        prepareBackup(JSON.parse(json), MAX_CHAPTERS_PER_BOOK, id);
+      const [first, second] = book.sources ?? [];
+      if (first?.origin !== 'scope.pdf' || second?.origin !== 'practice.pdf' || book.learningMode !== 'review') {
+        throw new Error('随附示例书与原件不匹配。');
+      }
+      return this.#pdfs.save(scope, left => this.#pdfs.save(practice, right => {
+        if (!left || !right) throw new Error('示例书缺少原件。');
+        this.#writeBookTransaction(book, undefined, undefined, { quizAttempts, reviewCards, answerVersions }, () => {
+          this.#pdfs.link(id, first.id, left);
+          this.#pdfs.link(id, second.id, right);
+          mark.run(id);
+        });
+        return this.#readBookFromDb(id, 'summary');
+      }));
+    });
+  }
+
+  async restoreBackup(input: unknown): Promise<Book> {
+    await this.#ensureMigrated();
+    const id = 'book_' + randomUUID().replace(/-/g, '').slice(0, 12);
+    const { backupVersion, quizAttempts, reviewCards, answerVersions, ...book } = prepareBackup(input, MAX_CHAPTERS_PER_BOOK, id);
+    recoverInterruptedBookInPlace(book);
+    this.#writeBookTransaction(book, undefined, undefined, { quizAttempts, reviewCards, answerVersions });
+    return book;
+  }
+
+  async createBook(input: {
+    title: string;
+    background?: string;
+    goal?: string;
+    overview: string;
+    learningMode?: LearningMode;
+    focusDirective?: string;
+    diagnostic?: DiagnosticRecord;
+    referenceAnchors?: BookReferenceAnchor[];
+    sources?: NewSource[];
+    sourceDraft?: SourceDraft;
+    chapters: Array<{ title: string; summary: string; keyConcepts: string[]; sourceRefs?: string[]; review?: ReviewGuide }>;
+  }): Promise<Book> {
+    await this.#ensureMigrated();
+    if (!input.chapters.length || input.chapters.length > MAX_CHAPTERS_PER_BOOK) {
+      throw new Error(`请保留至少一章，最多 ${MAX_CHAPTERS_PER_BOOK} 章。请调整目录后再试。`);
+    }
+    const id = input.sourceDraft?.id ?? `book_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const now = new Date().toISOString();
+    const staged = input.sourceDraft ? this.#library.checkDraft(input.sourceDraft, 'summary') : [];
+    const initialSources = [...staged, ...(input.sources ?? []).map(s => newDocument(s, now))];
+    assertSourceCapacity(initialSources);
+    if (new Set(initialSources.map(source => source.id)).size !== initialSources.length) throw new Error('同一本书的资料编号不能重复。');
+    const book: Book = {
+      id,
+      title: input.title.trim(),
+      ...(input.background?.trim() ? { background: input.background.trim() } : {}),
+      ...(input.goal?.trim() ? { goal: input.goal.trim() } : {}),
+      overview: input.overview.trim(),
+      ...(input.focusDirective?.trim() ? { focusDirective: input.focusDirective.trim() } : {}),
+      learningMode: input.learningMode ?? 'deep',
+      ...(input.diagnostic ? { diagnostic: input.diagnostic } : {}),
+      ...(input.referenceAnchors ? { referenceAnchors: input.referenceAnchors } : {}),
+      sources: initialSources,
+      createdAt: now,
+      updatedAt: now,
+      chapters: input.chapters.map((ch, idx) => ({
+        id: `ch_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+        index: idx + 1,
+        ...sourceBindings(ch.sourceRefs, initialSources),
+        ...(ch.review && input.learningMode === 'review'
+          ? { outline: studyOutline(ch.review, ch.title, ch.summary, initialSources, now) } : {}),
+        title: ch.title.trim(),
+        summary: ch.summary.trim(),
+        keyConcepts: ch.keyConcepts.map((k) => k.trim()).filter(Boolean),
+        status: 'pending',
+        nodes: {},
+        updatedAt: now,
+      })),
+    };
+    return this.#enqueue(id, async () => {
+      this.#writeBookTransaction(book, undefined, input.sourceDraft);
+      return structuredClone(book);
+    });
+  }
+
+  /**
+   * Serialized Read-Modify-Write transaction for a single book.
+   * Skips DB write completely when updater leaves the book unchanged (zero no-op disk writes).
+   */
+  async mutateBook<T>(bookId: string, updater: (book: Book) => T | Promise<T>): Promise<{ book: Book; result: T }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const book = this.#readBookFromDb(bookId);
+      if (!book) throw new Error('找不到对应的书本。');
+      const before = structuredClone(book);
+      const result = await updater(book);
+      if (!isDeepStrictEqual(before, book)) {
+        book.updatedAt = new Date().toISOString();
+        this.#writeBookTransaction(book, before);
+      }
+      return { book: structuredClone(book), result };
+    });
+  }
+
+  /** 生成前需要全书上下文，但只允许本次更新所在章节。 */
+  async prepareGeneration<T>(bookId: string, chapterId: string, update: (chapter: Chapter, book: Book) => T): Promise<{book: Book; result: T}> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => this.#runInTx(() => {
+      const book = this.#readBookFromDb(bookId);
+      const chapter = book?.chapters.find(ch => ch.id === chapterId);
+      if (!book || !chapter) throw new Error('找不到对应的章节。');
+      const previous = structuredClone(chapter);
+      const result = update(chapter, book);
+      if (!isDeepStrictEqual(previous, chapter)) {
+        book.updatedAt = this.#persistChapter(bookId, previous, chapter);
+      }
+      return { book, result };
+    }));
+  }
+
+  /** 成功、失败都在写事务中核对本次生成编号。旧请求不能覆盖重试，更不能复活已移除的节点。 */
+  async finishGeneration<T>(
+    bookId: string, chapterId: string, nodeId: string, token: string,
+    update: (chapter: Chapter, node: KnowledgeNode) => T,
+    expectedStatus: KnowledgeNode['status'] = 'streaming',
+    archive?: {turnId?: string},
+  ): Promise<T | undefined> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => this.#runInTx(() => {
+      const chapter = this.#readChapters(bookId, chapterId)[0];
+      const node = chapter?.nodes[nodeId];
+      if (!chapter || !node || node.status !== expectedStatus || node.generationToken !== token) return;
+      const previous = structuredClone(chapter);
+      delete node.generationToken;
+      if (archive) archiveAnswer(this.#db,bookId,chapterId,node,archive.turnId);
+      const result = update(chapter, node);
+      this.#persistChapter(bookId, previous, chapter);
+      return result;
+    }));
+  }
+
+  async #editAnswer(bookId: string, chapterId: string, nodeId: string, edit: (node: KnowledgeNode) => void) {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () =>
+      this.#runInTx(() => {
+        const chapter = this.#readChapters(bookId, chapterId)[0];
+        const node = chapter?.nodes[nodeId];
+        if (!chapter || !node) throw new Error('找不到该节点。');
+        if (node.generationToken || node.status === 'streaming')
+          throw new Error('请先等待本节点生成结束，或停止生成。');
+        const previous = structuredClone(chapter);
+        edit(node);
+        node.updatedAt = chapter.updatedAt = new Date().toISOString();
+        if (chapter.rootNodeId === node.id) {
+          chapter.status = node.status === 'error' ? 'error' : 'ready';
+          if (node.errorMessage) chapter.errorMessage = node.errorMessage;
+          else delete chapter.errorMessage;
+        }
+        this.#persistChapter(bookId, previous, chapter);
+        return node;
+      }),
+    );
+  }
+
+  async changeQuiz(bookId: string, chapterId: string, nodeId: string, edit: QuizEdit, signal: AbortSignal) {
+    return this.#editAnswer(bookId, chapterId, nodeId, node => {
+      signal.throwIfAborted();
+      const answer = getAnswer(node, edit.turnId);
+      const change = changedQuiz(answer, edit);
+      archiveAnswer(this.#db, bookId, chapterId, node, edit.turnId);
+      answer.content = change.content;
+      answer.quality = change.quality;
+      answer.updatedAt = new Date().toISOString();
+      if (edit.usage) answer.usage = edit.usage;
+    });
+  }
+
+  selectAnswerVersion(bookId: string, chapterId: string, nodeId: string, change: VersionChange) {
+    return this.#editAnswer(bookId, chapterId, nodeId, node =>
+      switchAnswer(this.#db, bookId, chapterId, node, change),
+    );
+  }
+
+  deleteDiscussionTurn(bookId: string, chapterId: string, nodeId: string, turnId: string, updatedAt: string) {
+    return this.#editAnswer(bookId, chapterId, nodeId, node => {
+      const turn = node.turns?.find(t => t.id === turnId);
+      if (!turn) throw new Error('找不到这轮追问。');
+      if (turn.updatedAt !== updatedAt) throw new Error('这轮追问已变化，请刷新后重新确认。');
+      node.turns = node.turns!.filter(t => t.id !== turnId);
+      if (!node.turns.length) delete node.turns;
+      this.#db
+        .prepare('DELETE FROM answer_versions WHERE book_id=? AND chapter_id=? AND node_id=? AND turn_id=?')
+        .run(bookId, chapterId, nodeId, turnId);
+    });
+  }
+
+  #persistChapter(bookId: string, previous: Chapter, chapter: Chapter): string {
+    const now = new Date().toISOString();
+    writeChapterChanges(this.#db, bookId, [previous], [chapter]);
+    this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
+    return now;
+  }
+
+  /**
+   * Fast O(1) streaming checkpoint guarded strictly by `generationToken` so a stale checkpoint
+   * can NEVER overwrite a newer retry or completed node.
+   */
+  async checkpointStreamingNode(
+    bookId: string,
+    chapterId: string,
+    nodeId: string,
+    generationToken: string,
+    partialContent: string,
+    turnId?: string,
+  ): Promise<boolean> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const now = new Date().toISOString();
+      if (turnId) {
+        // Retrying an empty earlier reply must not checkpoint into a later turn.
+        const updated = this.#db.prepare(`UPDATE nodes SET turns_json=json_set(turns_json,'$[' || t.key || '].content', ?), updated_at=?
+          FROM (SELECT e.key FROM nodes n, json_each(n.turns_json) AS e
+            WHERE n.book_id=? AND n.chapter_id=? AND n.id=? AND n.generation_token=?
+              AND json_extract(e.value,'$.id')=? AND json_extract(e.value,'$.status')='streaming') AS t
+          WHERE book_id=? AND chapter_id=? AND id=? AND generation_token=?`)
+          .run(partialContent, now, bookId, chapterId, nodeId, generationToken, turnId, bookId, chapterId, nodeId, generationToken);
+        return updated.changes > 0;
+      }
+      const info = this.#db
+        .prepare(
+          `UPDATE nodes
+           SET content = ?, updated_at = ?
+           WHERE book_id = ? AND chapter_id = ? AND id = ? AND generation_token = ? AND status = 'streaming'`,
+        )
+        .run(partialContent, now, bookId, chapterId, nodeId, generationToken);
+      return Number(info.changes) > 0;
+    });
+  }
+
+  async deleteBook(bookId: string): Promise<boolean> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const info = this.#runInTx(() => {
+        this.#db.prepare('DELETE FROM nodes_fts WHERE book_id = ?').run(bookId);
+        this.#db.prepare('DELETE FROM source_chunks_fts WHERE book_id = ?').run(bookId);
+        return this.#db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
+      });
+      this.#pdfs.collect();
+      return Number(info.changes) > 0;
+    });
+  }
+
+  async updateOutline(
+    bookId: string,
+    patch: {
+      title?: string;
+      background?: string;
+      goal?: string;
+      overview?: string;
+      chapters?: Array<{ id?: string; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+      baseOutline?: string;
+      deleteChapters?: Array<DeleteConfirmation & { id: string }>;
+    },
+    options?: { allowDeletePopulated?: boolean },
+  ): Promise<Book> {
+    const { book } = await this.mutateBook(bookId, async (current) => {
+      if (patch.title !== undefined && !patch.title.trim()) throw new Error('书名不能为空。');
+      if (patch.chapters?.some(ch => !ch.title.trim())) throw new Error('章节标题不能为空。');
+      if (patch.chapters && (patch.chapters.length < 1 || patch.chapters.length > MAX_CHAPTERS_PER_BOOK)) {
+        throw new Error(`请保留至少一章，最多 ${MAX_CHAPTERS_PER_BOOK} 章。`);
+      }
+      if (patch.deleteChapters?.length && !patch.chapters) throw new Error('删除章节时请提交完整目录。');
+      if (patch.baseOutline !== undefined && patch.baseOutline !== outlineSnapshot(current)) {
+        throw new Error('目录已变化，请刷新后重新编辑。');
+      }
+      if (patch.chapters) {
+        const existingById = new Map(current.chapters.map((ch) => [ch.id, ch]));
+        const retained = new Set<string>();
+        for (const { id } of patch.chapters) {
+          if (id === undefined) continue;
+          if (!existingById.has(id)) throw new Error('目录中有不存在的章节，请刷新后重新编辑。');
+          if (retained.has(id)) throw new Error('目录中不能重复使用同一章节。');
+          retained.add(id);
+        }
+        const removed = current.chapters.filter(ch => !retained.has(ch.id));
+        if (options?.allowDeletePopulated === false) {
+          const populated = removed.find(ch => Object.keys(ch.nodes).length);
+          if (populated) throw new Error(`自动调整目录不得删除已生成的章节「${populated.title}」。`);
+        }
+        if (patch.baseOutline === undefined) throw new Error('缺少原目录，请刷新后重新编辑。');
+        if (removed.length !== (patch.deleteChapters?.length ?? 0)) {
+          throw new Error('删除范围与确认的章节不一致，请重新编辑目录。');
+        }
+        const confirmations = new Map(patch.deleteChapters?.map(item => [item.id, item]));
+        for (const chapter of removed) {
+          await verifiedDeletion(chapter, confirmations.get(chapter.id));
+        }
+
+        const now = new Date().toISOString();
+        current.chapters = patch.chapters.map((item, idx) => {
+          const prev = item.id ? existingById.get(item.id) : undefined;
+          if (prev) {
+            const next:Chapter={
+              ...prev,
+              ...sourceBindings(item.sourceRefs, current.sources),
+              index: idx + 1,
+              title: item.title.trim(),
+              summary: item.summary.trim(),
+              keyConcepts: item.keyConcepts ? item.keyConcepts.map((k) => k.trim()).filter(Boolean) : prev.keyConcepts,
+              updatedAt: now,
+            };
+            if (prev.outline?.review) {
+              const changedBinding = !isDeepStrictEqual(prev.sourceRefs,next.sourceRefs);
+              const changedContent = prev.title!==next.title || prev.summary!==next.summary ||
+                !isDeepStrictEqual(prev.keyConcepts,next.keyConcepts);
+              if (changedContent) {
+                const draft: Chapter = { ...next, rootNodeId: undefined, outline: undefined };
+                prepareReviewChapter(current,draft);
+                if(!next.rootNodeId) next.outline=draft.outline;
+                else if(next.outline?.review && draft.outline) {
+                  next.outline={...draft.outline,parts:next.outline.parts.map(part=>({...part,title:next.title,goal:next.summary}))};
+                }
+              }
+              if (changedBinding && next.outline?.review) {
+                next.outline.review.restricted=true;
+                retainReviewSources(next.outline.review,next.sourceRefs??[]);
+              }
+            }
+            return next;
+          }
+          return {
+            id: `ch_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+            index: idx + 1,
+            title: item.title.trim(),
+            ...sourceBindings(item.sourceRefs, current.sources),
+            summary: item.summary.trim(),
+            keyConcepts: (item.keyConcepts ?? []).map((k) => k.trim()).filter(Boolean),
+            status: 'pending',
+            nodes: {},
+            updatedAt: now,
+          };
+        });
+      }
+      if (patch.title !== undefined) current.title = patch.title.trim();
+      if (patch.background !== undefined) {
+        if (patch.background.trim()) current.background = patch.background.trim();
+        else delete current.background;
+      }
+      if (patch.goal !== undefined) {
+        if (patch.goal.trim()) current.goal = patch.goal.trim();
+        else delete current.goal;
+      }
+      if (patch.overview !== undefined) current.overview = patch.overview.trim();
+    });
+    return book;
+  }
+
+  async deleteNodeSubtree(
+    bookId: string, chapterId: string, nodeId: string, confirmation: DeleteConfirmation,
+  ): Promise<{ book: Book; deletedIds: string[] }> {
+    const { book, result } = await this.mutateBook(bookId, async (current) => {
+      const chapter = current.chapters.find((ch) => ch.id === chapterId);
+      if (!chapter) throw new Error('找不到对应的章节。');
+      const nodes = await verifiedDeletion(chapter, confirmation, nodeId);
+      const toDelete = nodes.map(n => n.id);
+      const target = nodes[0]!;
+      const parent = target.parentId ? chapter.nodes[target.parentId] : undefined;
+      if (parent) {
+        parent.childrenIds = parent.childrenIds.filter((cid) => cid !== nodeId);
+      }
+      const deletedSet = new Set(toDelete);
+      for (const id of toDelete) {
+        delete chapter.nodes[id];
+      }
+      for (const survivor of Object.values(chapter.nodes)) {
+        if (survivor.anchor?.sourceNodeId && deletedSet.has(survivor.anchor.sourceNodeId)) {
+          delete survivor.anchor.sourceNodeId;
+        }
+      }
+      if (chapter.outline?.parts) {
+        for (const part of chapter.outline.parts) {
+          if (part.nodeId && deletedSet.has(part.nodeId)) {
+            delete part.nodeId;
+          }
+        }
+      }
+      chapter.updatedAt = new Date().toISOString();
+      return toDelete;
+    });
+    return { book, deletedIds: result };
+  }
+
+  async updateNode(
+    bookId: string,
+    chapterId: string,
+    nodeId: string,
+    patch: {
+      title?: string;
+      mastery?: MasteryStatus;
+      kind?: 'trunk' | 'leaf';
+      branchStyle?: BranchStyle;
+      parentId?: string;
+    },
+  ): Promise<{ book?: Book; node: KnowledgeNode }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const structuralChange = patch.kind !== undefined || patch.branchStyle !== undefined || patch.parentId !== undefined;
+      const chapter = this.#readChapters(bookId, chapterId, structuralChange ? undefined : nodeId)[0];
+      if (!chapter) throw new Error('找不到对应的章节。');
+      const node = Object.hasOwn(chapter.nodes, nodeId) ? chapter.nodes[nodeId] : undefined;
+      if (!node) throw new Error('找不到对应的知识节点。');
+
+      const nextTitle = patch.title !== undefined ? patch.title.trim() : node.title;
+      if (patch.title !== undefined && !nextTitle) throw new Error('节点标题不能为空。');
+      const nextMastery = patch.mastery !== undefined ? patch.mastery : node.mastery;
+
+      if (!structuralChange) {
+        const changed = nextTitle !== node.title || nextMastery !== node.mastery;
+        if (changed) {
+          const now = new Date().toISOString();
+          node.title = nextTitle;
+          if (nextMastery !== undefined) node.mastery = nextMastery;
+          node.updatedAt = now;
+          chapter.updatedAt = now;
+
+          this.#runInTx(() => {
+            this.#db
+              .prepare(
+                `UPDATE nodes SET title = ?, mastery = ?, updated_at = ?
+                 WHERE book_id = ? AND chapter_id = ? AND id = ?`,
+              )
+              .run(node.title, node.mastery ?? null, now, bookId, chapterId, nodeId);
+            this.#db
+              .prepare('UPDATE chapters SET updated_at = ? WHERE book_id = ? AND id = ?')
+              .run(now, bookId, chapterId);
+            this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
+            if (patch.title !== undefined) {
+              syncNodeFts(this.#db, bookId, chapterId, node);
+            }
+            if (patch.mastery === 'mastered') {
+              this.#review.enqueueConceptRetention({
+                bookId,
+                chapterId,
+                nodeId,
+                concept: node.anchor?.quote || node.title,
+                summary: node.content.replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1').trim(),
+              });
+            }
+          });
+        }
+        return { node };
+      }
+
+      // Structural edits touch only this chapter and its affected parents.
+      const previous = structuredClone(chapter);
+      if (node.status === 'streaming' || node.generationToken) {
+        throw new Error('该节点正在生成中，请等待完成后再转换或移动。');
+      }
+      const isRoot = chapter.rootNodeId === nodeId || node.parentId === null;
+      if (isRoot) {
+        throw new Error('章节根节点不能更改类型或移动位置。');
+      }
+
+      const currentRole = getNodeRole(node);
+      const nextRole: NodeRole = patch.kind !== undefined ? patch.kind : currentRole;
+
+      const findOwningTrunk = (startId: string | null): string | undefined => {
+        const seen = new Set<string>();
+        let cur = startId;
+        while (cur && !seen.has(cur)) {
+          seen.add(cur);
+          const candidate = Object.hasOwn(chapter.nodes, cur) ? chapter.nodes[cur] : undefined;
+          if (!candidate) break;
+          if (getNodeRole(candidate) === 'trunk') return candidate.id;
+          cur = candidate.parentId;
+        }
+        return chapter.rootNodeId;
+      };
+
+      const isDescendant = (candidateId: string, ancestorId: string): boolean => {
+        const seen = new Set<string>();
+        let cur: string | null = candidateId;
+        while (cur && !seen.has(cur)) {
+          if (cur === ancestorId) return true;
+          seen.add(cur);
+          cur = Object.hasOwn(chapter.nodes, cur) ? (chapter.nodes[cur]?.parentId ?? null) : null;
+        }
+        return false;
+      };
+
+      let targetParentId: string | null = node.parentId;
+      if (patch.parentId !== undefined) {
+        if (!Object.hasOwn(chapter.nodes, patch.parentId)) {
+          throw new Error('找不到目标父节点。');
+        }
+        if (patch.parentId === nodeId || isDescendant(patch.parentId, nodeId)) {
+          throw new Error('不能把节点移动到自身或其子节点下面。');
+        }
+        targetParentId = patch.parentId;
+      } else if (currentRole === 'leaf' && nextRole === 'trunk') {
+        targetParentId = findOwningTrunk(node.parentId) ?? chapter.rootNodeId ?? node.parentId;
+      }
+
+      if (!targetParentId || !Object.hasOwn(chapter.nodes, targetParentId)) {
+        throw new Error('目标父节点无效。');
+      }
+      const targetParent = chapter.nodes[targetParentId]!;
+      if (nextRole === 'trunk' && getNodeRole(targetParent) !== 'trunk') {
+        throw new Error('主线节点只能挂在主线节点之下。');
+      }
+
+      // Demoting a trunk to leaf: guard against breaking downstream child trunks
+      if (currentRole === 'trunk' && nextRole === 'leaf') {
+        const hasChildTrunks = node.childrenIds.some((cid) => {
+          const child = chapter.nodes[cid];
+          return Boolean(child && getNodeRole(child) === 'trunk');
+        });
+        if (hasChildTrunks) {
+          throw new Error('该主线节点下面已有后续路线，请先处理下游主线后再转为旁支。');
+        }
+        if (node.outlinePartId && chapter.outline?.parts) {
+          for (const part of chapter.outline.parts) {
+            if (part.id === node.outlinePartId && part.nodeId === nodeId) {
+              delete part.nodeId;
+            }
+          }
+        }
+        delete node.outlinePartId;
+      }
+
+      const now = new Date().toISOString();
+      const oldParentId = node.parentId;
+
+      if (oldParentId !== targetParentId) {
+        if (node.anchor && !node.anchor.sourceNodeId && oldParentId) {
+          node.anchor = { ...node.anchor, sourceNodeId: oldParentId };
+        }
+        if (oldParentId && Object.hasOwn(chapter.nodes, oldParentId) && chapter.nodes[oldParentId]) {
+          chapter.nodes[oldParentId]!.childrenIds = chapter.nodes[oldParentId]!.childrenIds.filter((cid) => cid !== nodeId);
+          chapter.nodes[oldParentId]!.updatedAt = now;
+        }
+        if (!targetParent.childrenIds.includes(nodeId)) {
+          targetParent.childrenIds.push(nodeId);
+        }
+        targetParent.updatedAt = now;
+        node.parentId = targetParentId;
+      }
+
+      node.title = nextTitle;
+      if (nextMastery !== undefined) node.mastery = nextMastery;
+
+      if (nextRole === 'trunk') {
+        node.kind = 'trunk';
+        delete node.branchStyle;
+        if (currentRole === 'leaf') {
+          delete node.outlinePartId;
+        }
+      } else {
+        node.kind = 'leaf';
+        if (patch.branchStyle !== undefined) {
+          node.branchStyle = patch.branchStyle;
+        } else if (!node.branchStyle) {
+          node.branchStyle = 'child';
+        }
+      }
+
+      node.updatedAt = now;
+      chapter.updatedAt = now;
+
+      this.#runInTx(() => this.#persistChapter(bookId, previous, chapter));
+      if (patch.mastery === 'mastered') {
+        this.#review.enqueueConceptRetention({
+          bookId,
+          chapterId,
+          nodeId,
+          concept: node.anchor?.quote || node.title,
+          summary: node.content.replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1').trim(),
+        });
+      }
+
+      return { book: this.#readBookFromDb(bookId)!, node };
+    });
+  }
+
+  async renameNode(bookId: string, chapterId: string, nodeId: string, title: string): Promise<{ node: KnowledgeNode }> {
+    return this.updateNode(bookId, chapterId, nodeId, { title });
+  }
+
+  async saveFeynmanCheck(
+    bookId: string,
+    chapterId: string,
+    nodeId: string,
+    check: FeynmanCheck,
+    expectedContent?: string,
+  ): Promise<{ node: KnowledgeNode }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const chapter = this.#readChapters(bookId, chapterId, nodeId)[0];
+      if (!chapter) throw new Error('找不到对应的章节。');
+      const node = Object.hasOwn(chapter.nodes, nodeId) ? chapter.nodes[nodeId] : undefined;
+      if (!node) throw new Error('找不到对应的知识节点。');
+
+      if (expectedContent !== undefined && node.content !== expectedContent) {
+        throw new Error('讲解已更新，请对照新内容重新复述。');
+      }
+      const now = new Date().toISOString();
+      const nextMastery: MasteryStatus = check.passed ? 'mastered' : 'digesting';
+      node.feynman = check;
+      // Failing a re-check on a previously mastered node demotes it back to digesting
+      node.mastery = nextMastery;
+      node.updatedAt = now;
+      chapter.updatedAt = now;
+
+      this.#runInTx(() => {
+        this.#db
+          .prepare(
+            `UPDATE nodes SET feynman_json = ?, mastery = ?, updated_at = ?
+             WHERE book_id = ? AND chapter_id = ? AND id = ?`,
+          )
+          .run(JSON.stringify(check), nextMastery, now, bookId, chapterId, nodeId);
+        this.#db
+          .prepare('UPDATE chapters SET updated_at = ? WHERE book_id = ? AND id = ?')
+          .run(now, bookId, chapterId);
+        this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
+        this.#review.upsertFromFeynman({
+          bookId,
+          chapterId,
+          nodeId,
+          concept: node.anchor?.quote || node.title,
+          passed: check.passed,
+          feedback: check.feedback,
+          referenceExcerpt: node.content.replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1').trim(),
+        });
+      });
+
+      return { node };
+    });
+  }
+
+  async supplementChapter(
+    bookId: string, chapterId: string, expectedTitle: string, candidates: DiscoveredSourceCandidate[],
+  ): Promise<{ book: Book; attached: string[] }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => this.#runInTx(() => {
+      const book = this.#readBookFromDb(bookId);
+      const chapter = book?.chapters.find(ch => ch.id === chapterId);
+      if (!book || !chapter || chapter.title !== expectedTitle) {
+        throw new Error('章节已变化，请回到当前章节重新查找。');
+      }
+      const sources = book.sources ??= [];
+      const byUrl = new Map(sources.filter(s => s.kind === 'url' && s.origin && classifyAuthorityUrl(s.origin))
+        .map(s => [urlKey(s.origin!), s]));
+      const refs = new Set(chapter.sourceRefs);
+      const attached: string[] = [];
+      const now = new Date().toISOString();
+      let slots = MAX_AUTO_SOURCES_PER_BOOK - sources.filter(s => s.provenance?.startsWith('auto-')).length;
+      for (const candidate of candidates) {
+        if (attached.length === 2 || refs.size >= MAX_SOURCE_REFS) break;
+        if (candidate.provenance !== 'auto-primary' || !candidate.content.trim() ||
+            classifyAuthorityUrl(candidate.url)?.provenance !== 'auto-primary') continue;
+        const key = urlKey(candidate.url);
+        let source = byUrl.get(key);
+        if (!source) {
+          if (slots <= 0) continue;
+          const input = {
+            title: candidate.title, kind: 'url' as const, origin: candidate.url, content: candidate.content,
+            provenance: candidate.provenance,
+            meta: { authorityLabel: candidate.authorityLabel, domain: candidate.domain,
+              ...(candidate.pageCount ? { docFormat: 'pdf' as const, pageCount: candidate.pageCount } : { docFormat: 'web' as const }) },
+          };
+          source = newDocument({ ...input, id: 'src_' + randomUUID().replace(/-/g, '').slice(0, 10) }, now);
+          this.#insertSourceWithChunks(bookId, source);
+          sources.push(source);
+          byUrl.set(key, source);
+          slots--;
+        }
+        if (refs.has(source.id)) continue;
+        refs.add(source.id);
+        attached.push(source.id);
+      }
+      if (attached.length) {
+        chapter.sourceRefs = [...refs];
+        chapter.updatedAt = book.updatedAt = now;
+        this.#db.prepare('UPDATE chapters SET source_refs_json=?, updated_at=? WHERE book_id=? AND id=?')
+          .run(JSON.stringify(chapter.sourceRefs), now, bookId, chapterId);
+        this.#db.prepare('UPDATE books SET updated_at=? WHERE id=?').run(now, bookId);
+      }
+      return { book, attached };
+    }));
+  }
+
+  async addBookSource(bookId: string, input: Omit<NewSource, 'id'>, pdf?: Buffer): Promise<{ source: BookSource; updatedAt: string }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    const now = new Date().toISOString();
+    const source = newDocument(input, now);
+    return this.#enqueue(bookId, () => this.#pdfs.save(pdf, original => this.#runInTx(() => {
+      const updated = this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ? AND draft_expires_at IS NULL').run(now, bookId);
+      if (!updated.changes) throw new Error('找不到对应的书本。');
+      this.#library.checkRoom(bookId, source.provenance);
+      this.#insertSourceWithChunks(bookId, source);
+      if (original) {
+        this.#pdfs.link(bookId, source.id, original);
+        source.originalPdfBytes = original.size;
+      }
+      return { source: sourceSummary(source), updatedAt: now };
+    })));
+  }
+
+  /**
+   * Updates an existing source's text/metadata (used when syncing a linked local file from disk)
+   * and atomically re-indexes its SQLite chunks + FTS5 entries.
+   */
+  async updateBookSourceContent(
+    bookId: string,
+    sourceId: string,
+    content: string,
+    meta?: BookSourceMeta,
+  ): Promise<{ book: Book; source: BookSource }> {
+    const cleanContent = content.trimEnd();
+    if (!cleanContent.trim()) throw new Error('参考资料正文不能为空。');
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const book = this.#readBookFromDb(bookId);
+      if (!book) throw new Error('找不到对应的书本。');
+      const existing = (book.sources ?? []).find((s) => s.id === sourceId);
+      if (!existing) throw new Error('找不到对应的参考资料。');
+      const now = new Date().toISOString();
+      const updatedSource: BookSource = {
+        ...existing,
+        content: cleanContent,
+        charCount: cleanContent.length,
+        meta: sourceMetaWithSkeleton({ ...existing, content: cleanContent, meta: meta ?? existing.meta }),
+      };
+      this.#runInTx(() => {
+        this.#insertSourceWithChunks(bookId, updatedSource, true);
+        this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
+      });
+      const updatedBook = this.#readBookFromDb(bookId)!;
+      return { book: structuredClone(updatedBook), source: structuredClone(updatedSource) };
+    });
+  }
+
+  /**
+   * Checks linked `local-file` sources for disk changes (`mtime` + content hash) and re-indexes any
+   * modified files before generating new AI explanations.
+   */
+  async refreshStaleLocalSources(bookId: string): Promise<{ book: Book; refreshedIds: string[] }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    const initial = await this.getBook(bookId, 'summary');
+    if (!initial) throw new Error('找不到对应的书本。');
+    const localSources = (initial.sources ?? []).filter((s) => s.kind === 'local-file' && s.origin);
+    if (localSources.length === 0) {
+      return { book: initial, refreshedIds: [] };
+    }
+    const refreshedIds: string[] = [];
+    let latestBook = initial;
+    for (const src of localSources) {
+      const check = await checkLocalFileChanged(src.origin!, src.meta);
+      if (check.changed) {
+        const res = await this.updateBookSourceContent(bookId, src.id, check.content, check.meta);
+        latestBook = res.book;
+        refreshedIds.push(src.id);
+      }
+    }
+    return { book: latestBook, refreshedIds };
+  }
+
+  async setBookLearningMode(bookId: string, mode: LearningMode): Promise<Book> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const book = this.#readBookFromDb(bookId);
+      if (!book) throw new Error('找不到对应的书本。');
+      const now = new Date().toISOString();
+      this.#db
+        .prepare('UPDATE books SET learning_mode = ?, updated_at = ? WHERE id = ?')
+        .run(mode, now, bookId);
+      if (book.learningMode !== mode) this.#review.invalidateConcepts();
+      book.learningMode = mode;
+      book.updatedAt = now;
+      return structuredClone(book);
+    });
+  }
+
+  async appendChapter(
+    bookId: string,
+    input: Pick<Chapter, 'title' | 'summary' | 'keyConcepts' | 'sourceRefs'>,
+  ): Promise<{ book: Book; chapter: Chapter }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const now = new Date().toISOString();
+      const id = 'ch_' + randomUUID().replace(/-/g, '').slice(0, 10);
+      this.#runInTx(() => {
+        const current = this.#readBookFromDb(bookId);
+        if (!current) {
+          throw new Error('找不到对应的书本。');
+        }
+        if (current.chapters.length >= MAX_CHAPTERS_PER_BOOK) {
+          throw new Error(`单本书最多支持 ${MAX_CHAPTERS_PER_BOOK} 个章节。`);
+        }
+        const chapter: Chapter = {
+          id, index:current.chapters.length+1, title:input.title, summary:input.summary, keyConcepts:input.keyConcepts,
+          ...sourceBindings(input.sourceRefs,current.sources,false), status:'pending',nodes:{},updatedAt:now,
+        };
+        if(current.learningMode==='review')prepareReviewChapter(current,chapter);
+        this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
+        writeChapterChanges(this.#db,bookId,[],[chapter]);
+      });
+      const book = this.#readBookFromDb(bookId)!;
+      return { book, chapter: book.chapters.find(ch => ch.id === id)! };
+    });
+  }
+
+  async setBookFocusDirective(bookId: string, focusDirective: string): Promise<Book> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const change = this.#db.prepare('UPDATE books SET focus_directive = ?, updated_at = ? WHERE id = ?')
+        .run(focusDirective.trim() || null, new Date().toISOString(), bookId);
+      if (!change.changes) throw new Error('找不到对应的书本。');
+      return this.#readBookFromDb(bookId)!;
+    });
+  }
+
+  /**
+   * Strictly non-destructive, ID-preserving outline adaptation for diagnostic/AI adjustments:
+   * supports updating chapter metadata, inserting new pending chapters, archiving/unarchiving chapters,
+   * and reordering — NEVER drops any existing chapter or generated node.
+   */
+  async adaptOutlineNonDestructive(
+    bookId: string,
+    ops: {
+      overview?: string;
+      updates?: Array<{ id: string; title?: string; summary?: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+      inserts?: Array<{ afterChapterId?: string | null; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+      archiveIds?: string[];
+      unarchiveIds?: string[];
+      orderIds?: string[];
+    },
+    options: { basePlan?: string; diagnostic?: DiagnosticRecord } = {},
+  ): Promise<Book> {
+    const { book } = await this.mutateBook(bookId, (current) => {
+      if (current.chapters.length + (ops.inserts?.length ?? 0) > MAX_CHAPTERS_PER_BOOK) {
+        throw new Error(`每本书最多 ${MAX_CHAPTERS_PER_BOOK} 章，剩余位置不足。目录未修改，请减少新增章节后重试。`);
+      }
+      if (options.basePlan !== undefined && options.basePlan !== adaptationSnapshot(current)) {
+        throw new Error('目录已变化，或资料和学习方向已更新。请刷新后重新规划。');
+      }
+      const now = new Date().toISOString();
+      if (options.diagnostic) current.diagnostic = options.diagnostic;
+      if (ops.overview?.trim()) current.overview = ops.overview.trim();
+
+      const byId = new Map(current.chapters.map((ch) => [ch.id, ch]));
+
+      for (const upd of ops.updates ?? []) {
+        const ch = byId.get(upd.id);
+        if (!ch) throw new Error('待调整的章节已变化，请重新规划目录。');
+        // An adaptation adds coverage. Replacing an existing set here can drop every
+        // previous assignment when the model responds with just the newly supplied IDs.
+        if (upd.sourceRefs?.length) {
+          const existing = ch.sourceRefs ?? [];
+          const extra = resolveSourceRefsToIds(upd.sourceRefs, current.sources, false) ?? [];
+          if (extra.length) ch.sourceRefs = [...new Set([...existing, ...extra])];
+        }
+        const replan = current.learningMode === 'review' && !ch.rootNodeId &&
+          (upd.title?.trim() && upd.title.trim()!==ch.title ||
+           upd.summary?.trim() && upd.summary.trim()!==ch.summary ||
+           upd.keyConcepts && !isDeepStrictEqual(upd.keyConcepts,ch.keyConcepts));
+        if (!current.focusDirective || !Object.keys(ch.nodes).length) {
+          if (upd.title?.trim()) ch.title = upd.title.trim();
+          if (upd.summary?.trim()) ch.summary = upd.summary.trim();
+          if (upd.keyConcepts) ch.keyConcepts = upd.keyConcepts.map((k) => k.trim()).filter(Boolean).slice(0, 6);
+        }
+        if(replan) {
+          if(ch.outline?.review)delete ch.outline;
+          prepareReviewChapter(current,ch);
+        }
+        ch.updatedAt = now;
+      }
+
+      for (const id of ops.archiveIds ?? []) {
+        const ch = byId.get(id);
+        if (ch && Object.keys(ch.nodes).length === 0) {
+          ch.archived = true;
+          ch.updatedAt = now;
+        }
+      }
+
+      for (const id of ops.unarchiveIds ?? []) {
+        const ch = byId.get(id);
+        if (ch) {
+          delete ch.archived;
+          ch.updatedAt = now;
+        }
+      }
+
+      // 新章没有旧编号，先排旧章，再把同一位置的新章整组插入。
+      const ids = new Set([...(ops.orderIds ?? []), ...byId.keys()]);
+      const placed = new Map<string | null | undefined, Chapter[]>();
+      for (const ins of ops.inserts ?? []) {
+        const anchor = ins.afterChapterId;
+        if (anchor != null && !byId.has(anchor)) {
+          throw new Error('插入位置对应的章节已变化，请重新规划目录。');
+        }
+        const title = ins.title.trim();
+        if (!title) throw new Error('新增章节标题不能为空。');
+        const newCh: Chapter = {
+          id: `ch_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+          index: 0,
+          title,
+          ...sourceBindings(ins.sourceRefs, current.sources, false),
+          summary: ins.summary.trim() || '深入理解本章核心原理与应用。',
+          keyConcepts: (ins.keyConcepts ?? []).map((k) => k.trim()).filter(Boolean).slice(0, 6),
+          status: 'pending',
+          nodes: {},
+          updatedAt: now,
+        };
+        if (current.learningMode === 'review') prepareReviewChapter(current,newCh);
+        const group = placed.get(anchor) ?? [];
+        group.push(newCh);
+        placed.set(anchor, group);
+      }
+      const ordered = placed.get(null) ?? [];
+      for (const id of ids) {
+        const ch = byId.get(id);
+        if (ch) ordered.push(ch, ...(placed.get(id) ?? []));
+      }
+      ordered.push(...(placed.get(undefined) ?? []));
+      current.chapters = ordered;
+      current.chapters.forEach((ch, idx) => {
+        ch.index = idx + 1;
+      });
+    });
+    return book;
+  }
+
+  // 作答始终保留。逐次记录错题是否跳过长期计划，换档后也能还原当时的关联。
+  async saveQuizAttempt(input: {
+    bookId: string;
+    chapterId: string;
+    nodeId: string;
+    questionHash: string;
+    questionText: string;
+    options: string[];
+    selectedIndex: number;
+    correctIndex: number;
+    explanation?: string;
+    concept?: string;
+    turnId?: string;
+    version?: number;
+  }): Promise<QuizAttempt> {
+    assertBookId(input.bookId);
+    await this.#ensureMigrated();
+    if ([input.selectedIndex, input.correctIndex].some(i => !Number.isInteger(i) || i < 0 || i >= input.options.length)) {
+      throw new Error('所选答案或正确答案超出选项范围。');
+    }
+    return this.#enqueue(input.bookId, async () => this.#runInTx(() => {
+      const node = this.#readChapters(input.bookId, input.chapterId, input.nodeId)[0]?.nodes[input.nodeId];
+      if (!node || node.id !== input.nodeId) throw new Error('找不到对应的知识节点，请刷新后再试。');
+      const answer = getAnswer(node, input.turnId);
+      if (node.generationToken || answer.status !== 'ready') throw new Error('题目尚未核对完成，请稍后再试。');
+      const { item, conflict } = currentQuiz(answer, input.questionHash, input.version);
+      if (conflict) throw new Error('本题答案存疑，暂不判分。请先核对或重新出题。');
+      if (item.question !== input.questionText || !isDeepStrictEqual(item.options, input.options) || item.answerIndex !== input.correctIndex) {
+        throw new Error('提交的题目或答案与书中内容不一致，请刷新后再答。');
+      }
+      const isCorrect = input.selectedIndex === item.answerIndex;
+      const now = new Date().toISOString();
+      const id = 'qa_' + randomUUID().replace(/-/g, '').slice(0, 12);
+      const cardId = isCorrect ? undefined : this.#review.enqueueQuizMiss({
+        bookId: input.bookId,
+        chapterId: input.chapterId,
+        nodeId: input.nodeId,
+        concept: input.concept || input.questionText.slice(0, 40),
+        questionHash: input.questionHash,
+        question: input.questionText,
+        options: input.options,
+        correctIndex: input.correctIndex,
+        selectedIndex: input.selectedIndex,
+        ...(item.explanation ? { explanation: item.explanation } : {}),
+      });
+      const skipped = !isCorrect && cardId === undefined;
+      this.#db
+        .prepare(
+          `INSERT INTO quiz_attempts (
+             id, book_id, chapter_id, node_id, question_hash, question_text,
+             selected_index, correct_index, is_correct, created_at, review_skipped
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.bookId,
+          input.chapterId,
+          input.nodeId,
+          input.questionHash,
+          input.questionText,
+          input.selectedIndex,
+          input.correctIndex,
+          isCorrect ? 1 : 0,
+          now,
+          Number(skipped),
+        );
+      return {
+        id, bookId: input.bookId, chapterId: input.chapterId, nodeId: input.nodeId, questionHash: input.questionHash,
+        questionText: item.question, selectedIndex: input.selectedIndex, correctIndex: item.answerIndex,
+        isCorrect, ...(skipped ? { reviewSkipped: true as const } : {}), createdAt: now,
+      };
+    }));
+  }
+
+  async latestQuizAnswers(bookId: string) {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    // Do not page through the full history to hydrate a book. Only one choice per question is needed.
+    return this.#db.prepare(
+      `SELECT chapter_id AS chapterId, node_id AS nodeId, question_hash AS questionHash, selected_index AS selectedIndex, correct_index AS correctIndex, is_correct AS isCorrect
+       FROM (
+         SELECT qa.chapter_id, qa.node_id, qa.question_hash, qa.selected_index, qa.correct_index, qa.is_correct,
+           row_number() OVER (PARTITION BY qa.chapter_id, qa.node_id, qa.question_hash
+                              ORDER BY qa.created_at DESC, qa.rowid DESC) AS ordinal
+         FROM quiz_attempts qa
+         JOIN nodes n ON n.book_id=qa.book_id AND n.chapter_id=qa.chapter_id AND n.id=qa.node_id
+         WHERE qa.book_id=?
+       ) WHERE ordinal=1`,
+    ).all(bookId).map(r => ({
+      chapterId: String(r.chapterId), nodeId: String(r.nodeId), questionHash: String(r.questionHash),
+      selectedIndex: Number(r.selectedIndex), correctIndex: Number(r.correctIndex), isCorrect: Boolean(r.isCorrect),
+    }));
+  }
+
+  async listQuizAttempts(bookId: string, nodeId?: string): Promise<QuizAttempt[]> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    const rows = this.#db.prepare(
+      `SELECT qa.* FROM quiz_attempts qa
+       JOIN nodes n ON n.book_id = qa.book_id AND n.chapter_id = qa.chapter_id AND n.id = qa.node_id
+       WHERE qa.book_id = ?${nodeId ? ' AND qa.node_id = ?' : ''}
+       ORDER BY qa.created_at DESC, qa.rowid DESC LIMIT ?`,
+    ).all(bookId, ...(nodeId ? [nodeId, 100] : [200])) as Array<{
+      id: string;
+      book_id: string;
+      chapter_id: string;
+      node_id: string;
+      question_hash: string;
+      question_text: string;
+      selected_index: number;
+      correct_index: number;
+      is_correct: number;
+      review_skipped: number;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      bookId: r.book_id,
+      chapterId: r.chapter_id,
+      nodeId: r.node_id,
+      questionHash: r.question_hash,
+      questionText: r.question_text,
+      selectedIndex: Number(r.selected_index),
+      correctIndex: Number(r.correct_index),
+      isCorrect: Boolean(r.is_correct),
+      ...(r.review_skipped ? { reviewSkipped: true as const } : {}),
+      createdAt: r.created_at,
+    }));
+  }
+
+  async deleteBookSource(bookId: string, sourceId: string): Promise<{ book: Book; deleted: boolean }> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const book = this.#readBookFromDb(bookId);
+      if (!book) throw new Error('找不到对应的书本。');
+      const existing = book.sources ?? [];
+      if (!existing.some((s) => s.id === sourceId)) {
+        return { book: structuredClone(book), deleted: false };
+      }
+      const now = new Date().toISOString();
+      this.#runInTx(() => {
+        this.#db.prepare('DELETE FROM source_chunks_fts WHERE book_id = ? AND source_id = ?').run(bookId, sourceId);
+        this.#db.prepare('DELETE FROM source_chunks WHERE book_id = ? AND source_id = ?').run(bookId, sourceId);
+        this.#db.prepare('DELETE FROM sources WHERE book_id = ? AND id = ?').run(bookId, sourceId);
+        for (const chapter of book.chapters) {
+          if (chapter.sourceRefs?.includes(sourceId)) {
+            const guide = chapter.outline?.review;
+            if (guide) retainReviewSources(guide,chapter.sourceRefs.filter(id=>id!==sourceId));
+            this.#db.prepare('UPDATE chapters SET source_refs_json = ?, outline_json = ? WHERE book_id = ? AND id = ?')
+              .run(JSON.stringify(chapter.sourceRefs.filter(id=>id!==sourceId)), chapter.outline ? JSON.stringify(chapter.outline) : null, bookId, chapter.id);
+          }
+        }
+        this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
+      });
+      this.#pdfs.collect();
+      const updated = this.#readBookFromDb(bookId)!;
+      return { book: structuredClone(updated), deleted: true };
+    });
+  }
+
+  /**
+   * Sub-millisecond cross-book FTS5 search over all nodes (powers P1-5 Ctrl+K global search).
+   */
+  async searchNodes(query: string, opts?: { bookId?: string; limit?: number }): Promise<NodeSearchHit[]> {
+    await this.#ensureMigrated();
+    const matchExpr = buildFtsMatchQuery(query, 'OR');
+    if (!matchExpr) return [];
+    const limit = Math.max(1, Math.min(opts?.limit ?? 20, 50));
+
+    const sql = opts?.bookId
+      ? `SELECT n.book_id, b.title AS book_title, n.chapter_id, c.idx AS chapter_index, c.title AS chapter_title,
+                n.id AS node_id, n.role, n.title, n.mastery, n.content, n.turns_json
+         FROM nodes_fts f
+         JOIN nodes n ON n.book_id = f.book_id AND n.chapter_id = f.chapter_id AND n.id = f.node_id
+         JOIN chapters c ON c.book_id = n.book_id AND c.id = n.chapter_id
+         JOIN books b ON b.id = n.book_id
+         WHERE nodes_fts MATCH ? AND f.book_id = ?
+         ORDER BY bm25(nodes_fts, 0, 0, 0, 4.0, 2.0, 1.0)
+         LIMIT ?`
+      : `SELECT n.book_id, b.title AS book_title, n.chapter_id, c.idx AS chapter_index, c.title AS chapter_title,
+                n.id AS node_id, n.role, n.title, n.mastery, n.content, n.turns_json
+         FROM nodes_fts f
+         JOIN nodes n ON n.book_id = f.book_id AND n.chapter_id = f.chapter_id AND n.id = f.node_id
+         JOIN chapters c ON c.book_id = n.book_id AND c.id = n.chapter_id
+         JOIN books b ON b.id = n.book_id
+         WHERE nodes_fts MATCH ?
+         ORDER BY bm25(nodes_fts, 0, 0, 0, 4.0, 2.0, 1.0)
+         LIMIT ?`;
+
+    const rows = (opts?.bookId
+      ? this.#db.prepare(sql).all(matchExpr, opts.bookId, limit)
+      : this.#db.prepare(sql).all(matchExpr, limit)) as Array<{
+      book_id: string;
+      book_title: string;
+      chapter_id: string;
+      chapter_index: number;
+      chapter_title: string;
+      node_id: string;
+      role: 'trunk' | 'leaf';
+      title: string;
+      mastery: MasteryStatus | null;
+      content: string;
+      turns_json: string | null;
+    }>;
+
+    const phrase = query.trim().toLowerCase();
+    function snippet({ content, turns_json }: typeof rows[number]) {
+      const turns: DiscussionTurn[] = turns_json ? JSON.parse(turns_json) : [];
+      const text = [content, ...turns.flatMap(turn => [turn.question, turn.content])]
+        .join(' ').replace(/\[\[([^\[\]\n]{1,60})\]\]/g, '$1').replace(/\s+/g, ' ').trim();
+      const start = Math.max(0, text.toLowerCase().indexOf(phrase) - 36);
+      return (start ? '…' : '') + text.slice(start, start + 140);
+    }
+    return rows.map((r) => ({
+      bookId: r.book_id,
+      bookTitle: r.book_title,
+      chapterId: r.chapter_id,
+      chapterIndex: Number(r.chapter_index),
+      chapterTitle: r.chapter_title,
+      nodeId: r.node_id,
+      role: r.role,
+      title: r.title,
+      ...(r.mastery ? { mastery: r.mastery } : {}),
+      snippet: snippet(r),
+    }));
+  }
+
+  /**
+   * FTS5 BM25 retrieval over indexed source chunks (preserving page numbers & headings).
+   */
+  async searchSourceChunks(bookId: string, query: string, limit = 8, sourceIds?: string[]): Promise<SourceChunkHit[]> {
+    assertBookId(bookId);
+    await this.#ensureMigrated();
+    const matchExpr = buildFtsMatchQuery(query, 'OR');
+    if (!matchExpr) return [];
+    if (sourceIds?.length === 0) return [];
+    const filter = sourceIds ? 'AND f.source_id IN (' + sourceIds.map(() => '?').join(',') + ')' : '';
+    const safeLimit = Math.max(1, Math.min(limit, 30));
+
+    // Rank compact hit IDs before fetching the text. A shared title matches every block in
+    // a long document. Discount successive hits from the same file to avoid a monoculture
+    // without suppressing a much better match for a specific term (SQLite scores are negative).
+    const rows = this.#db
+      .prepare(
+        `WITH matches AS MATERIALIZED (
+           SELECT f.rowid AS hit, f.chunk_id, f.source_id, f.book_id,
+                  bm25(source_chunks_fts, 0, 0, 0, 3.0, 2.0, 1.0) *
+                    CASE s.provenance WHEN 'auto-secondary' THEN ${SOURCE_PRIORITY['auto-secondary']}
+                      WHEN 'auto-primary' THEN ${SOURCE_PRIORITY['auto-primary']} ELSE ${SOURCE_PRIORITY.user} END AS relevance
+           FROM source_chunks_fts f
+           JOIN sources s ON s.book_id = f.book_id AND s.id = f.source_id
+           WHERE source_chunks_fts MATCH ? AND f.book_id = ? ${filter}
+         ), chosen AS MATERIALIZED (
+           SELECT *, relevance / row_number() OVER (PARTITION BY source_id ORDER BY relevance, hit) AS rank_score
+           FROM matches ORDER BY rank_score, hit LIMIT ?
+         )
+         SELECT sc.id AS chunk_id, sc.book_id, sc.source_id, s.title AS source_title, s.kind AS source_kind,
+                s.origin AS source_origin, s.provenance, s.meta_json, sc.chunk_index, sc.page_num, sc.line_start, sc.line_end,
+                sc.heading, sc.text, c.rank_score
+         FROM chosen c
+         JOIN source_chunks sc ON sc.id = c.chunk_id AND sc.book_id = c.book_id
+         JOIN sources s ON s.book_id = sc.book_id AND s.id = sc.source_id
+         ORDER BY c.rank_score, c.hit`,
+      )
+      .all(matchExpr, bookId, ...(sourceIds ?? []), safeLimit) as Array<{
+      chunk_id: string;
+      book_id: string;
+      source_id: string;
+      source_title: string;
+      source_kind: BookSourceKind;
+      source_origin: string | null;
+      provenance: BookSourceProvenance;
+      meta_json: string | null;
+      chunk_index: number;
+      page_num: number | null;
+      line_start: number | null;
+      line_end: number | null;
+      heading: string | null;
+      text: string;
+      rank_score: number;
+    }>;
+
+    return rows.map((r) => ({
+      chunkId: r.chunk_id,
+      bookId: r.book_id,
+      sourceId: r.source_id,
+      sourceTitle: r.source_title,
+      sourceKind: r.source_kind,
+      provenance: r.provenance,
+      authorityLabel: parseJsonSafe<BookSourceMeta | null>(r.meta_json, null)?.authorityLabel,
+      ...(r.source_origin !== null ? { sourceOrigin: r.source_origin } : {}),
+      chunkIndex: Number(r.chunk_index),
+      ...(r.page_num !== null ? { pageNum: Number(r.page_num) } : {}),
+      ...(r.line_start !== null ? { lineStart: Number(r.line_start) } : {}),
+      ...(r.line_end !== null ? { lineEnd: Number(r.line_end) } : {}),
+      ...(r.heading !== null ? { heading: r.heading } : {}),
+      text: r.text,
+      score: Number(r.rank_score),
+    }));
+  }
+}

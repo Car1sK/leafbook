@@ -1,0 +1,28 @@
+name: 问题反馈 / Bug report
+description: 描述能复现的错误。Report a reproducible problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        涉及安全或隐私时先看 SECURITY.md。请勿附上密钥、真实课程、书库备份或含隐私的截图。
+        Check SECURITY.md for sensitive issues. Use synthetic material only.
+  - type: input
+    id: version
+    attributes:
+      label: 版本和系统 / Version and OS
+      placeholder: 0.3.4, Windows 11, Node 24
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最短复现步骤 / Steps to reproduce
+      description: 说明学档及操作顺序。Include the study mode and actions.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 实际与预期结果 / Actual and expected results
+    validations:
+      required: true

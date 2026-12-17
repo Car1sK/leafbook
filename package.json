@@ -1,0 +1,58 @@
+{
+  "name": "study-book",
+  "version": "0.3.4",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "enable:chatgpt": "node scripts/select-login.mjs enable",
+    "build:server": "npm run build -w @study-book/server",
+    "build:web": "npm run build -w @study-book/web",
+    "build": "npm run build --workspaces && node scripts/runtime.mjs mark",
+    "dev:server": "npm run dev -w @study-book/server",
+    "dev:web": "npm run dev -w @study-book/web",
+    "start": "node --no-warnings=ExperimentalWarning scripts/runtime.mjs start",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test -w @study-book/server",
+    "disable:chatgpt": "node scripts/select-login.mjs disable",
+    "check:source": "node scripts/check-source.mjs",
+    "audit:runtime": "npm audit --omit=dev --audit-level=high --package-lock-only",
+    "audit:all": "npm audit --audit-level=high --package-lock-only"
+  },
+  "dependencies": {
+    "katex": "0.18.10",
+    "rehype-katex": "^7.0.1",
+    "remark-math": "^6.0.0"
+  },
+  "overrides": {
+    "katex": "0.18.10"
+  },
+  "devDependencies": {
+    "playwright-core": "1.64.1",
+    "typescript": "^5.9.3"
+  },
+  "license": "MIT",
+  "description": "LeafBook — Local-first knowledge tree and study books with branching conversations, page-level PDF citations and exam review",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Car1sK/leafbook.git"
+  },
+  "homepage": "https://github.com/Car1sK/leafbook#readme",
+  "bugs": {
+    "url": "https://github.com/Car1sK/leafbook/issues"
+  },
+  "keywords": [
+    "learning",
+    "local-first",
+    "study",
+    "pdf",
+    "exam-review",
+    "spaced-repetition"
+  ]
+}

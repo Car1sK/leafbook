@@ -1,0 +1,106 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [7 0 R 9 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+7 0 obj
+<< /Type /Page /MediaBox [0 0 480 585] /Parent 2 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 1243 >>
+stream
+0.04 0.38 0.38 rg 0 579 480 6 re f
+BT 0.04 0.38 0.38 rg /F2 11 Tf 32 546 Td (DATA STRUCTURES    /    NOTES) Tj ET
+BT 0.30 0.39 0.45 rg /F2 11 Tf 358 546 Td (EXAMPLE   /   01) Tj ET
+.80 .85 .86 rg 32 531 416 1 re f
+BT 0.075 0.15 0.20 rg /F3 32 Tf 32 486 Td (Binary search) Tj ET
+.80 .85 .86 rg 32 55 416 1 re f
+BT 0.30 0.39 0.45 rg /F2 10 Tf 32 32 Td (STUDY BOOK    /    PRACTICE MATERIAL) Tj ET
+BT 0.04 0.38 0.38 rg /F2 10 Tf 390 32 Td (P. 01) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 448 Td (For ascending data, start with the interval [lo, hi\).) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 425 Td (Use lo = 0 and hi = n. Stop when lo equals hi.) Tj ET
+.89 .96 .94 rg 32 276 416 112 re f
+BT 0.04 0.38 0.38 rg /F2 12 Tf 48 358 Td (LOWER BOUND) Tj ET
+BT 0.075 0.15 0.20 rg /F2 17 Tf 48 326 Td (Keep a match in the search.) Tj ET
+BT 0.075 0.15 0.20 rg /F1 14 Tf 48 303 Td (Find the first value at least as large as x.) Tj ET
+BT 0.04 0.38 0.38 rg /F2 12 Tf 32 223 Td (UPPER BOUND) Tj ET
+BT 0.075 0.15 0.20 rg /F2 17 Tf 32 189 Td (Skip every match.) Tj ET
+BT 0.075 0.15 0.20 rg /F1 14 Tf 32 163 Td (Find the first value strictly greater than x.) Tj ET
+BT 0.30 0.39 0.45 rg /F1 14 Tf 32 97 Td (Return n if no element satisfies the comparison.) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /MediaBox [0 0 480 585] /Parent 2 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<< /Length 2010 >>
+stream
+0.04 0.38 0.38 rg 0 579 480 6 re f
+BT 0.04 0.38 0.38 rg /F2 11 Tf 32 546 Td (DATA STRUCTURES    /    PRACTICE) Tj ET
+BT 0.30 0.39 0.45 rg /F2 11 Tf 358 546 Td (EXAMPLE   /   02) Tj ET
+.80 .85 .86 rg 32 531 416 1 re f
+BT 0.075 0.15 0.20 rg /F3 32 Tf 32 486 Td (Two boundaries) Tj ET
+.80 .85 .86 rg 32 55 416 1 re f
+BT 0.30 0.39 0.45 rg /F2 10 Tf 32 32 Td (STUDY BOOK    /    PRACTICE MATERIAL) Tj ET
+BT 0.04 0.38 0.38 rg /F2 10 Tf 390 32 Td (P. 02) Tj ET
+BT 0.04 0.38 0.38 rg /F2 15 Tf 32 453 Td (Question 1) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 32 426 Td (Use the sorted array below. Indices start at zero.) Tj ET
+BT 0.30 0.39 0.45 rg /F2 13 Tf 32 378 Td (Index) Tj ET
+BT 0.30 0.39 0.45 rg /F2 13 Tf 32 331 Td (Value) Tj ET
+BT 0.30 0.39 0.45 rg /F4 15 Tf 132 376 Td (0) Tj ET
+.95 .96 .97 rg 110 314 56 49 re f
+BT 0.075 0.15 0.20 rg /F2 22 Tf 131 330 Td (1) Tj ET
+BT 0.30 0.39 0.45 rg /F4 15 Tf 198 376 Td (1) Tj ET
+.95 .96 .97 rg 176 314 56 49 re f
+BT 0.075 0.15 0.20 rg /F2 22 Tf 197 330 Td (3) Tj ET
+BT 0.30 0.39 0.45 rg /F4 15 Tf 264 376 Td (2) Tj ET
+.89 .96 .94 rg 242 314 56 49 re f
+BT 0.04 0.38 0.38 rg /F2 22 Tf 263 330 Td (4) Tj ET
+BT 0.30 0.39 0.45 rg /F4 15 Tf 330 376 Td (3) Tj ET
+.89 .96 .94 rg 308 314 56 49 re f
+BT 0.04 0.38 0.38 rg /F2 22 Tf 329 330 Td (4) Tj ET
+BT 0.30 0.39 0.45 rg /F4 15 Tf 396 376 Td (4) Tj ET
+.95 .96 .97 rg 374 314 56 49 re f
+BT 0.075 0.15 0.20 rg /F2 22 Tf 395 330 Td (9) Tj ET
+BT 0.075 0.15 0.20 rg /F2 16 Tf 32 274 Td (Target   x = 4) Tj ET
+.80 .85 .86 rg 32 252 416 1 re f
+BT 0.04 0.38 0.38 rg /F2 16 Tf 32 217 Td (A) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 62 217 Td (Find the first index with a value at least 4.) Tj ET
+BT 0.04 0.38 0.38 rg /F2 16 Tf 32 182 Td (B) Tj ET
+BT 0.075 0.15 0.20 rg /F1 15 Tf 62 182 Td (Find the first index with a value greater than 4.) Tj ET
+BT 0.30 0.39 0.45 rg /F1 14 Tf 32 131 Td (Show which entries you keep or skip on equality.) Tj ET
+BT 0.30 0.39 0.45 rg /F1 14 Tf 32 108 Td (Report an index, not the value at that position.) Tj ET
+endstream
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000000337 00000 n 
+0000000405 00000 n 
+0000000561 00000 n 
+0000001855 00000 n 
+0000002012 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+4074
+%%EOF

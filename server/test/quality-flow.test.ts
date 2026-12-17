@@ -1,0 +1,673 @@
+import { expect, it } from 'vitest';
+import { hashQuizQuestion, parseQuizPayload } from '../src/shared/quiz.js';
+import { checkReviewLesson } from '../src/ai/review-lesson.js';
+import { qualitySession } from '../src/ai/quality.js';
+import { quizzesIn, replaceOneQuiz } from '../src/ai/quiz-blocks.js';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BookStore, exportBookMarkdown } from '../src/storage/book-store.js';
+import { createApp, type CreateAppOptions } from '../src/app.js';
+import type { StreamTextParams } from '../src/ai/provider.js';
+
+const basic = {
+  question: '2+2 等于多少？',
+  options: ['4', '5'],
+  answerLetter: 'A',
+  answerText: '4',
+  explanation: '相加得到4，应选 A。',
+};
+it('新题字母与选项文字要能互相核对，冲突有明确原因，旧题仍保持原约定', () => {
+  const parse = (data: object) => parseQuizPayload(JSON.stringify(data))[0]!.item;
+  expect(parse(basic)).toMatchObject({ answerIndex: 0 });
+  expect(parse({ ...basic, answerText: '5' })?.conflict).toBeTruthy();
+  expect(parse({ ...basic, answerText: '9' })?.conflict).toBeTruthy();
+  expect(parse({ ...basic, correct: 'B' })?.conflict).toBeTruthy();
+  expect(parse({ question: basic.question, options: basic.options, answer: 1, correct: 'A' })?.conflict).toBeTruthy();
+  expect(parse({ question: basic.question, options: basic.options, answer: 2 })).toMatchObject({ answerIndex: 1 });
+  expect(parse({ question: basic.question, options: basic.options, answer: '1' })).toMatchObject({ answerIndex: 1 });
+});
+
+const block = (raw: unknown) => ['```quiz', JSON.stringify(raw), '```'].join('\n');
+it('按 Markdown 识别实际小测，跨区块整组处理，改一道仍保留引文、兄弟题与代码示例', () => {
+  const second = { ...basic, question: '另一道题' };
+  const content = [
+    '正文',
+    '````markdown',
+    block(basic),
+    '````',
+    '',
+    '> ~~~quiz',
+    '> ' + JSON.stringify({ items: [basic, second], title: '练习' }),
+    '> ~~~',
+    '',
+    block({ ...basic, question: '第3题' }),
+    '尾注',
+  ].join('\n');
+  const rows = quizzesIn(content);
+  expect(rows.map(r => r.item.question)).toEqual([basic.question, second.question, '第3题']);
+  const changed = replaceOneQuiz(content, rows[0]!, { ...basic, question: '新题' });
+  expect(changed).toContain('> ~~~quiz');
+  expect(changed).toContain('尾注');
+  expect(changed).toContain('练习');
+  expect(changed).toContain(block(basic));
+  expect(quizzesIn(changed).map(r => r.item.question)).toEqual(['新题', second.question, '第3题']);
+});
+
+type Scenario = {
+  store: BookStore;
+  bookId: string;
+  chapterId: string;
+  path: string;
+  calls: StreamTextParams[];
+  post: (url: string, payload?: object, method?: string) => Promise<any>;
+  raw: (url: string, payload?: object, method?: string) => Promise<Response>;
+};
+async function scenario(
+  replies: (p: StreamTextParams, i: number) => string | Promise<string>,
+  fn: (ctx: Scenario) => Promise<void>,
+  mode: 'fast' | 'deep' | 'review' = 'fast',
+) {
+  const dir = await mkdtemp(join(tmpdir(), 'sb-audit-'));
+  const store = new BookStore(dir);
+  const server = createServer().listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw Error();
+    const origin = 'http://127.0.0.1:' + addr.port;
+    const calls: StreamTextParams[] = [];
+    const aiProvider = {
+      async streamText(p: StreamTextParams) {
+        calls.push(p);
+        const text = await replies(p, calls.length - 1);
+        p.onDelta?.(text);
+        return { text, modelUsed: 'fixture', providerUsed: 'api-key', usage: { inputTokens: 50, outputTokens: 10 } };
+      },
+    };
+    server.on('request', createApp({ port: addr.port, bookStore: store, aiProvider } as unknown as CreateAppOptions));
+    const book = await store.createBook({
+      title: '统计入门',
+      learningMode: mode,
+      overview: '基础课',
+      chapters: [{ title: '平均数', summary: '如何求平均数', keyConcepts: ['平均数'] }],
+      sources: [
+        {
+          title: '讲义',
+          kind: 'text',
+          content: '平均数是数据总和除以样本数量。' + '材料原文。'.repeat(90) + '末尾才出现的重要限定。',
+        },
+      ],
+    });
+    const path = '/api/books/' + book.id + '/chapters/' + book.chapters[0]!.id;
+    const raw = (url: string, payload: object = {}, method = 'POST') =>
+      fetch(origin + url, {
+        method,
+        headers: { 'content-type': 'application/json', origin },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(payload) }),
+      });
+    const post = async (url: string, payload?: object, method?: string) => {
+      const r = await raw(url, payload, method);
+      const body = await r.text();
+      if (!r.ok) throw Error(body);
+      return r.headers.get('content-type')?.includes('event-stream')
+        ? body
+            .split('\n\n')
+            .filter(b => b.startsWith('data: '))
+            .map(b => JSON.parse(b.slice(6)))
+        : JSON.parse(body);
+    };
+    await fn({ store, bookId: book.id, chapterId: book.chapters[0]!.id, path, post, raw, calls });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+function choices(p: StreamTextParams, indexes: number[]) {
+  const { items } = JSON.parse(p.messages[0]!.content);
+  return JSON.stringify({
+    items: items.map((item: { id: string }, i: number) => ({
+      id: item.id,
+      unique: true,
+      answerIndex: indexes[i],
+      reason: '按题面独立计算。',
+    })),
+  });
+}
+const triple = { ...basic, question: '1+1+2 等于几？', explanation: '原始解析保密文本。' };
+const other = { ...basic, question: '1+3 等于多少？' };
+it('模型生成的同轮三个题块仅盲解一次，分歧题复核一次，本地硬冲突不能绕过，旧成绩用原快照', async () => {
+  const wrong = { ...other, answerLetter: 'B', answerText: '5', explanation: '先计算，故选 A。' };
+  await scenario(
+    (p, i) =>
+      i === 0
+        ? ['讲解', block(basic), block(triple), block(wrong)].join('\n\n')
+        : choices(p, i === 1 ? [0, 1, 0] : [1]),
+    async ({ calls, post, store, path, chapterId, bookId, raw }) => {
+      const events = await post(path + '/generate');
+      const done = events.at(-1);
+      expect(done.type).toBe('done');
+      expect(calls).toHaveLength(3);
+      const blind = calls[1]!.messages[0]!.content;
+      expect(blind).not.toMatch(/answerLetter|原始解析保密文本|explanation|hint|answerIndex/);
+      expect(blind).toContain('末尾才出现的重要限定');
+      expect(JSON.parse(calls[2]!.messages[0]!.content).items).toHaveLength(1);
+      expect(done.node.usage.inputTokens).toBe(150);
+      const checks = done.node.quality.quizzes;
+      expect(checks.map((q: any) => q.status)).toEqual(['verified', 'conflict', 'conflict']);
+      const endpoint = '/api/books/' + bookId + '/quiz-attempts';
+      const attempt = {
+        chapterId,
+        nodeId: done.nodeId,
+        questionText: basic.question,
+        options: basic.options,
+        selectedIndex: 1,
+        correctIndex: 0,
+        questionHash: checks[0].id,
+      };
+      for (const payload of [
+        { ...attempt, correctIndex: 1 },
+        { ...attempt, questionText: other.question, questionHash: checks[2].id, correctIndex: 1 },
+        { ...attempt, questionText: triple.question, questionHash: checks[1].id, verified: true },
+        {
+          ...attempt,
+          questionText: triple.question,
+          questionHash: hashQuizQuestion(triple.question, triple.options),
+        },
+        { ...attempt, options: ['9', '5'] },
+        { ...attempt, questionHash: 'qh_fake' },
+      ])
+        expect((await raw(endpoint, payload)).ok).toBe(false);
+      expect(await store.listQuizAttempts(bookId)).toHaveLength(0);
+      expect(store.reviewEngine.getDueSummary().totalCards).toBe(0);
+      expect((await post(endpoint, attempt)).attempt).toMatchObject({ isCorrect: false, correctIndex: 0 });
+      expect((await post('/api/books/' + bookId + '/quiz-answers', {}, 'GET')).answers[0]).toMatchObject({
+        correctIndex: 0,
+        selectedIndex: 1,
+        isCorrect: false,
+      });
+      expect(store.reviewEngine.getDueSummary().totalCards).toBe(1);
+      const copy = await store.restoreBackup(await store.exportBackup(bookId));
+      expect(copy.chapters[0]!.nodes[done.nodeId]!.quality.quizzes).toEqual(checks);
+      expect(calls).toHaveLength(3);
+    },
+  );
+});
+
+it('手动确认只改冲突题并归档，切换版本仍隔离，同组第二题保存结果不变', async () => {
+  const wrong = { ...basic, answerLetter: 'B', answerText: '5' };
+  await scenario(
+    (p, i) => (i === 0 ? block({ items: [wrong, other] }) : choices(p, [0, 0])),
+    async ({ post, raw, path, bookId, chapterId, store, calls }) => {
+      const original = (await post(path + '/generate')).at(-1).node;
+      const base = path + '/nodes/' + original.id;
+      const [first, second] = original.quality.quizzes;
+      expect(first.status).toBe('conflict');
+      const submit = '/api/books/' + bookId + '/quiz-attempts';
+      const fields = {
+        chapterId,
+        nodeId: original.id,
+        questionHash: second.id,
+        questionText: other.question,
+        options: other.options,
+        selectedIndex: 1,
+        correctIndex: 0,
+      };
+      await post(submit, fields);
+      const fix = { action: 'confirm', questionHash: first.id, from: 1, index: 0 };
+      const { node } = await post(base + '/quiz', fix);
+      expect(node).toMatchObject({ version: 2, versionCount: 2 });
+      const rows = quizzesIn(node.content);
+      expect(rows[0]!.item.answerIndex).toBe(0);
+      expect(rows[0]!.item.conflict).toBeUndefined();
+      expect(rows[1]!.item.question).toBe(other.question);
+      const check = node.quality.quizzes.find((q: any) => q.status === 'confirmed');
+      expect(check.id).not.toBe(first.id);
+      expect(node.quality.quizzes).toContainEqual(second);
+      expect((await raw(base + '/quiz', fix)).ok).toBe(false);
+      await post(submit, {
+        ...fields,
+        questionHash: check.id,
+        questionText: basic.question,
+        selectedIndex: 0,
+        version: 2,
+      });
+      const old = await post(base + '/version', { from: 2, version: 1 }, 'PATCH');
+      expect(old.node.quality).toEqual(original.quality);
+      expect((await raw(submit, { ...fields, version: 2 })).ok).toBe(false);
+      expect(
+        (await raw(submit, { ...fields, questionHash: first.id, questionText: basic.question, correctIndex: 1 })).ok,
+      ).toBe(false);
+      expect(await store.listQuizAttempts(bookId)).toHaveLength(2);
+      expect((await store.exportBackup(bookId))!.answerVersions![0]!.answer.quality?.quizzes).toContainEqual(check);
+      expect(calls).toHaveLength(2);
+    },
+  );
+});
+
+it('只重出指定一题并再次盲解，不改变其他正文、引用和同组题', async () => {
+  const wrong = { ...basic, answerLetter: 'B', answerText: '5' };
+  const next = { ...basic, question: '2 的两倍为多少？' };
+  await scenario(
+    (p, i) =>
+      [
+        () => '开头\n\n' + block([wrong, other]) + '\n\n结尾 [S1:L1]',
+        () => choices(p, [0, 0]),
+        () => JSON.stringify(next),
+        () => choices(p, [0]),
+      ][i]!(),
+    async ({ post, path, calls }) => {
+      const old = (await post(path + '/generate')).at(-1).node;
+      const { node } = await post(path + '/nodes/' + old.id + '/quiz', {
+        action: 'replace',
+        from: 1,
+        questionHash: old.quality.quizzes[0].id,
+      });
+      expect(node.content.startsWith('开头')).toBe(true);
+      expect(node.content.endsWith('结尾 [S1:L1]')).toBe(true);
+      expect(node.citations).toEqual(old.citations);
+      expect(quizzesIn(node.content).map(q => q.item.question)).toEqual([next.question, other.question]);
+      expect(node.quality.quizzes.map((x: any) => x.status)).toEqual(['verified', 'verified']);
+      expect(calls).toHaveLength(4);
+    },
+  );
+});
+
+const lesson = [
+  '### 平均数',
+  '**判断** 数据可以等权相加。[S1:L1]',
+  '**作答** 先加总，然后除以实际的观测次数。',
+  '**示范** 自拟。三个观测值的总和为 12，12 ÷ 3 = 4。',
+  '**易错** 注意分母要用样本数。',
+].join('\n');
+function judgement(p: StreamTextParams, status: string, reason = '已重新计算。') {
+  const { items } = JSON.parse(p.messages[0]!.content);
+  return JSON.stringify(items.map((item: { id: string }) => ({ id: item.id, status, reason })));
+}
+it('审校使用本轮完整摘录，算错或证据反转只修一次，合并模型消耗，核对状态跟随版本和备份', async () => {
+  await scenario(
+    (p, i) =>
+      i === 0 ? lesson.replace('= 4', '= 5') : i === 1 ? judgement(p, 'conflict', '平均数计算错误。') : lesson,
+    async ({ calls, post, path, store, bookId }) => {
+      const response = await post(path + '/generate');
+      const done = response.at(-1);
+      expect(calls).toHaveLength(3);
+      expect(calls[1]!.messages).toHaveLength(1);
+      expect(calls[1]!.messages[0]!.content).toContain('末尾才出现的重要限定');
+      expect(calls[1]!.messages[0]!.content).not.toContain('本章清单');
+      expect(calls[2]!.messages.at(-1)!.content).toContain('只修正');
+      expect(done.type).toBe('done');
+      expect(done.node.content).toBe(lesson);
+      expect(done.node.quality.review).toMatchObject([{ status: 'corrected', name: '平均数' }]);
+      expect(done.node.usage.inputTokens).toBe(150);
+      const copy = await store.restoreBackup(await store.exportBackup(bookId));
+      expect(copy.chapters[0]!.nodes[done.nodeId]!.quality).toEqual(done.node.quality);
+    },
+    'review',
+  );
+});
+it.each(['uncertain', 'bad-json', 'outage', 'clear'])('摘录不足或服务失败保留原文，不自动重写 (%s)', async status => {
+  await scenario(
+    (p, i) => {
+      if (!i) return lesson;
+      if (status === 'outage') throw Error('offline');
+      if (status === 'bad-json') return 'unknown';
+      return judgement(p, status);
+    },
+    async ({ post, path, calls }) => {
+      const done = (await post(path + '/generate')).at(-1);
+      expect(done.type).toBe('done');
+      expect(done.node.content).toBe(lesson);
+      expect(calls).toHaveLength(2);
+      expect(done.node.quality.review[0].status).toBe(
+        ['uncertain', 'clear'].includes(status) ? status : 'unverified',
+      );
+    },
+    'review',
+  );
+});
+it('复核冲突且修正服务失败时保留可读原稿，局部提示存疑', async () => {
+  await scenario(
+    (p, i) => {
+      if (!i) return lesson;
+      if (i === 1) return judgement(p, 'conflict', '定义与材料不一致。');
+      throw Error('provider unavailable');
+    },
+    async ({ post, path, calls }) => {
+      const done = (await post(path + '/generate')).at(-1);
+      expect(done.type).toBe('done');
+      expect(done.node.content).toBe(lesson);
+      expect(calls).toHaveLength(3);
+      expect(done.node.quality.review[0].status).toBe('conflict');
+    },
+    'review',
+  );
+});
+it('手动核对失败时提供连接指引，不回显服务原始报错或更改原文', async () => {
+  const lesson = '已经生成的原稿 [S1:L1]。';
+  await scenario(
+    (_p, i) => {
+      if (!i) return lesson;
+      throw new Error('private service detail');
+    },
+    async ({ post, path, store, bookId }) => {
+      const done = (await post(path + '/generate')).at(-1);
+      const result = await post(path + '/nodes/' + done.nodeId + '/check', { from: 1 });
+      expect(result.note).toMatchObject({ status: 'unverified', reason: expect.stringMatching(/连接.*重试/) });
+      expect(JSON.stringify(result)).not.toContain('private service detail');
+      expect((await store.getBook(bookId))?.chapters[0]?.nodes[done.nodeId]?.content).toBe(lesson);
+    },
+  );
+});
+
+it('普通速查默认不审校，手动核对只取已引用原文并跳过草稿，状态独立于旧版本', async () => {
+  await scenario(
+    (p, i) => (!i ? '解释 [S1:L1]。' : judgement(p, 'clear')),
+    async ({ post, path, calls, raw }) => {
+      const done = (await post(path + '/generate')).at(-1);
+      expect(calls).toHaveLength(1);
+      const url = path + '/nodes/' + done.nodeId + '/check';
+      const result = await post(url, { from: 1 });
+      expect(result.note.status).toBe('clear');
+      expect(calls[1]!.messages[0]!.content).toContain('末尾才出现的重要限定');
+      expect((await raw(url, { from: 3 })).ok).toBe(false);
+      expect(calls).toHaveLength(2);
+    },
+  );
+});
+
+it('多轮问答独立核对，版本／原题与追问隔离，Markdown 不把存疑答案写成参考答案', async () => {
+  await scenario(
+    (p, i) => {
+      if (p.instructions.startsWith('小测盲解')) return choices(p, [0]);
+      if (p.instructions.startsWith('小测仲裁')) return choices(p, [0]);
+      if (i === 0) return '讲解内容。';
+      if (i === 1) return '旁支正文。\n\n' + block(basic);
+      return (
+        '追问回复。\n\n~~~quiz\n' +
+        JSON.stringify({ ...basic, answerLetter: 'B', answerText: '5', explanation: '这里选 B。' }) +
+        '\n~~~'
+      );
+    },
+    async ({ post, path, raw, bookId, store, chapterId }) => {
+      const root = (await post(path + '/generate')).at(-1).node;
+      const leaf = (await post(path + '/nodes/' + root.id + '/ask', { role: 'leaf', question: '解释一道题' })).at(
+        -1,
+      ).node;
+      const base = path + '/nodes/' + leaf.id;
+      const node = (await post(base + '/turns', { question: '再举一例' })).at(-1).node;
+      const turn = node.turns[0],
+        pending = turn.quality.quizzes[0],
+        ok = node.quality.quizzes[0];
+      expect(ok.status).toBe('verified');
+      expect(pending.status).toBe('conflict');
+      expect(ok.id).not.toBe(pending.id);
+      const body = {
+        chapterId,
+        nodeId: leaf.id,
+        version: 1,
+        selectedIndex: 0,
+        questionHash: ok.id,
+        questionText: basic.question,
+        options: basic.options,
+        correctIndex: 0,
+      };
+      const endpoint = '/api/books/' + bookId + '/quiz-attempts';
+      for (const data of [
+        { ...body, turnId: turn.id },
+        { ...body, questionHash: pending.id, correctIndex: 1 },
+        { ...body, turnId: turn.id, questionHash: pending.id, correctIndex: 1 },
+      ]) {
+        expect((await raw(endpoint, data)).ok).toBe(false);
+      }
+      const md = exportBookMarkdown((await store.getBook(bookId))!);
+      expect(md).toContain('答案存疑');
+      expect(md).not.toContain('这里选 B');
+      const result = await post(base + '/quiz', {
+        action: 'confirm',
+        from: 1,
+        turnId: turn.id,
+        index: 0,
+        questionHash: pending.id,
+      });
+      expect(result.node.quality).toEqual(node.quality);
+      expect(result.node.turns[0].version).toBe(2);
+      expect(result.node.turns[0].quality.quizzes[0].status).toBe('confirmed');
+      expect((await post(endpoint, body)).attempt.isCorrect).toBe(true);
+    },
+  );
+});
+
+it('核对服务异常时显示未核验但可以作答，本地明确冲突仍不能放行', async () => {
+  await scenario(
+    (_p, i) => {
+      if (!i) return block([basic, { ...other, answerText: '5' }]);
+      throw Error('offline');
+    },
+    async ({ post, raw, path, bookId, chapterId, calls }) => {
+      const events = await post(path + '/generate');
+      expect(events.map((e: any) => e.type)).toContain('checking');
+      const node = events.at(-1).node;
+      const [one, two] = node.quality.quizzes;
+      expect([one.status, two.status]).toEqual(['unverified', 'conflict']);
+      const url = '/api/books/' + bookId + '/quiz-attempts';
+      const data = {
+        chapterId,
+        nodeId: node.id,
+        questionHash: one.id,
+        questionText: basic.question,
+        options: basic.options,
+        selectedIndex: 0,
+        correctIndex: 0,
+      };
+      expect((await post(url, data)).attempt.isCorrect).toBe(true);
+      expect((await raw(url, { ...data, questionHash: two.id, questionText: other.question })).ok).toBe(false);
+      expect(calls.length).toBe(2);
+    },
+  );
+});
+it('合成混合输出同时含复习正文和小测时，额外请求总计最多两次，保留未完成核验的标记', async () => {
+  const draft = lesson + '\n\n' + block(basic);
+  await scenario(
+    (p, i) => {
+      if (i === 0) return draft;
+      if (i === 1) return judgement(p, 'conflict', '方法有误');
+      if (i === 2) return draft.replace('等权相加', '在同一尺度上等权相加');
+      return choices(p, [0]);
+    },
+    async ({ post, path, calls }) => {
+      const events = await post(path + '/generate');
+      expect(calls).toHaveLength(3);
+      expect(events.at(-1).node.quality.quizzes?.[0]?.status).toBe('unverified');
+    },
+    'review',
+  );
+});
+it('重出途中切换版本或手动修正，迟到的新题不能覆盖当前版本', async () => {
+  const wrong = { ...basic, answerLetter: 'B', answerText: '5' };
+  let notify!: () => void, finish!: () => void;
+  const started = new Promise<void>(r => {
+    notify = r;
+  });
+  const held = new Promise<void>(r => {
+    finish = r;
+  });
+  await scenario(
+    async (p, i) => {
+      if (i === 0) return block(wrong);
+      if (p.instructions.startsWith('重新出一道')) {
+        notify();
+        await held;
+        return JSON.stringify({ ...basic, question: '另一题' });
+      }
+      return choices(p, [0]);
+    },
+    async ({ post, path, raw, bookId, chapterId, store }) => {
+      const old = (await post(path + '/generate')).at(-1).node;
+      const url = path + '/nodes/' + old.id + '/quiz';
+      const params = { from: 1, questionHash: old.quality.quizzes[0].id };
+      const late = raw(url, { ...params, action: 'replace' });
+      await started;
+      try {
+        expect((await raw(url, { ...params, action: 'confirm', index: 0 })).status).toBe(409);
+        await store.mutateBook(bookId, b => {
+          b.chapters[0]!.nodes[old.id]!.content = '独立新稿';
+        });
+      } finally {
+        finish();
+      }
+      expect((await late).ok).toBe(false);
+      const saved = (await store.getBook(bookId))!.chapters.find(c => c.id === chapterId)!.nodes[old.id]!;
+      expect(saved.content).toBe('独立新稿');
+      expect(saved.versionCount).toBeUndefined();
+    },
+  );
+});
+it('备份里的核验结果不能移植到别的题目或重复使用题号', async () => {
+  await scenario(
+    (p, i) => (i === 0 ? block([basic, other]) : choices(p, [0, 0])),
+    async ({ post, path, bookId, store }) => {
+      const old = (await post(path + '/generate')).at(-1).node;
+      const backup = (await store.exportBackup(bookId))!;
+      const quizzes = backup.chapters[0]!.nodes[old.id]!.quality!.quizzes!;
+      const id = quizzes[0]!.id;
+      quizzes[0]!.id = quizzes[1]!.id;
+      await expect(store.restoreBackup(backup)).rejects.toThrow(/核验|题号/);
+      quizzes[0]!.id = id;
+      backup.chapters[0]!.nodes[old.id]!.content = block({ ...basic, question: '替换题' });
+      await expect(store.restoreBackup(backup)).rejects.toThrow(/核验|题目/);
+    },
+  );
+});
+
+it('重写期间停止盲解，即便上游忽略取消，仍保留原稿和旧题核验记录', async () => {
+  let notify!: () => void, finish!: () => void;
+  const started = new Promise<void>(r => {
+    notify = r;
+  });
+  const held = new Promise<void>(r => {
+    finish = r;
+  });
+  await scenario(
+    async (p, i) => {
+      if (i === 0) return '第一稿\n\n' + block(basic);
+      if (i === 2) return '第二稿\n\n' + block(other);
+      if (i === 3) {
+        notify();
+        await held;
+      }
+      return choices(p, [0]);
+    },
+    async ({ calls, post, raw, path, bookId, store }) => {
+      const previous = (await post(path + '/generate')).at(-1).node;
+      const read = async () => (await store.getBook(bookId))!.chapters[0]!.nodes[previous.id]!;
+      try {
+        const response = await raw(path + '/generate', { regenerate: true });
+        await started;
+        expect((await read()).generationToken).toBeTruthy();
+        await response.body!.cancel();
+        await expect.poll(async () => (await read()).generationToken).toBeUndefined();
+        expect(calls[3]?.signal?.aborted).toBe(true);
+      } finally {
+        finish();
+      }
+      const current = await read();
+      expect(current.quality).toEqual(previous.quality);
+      expect(current.content).toEqual(previous.content);
+      expect(current.status).toBe('ready');
+      expect(current.versionCount).toBeUndefined();
+      expect(calls).toHaveLength(4);
+    },
+  );
+});
+
+it('用波浪线围起的小测含术语标记时，导出不能丢失存疑状态', async () => {
+  const raw = JSON.stringify({ ...basic, question: '求[[平均数]]时该如何处理？' });
+  await scenario(
+    (p, i) => (!i ? ['~~~quiz', raw, '~~~'].join('\n') : choices(p, [1])),
+    async ({ post, path, store, bookId }) => {
+      const node = (await post(path + '/generate')).at(-1).node;
+      expect(node.quality.quizzes[0].status).toBe('conflict');
+      const md = exportBookMarkdown((await store.getBook(bookId))!);
+      expect(md).toContain('答案存疑');
+      expect(md).not.toContain('参考答案');
+    },
+  );
+});
+
+it.each(['unavailable', 'arithmetic'])('补写未完成时保留通过的讲解，为漏项保留明确占位 (%s)', async kind => {
+  const task = (name: string) => ({ name, scope: [name], examples: [] as string[], support: [] as string[] });
+  const reading = lesson.replace('[S1:L1]', '');
+  const prompt = { instructions: '按考法讲解', messages: [], evidence: '', availableCitations: [] };
+  let attempts = 0;
+  const session = qualitySession(
+    {
+      async streamText(p) {
+        attempts++;
+        if (attempts === 2 && kind === 'unavailable') throw Error('上游超时');
+        const text =
+          attempts === 1 ? judgement(p, 'uncertain') : reading.replace('平均数', '样本均值').replace('= 4', '= 9');
+        return { text, modelUsed: 'fixture', providerUsed: 'api-key' };
+      },
+    },
+    new AbortController().signal,
+  );
+  const pending = checkReviewLesson(
+    reading,
+    prompt,
+    { tasks: [task('平均数'), task('样本均值')], hasSources: false },
+    session,
+  );
+  await expect(pending).rejects.toMatchObject({
+    code: 'review_incomplete',
+    partial: expect.stringContaining(reading + '\n\n### 样本均值\n\n**讲解待核**'),
+  });
+  expect(attempts).toBe(2);
+});
+
+it.each([true, false])('旧题同题面有不同解析，修正另一题后仍能逐题辨认、恢复备份，答案分歧为 %s', async disagree => {
+  const wrong = { question: basic.question, options: basic.options, answer: 1, explanation: '应选 A。' };
+  const example = { question: '五减一得几？', options: basic.options, answer: 0, explanation: '5 - 1 = 4。' };
+  const extra = { ...example, answer: disagree ? 1 : 0, explanation: '用减法。' };
+  await scenario(
+    () => '已有讲解',
+    async ({ post, path, store, bookId, chapterId, calls }) => {
+      const old = (await post(path + '/generate')).at(-1).node;
+      await store.mutateBook(bookId, b => {
+        b.chapters[0]!.nodes[old.id]!.content = block([wrong, example, extra]);
+      });
+      const { node } = await post(path + '/nodes/' + old.id + '/quiz', {
+        action: 'confirm',
+        from: 1,
+        index: 0,
+        questionHash: hashQuizQuestion(wrong.question, wrong.options),
+      });
+      const checks = node.quality.quizzes;
+      const backup = (await store.exportBackup(bookId))!;
+      const copy = await store.restoreBackup(backup);
+      expect(copy.chapters[0]!.nodes[old.id]!.quality?.quizzes).toEqual(checks);
+      expect(new Set(checks.map((c: { id: string }) => c.id)).size).toBe(3);
+      expect(checks[1].id).toBe(hashQuizQuestion(example.question, example.options));
+      expect(checks.slice(1).map((c: { status: string }) => c.status)).toEqual(
+        Array(2).fill(disagree ? 'conflict' : 'unverified'),
+      );
+      const attempt = store.saveQuizAttempt({
+        bookId,
+        chapterId,
+        nodeId: old.id,
+        questionHash: checks[1].id,
+        questionText: example.question,
+        options: example.options,
+        selectedIndex: 0,
+        correctIndex: 0,
+      });
+      if (disagree) await expect(attempt).rejects.toThrow(/存疑/);
+      else await expect(attempt).resolves.toMatchObject({ isCorrect: true });
+      expect(calls).toHaveLength(1);
+    },
+  );
+});

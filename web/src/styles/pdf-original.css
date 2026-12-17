@@ -1,0 +1,71 @@
+.source-inspector__meta { flex-wrap: wrap; gap: 6px; }
+.source-inspector__meta-right { display: flex; align-items: center; gap: 8px; }
+.pdf-attach { display: inline-flex; align-items: center; gap: 4px; }
+.pdf-original {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-canvas);
+}
+.source-item .pdf-original {
+  flex: none;
+  width: 100%;
+  height: clamp(250px, 48vh, 580px);
+  margin-top: 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.pdf-tools, .pdf-tools > div, .pdf-notice {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-tools {
+  gap: 4px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-card);
+  flex-shrink: 0;
+}
+.pdf-tools > div { gap: 3px; }
+.pdf-tools input {
+  background: var(--bg-reader);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: center;
+  height: 25px;
+  width: 44px;
+}
+.pdf-tools button:disabled { opacity: 0.36; cursor: default; }
+.pdf-fit {
+  font-size: 12px;
+  color: var(--text-primary);
+  width: 46px;
+  padding: 5px 2px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.pdf-fit:hover { background: var(--bg-subtle); }
+.pdf-sheet { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; position: relative; overscroll-behavior: contain; }
+.pdf-surface { width: max-content; padding: 8px; }
+.pdf-surface canvas { display: block; background: white; box-shadow: 0 1px 5px #0001; }
+.pdf-notice { padding: 10px 12px; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.pdf-sheet .pdf-notice[role="status"] {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}

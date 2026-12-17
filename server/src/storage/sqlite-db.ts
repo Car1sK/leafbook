@@ -1,0 +1,284 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { initializePdfLinks } from './pdf-originals.js';
+
+const CJK_RUN_RE = /[\u4e00-\u9fff\u3400-\u4dbf]+/g;
+
+/**
+ * Produces FTS5-friendly text supporting BOTH English/symbol word tokens (`unicode61`)
+ * and 2-character Chinese terms (which `unicode61` alone does not segment and `trigram` misses).
+ */
+export function buildFtsIndexText(raw: string): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const bigrams: string[] = [];
+  const seen = new Set<string>();
+  CJK_RUN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CJK_RUN_RE.exec(clean)) !== null) {
+    const run = match[0];
+    if (run.length === 1) {
+      if (!seen.has(run)) {
+        seen.add(run);
+        bigrams.push(run);
+      }
+      continue;
+    }
+    for (let i = 0; i < run.length - 1; i += 1) {
+      const bg = run.slice(i, i + 2);
+      if (!seen.has(bg)) {
+        seen.add(bg);
+        bigrams.push(bg);
+      }
+    }
+  }
+  return bigrams.length > 0 ? `${clean} ${bigrams.join(' ')}` : clean;
+}
+
+/**
+ * Converts a raw user search query into a safe FTS5 MATCH expression (never throws syntax errors
+ * on punctuation, quotes, operators, or mixed CJK + English identifiers).
+ */
+export function buildFtsMatchQuery(rawQuery: string, operator: 'AND' | 'OR' = 'OR'): string | null {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  const pushTerm = (t: string) => {
+    const norm = t.trim().toLowerCase();
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    terms.push(norm);
+  };
+
+  // ASCII / code tokens (length >= 2)
+  const asciiMatches = trimmed.match(/[a-zA-Z0-9_]{2,}/g) ?? [];
+  for (const token of asciiMatches) {
+    pushTerm(token);
+  }
+
+  // CJK 2-grams (or single char if query is a single CJK char)
+  CJK_RUN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CJK_RUN_RE.exec(trimmed)) !== null) {
+    const run = match[0];
+    if (run.length === 1) {
+      pushTerm(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i += 1) {
+        pushTerm(run.slice(i, i + 2));
+      }
+    }
+  }
+
+  if (terms.length === 0) return null;
+  const escaped = terms.slice(0, 16).map((t) => `"${t.replace(/"/g, '""')}"`);
+  return escaped.join(` ${operator} `);
+}
+
+export function openStudyBookDatabase(dbPath: string): DatabaseSync {
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS books (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      background TEXT,
+      goal TEXT,
+      overview TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chapters (
+      id TEXT NOT NULL,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      key_concepts_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      error_message TEXT,
+      root_node_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (book_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_chapters_book ON chapters(book_id, idx);
+
+    CREATE TABLE IF NOT EXISTS nodes (
+      id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      chapter_id TEXT NOT NULL,
+      parent_id TEXT,
+      children_ids_json TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      role TEXT NOT NULL,
+      branch_style TEXT,
+      title TEXT NOT NULL,
+      anchor_json TEXT,
+      question TEXT,
+      content TEXT NOT NULL,
+      status TEXT NOT NULL,
+      mastery TEXT,
+      feynman_json TEXT,
+      error_message TEXT,
+      generation_token TEXT,
+      model_used TEXT,
+      provider_used TEXT,
+      usage_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (book_id, chapter_id, id),
+      FOREIGN KEY (book_id, chapter_id) REFERENCES chapters(book_id, id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_nodes_book_chapter ON nodes(book_id, chapter_id);
+    CREATE TABLE IF NOT EXISTS answer_versions (
+      book_id TEXT NOT NULL, chapter_id TEXT NOT NULL, node_id TEXT NOT NULL,
+      turn_id TEXT NOT NULL DEFAULT '', number INTEGER NOT NULL, answer_json TEXT NOT NULL,
+      PRIMARY KEY (book_id, chapter_id, node_id, turn_id, number),
+      FOREIGN KEY (book_id,chapter_id,node_id) REFERENCES nodes(book_id,chapter_id,id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_nodes_role_mastery ON nodes(book_id, role, mastery);
+
+    CREATE TABLE IF NOT EXISTS sources (
+      id TEXT NOT NULL,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      origin TEXT,
+      content TEXT NOT NULL,
+      char_count INTEGER NOT NULL,
+      meta_json TEXT,
+      added_at TEXT NOT NULL,
+      PRIMARY KEY (book_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sources_book ON sources(book_id);
+
+    CREATE TABLE IF NOT EXISTS source_chunks (
+      id TEXT NOT NULL,
+      book_id TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      page_num INTEGER,
+      line_start INTEGER,
+      line_end INTEGER,
+      heading TEXT,
+      text TEXT NOT NULL,
+      PRIMARY KEY (book_id, source_id, chunk_index),
+      FOREIGN KEY (book_id, source_id) REFERENCES sources(book_id, id) ON DELETE CASCADE
+    );
+    DROP INDEX IF EXISTS idx_chunks_book_source;
+    CREATE INDEX IF NOT EXISTS idx_chunks_book_id ON source_chunks(book_id, id);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+      node_id UNINDEXED,
+      book_id UNINDEXED,
+      chapter_id UNINDEXED,
+      title,
+      question,
+      content,
+      tokenize='unicode61'
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS source_chunks_fts USING fts5(
+      chunk_id UNINDEXED,
+      book_id UNINDEXED,
+      source_id UNINDEXED,
+      title,
+      heading,
+      text,
+      tokenize='unicode61'
+    );
+
+    CREATE TABLE IF NOT EXISTS quiz_attempts (
+      id TEXT PRIMARY KEY,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      chapter_id TEXT NOT NULL,
+      node_id TEXT NOT NULL,
+      question_hash TEXT NOT NULL,
+      question_text TEXT NOT NULL,
+      selected_index INTEGER NOT NULL,
+      correct_index INTEGER NOT NULL,
+      is_correct INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_quiz_node ON quiz_attempts(book_id, node_id, question_hash);
+
+    CREATE TABLE IF NOT EXISTS review_cards (
+      id TEXT PRIMARY KEY,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      chapter_id TEXT NOT NULL,
+      node_id TEXT NOT NULL,
+      concept TEXT NOT NULL,
+      card_type TEXT NOT NULL,
+      prompt_json TEXT NOT NULL,
+      misconception TEXT,
+      due_at TEXT NOT NULL,
+      stability REAL NOT NULL,
+      difficulty REAL NOT NULL,
+      elapsed_days REAL NOT NULL,
+      scheduled_days REAL NOT NULL,
+      reps INTEGER NOT NULL,
+      lapses INTEGER NOT NULL,
+      state INTEGER NOT NULL,
+      last_review_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_review_due ON review_cards(due_at, state);
+    CREATE INDEX IF NOT EXISTS idx_review_node ON review_cards(book_id, chapter_id, node_id);
+
+    CREATE TRIGGER IF NOT EXISTS delete_node_reviews AFTER DELETE ON nodes BEGIN
+      DELETE FROM review_cards WHERE book_id = OLD.book_id AND chapter_id = OLD.chapter_id AND node_id = OLD.id;
+      DELETE FROM quiz_attempts WHERE book_id = OLD.book_id AND chapter_id = OLD.chapter_id AND node_id = OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS delete_chapter_reviews AFTER DELETE ON chapters BEGIN
+      DELETE FROM review_cards WHERE book_id = OLD.book_id AND chapter_id = OLD.id;
+      DELETE FROM quiz_attempts WHERE book_id = OLD.book_id AND chapter_id = OLD.id;
+    END;
+  `);
+
+  const ensureColumn = (table: string, column: string, definition: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  ensureColumn('books', 'draft_expires_at', 'INTEGER');
+  ensureColumn('books', 'learning_mode', "TEXT DEFAULT 'deep'");
+  ensureColumn('books', 'focus_directive', 'TEXT');
+  ensureColumn('chapters', 'source_refs_json', 'TEXT');
+  ensureColumn('books', 'diagnostic_json', 'TEXT');
+  ensureColumn('books', 'reference_anchors_json', 'TEXT');
+  ensureColumn('sources', 'provenance', "TEXT NOT NULL DEFAULT 'user'");
+  ensureColumn('chapters', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('chapters', 'outline_json', 'TEXT');
+  ensureColumn('nodes', 'citations_json', 'TEXT');
+  ensureColumn('nodes', 'outline_part_id', 'TEXT');
+  ensureColumn('nodes', 'turns_json', 'TEXT');
+  ensureColumn('nodes', 'quality_json', 'TEXT');
+  ensureColumn('nodes', 'answer_number', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('nodes', 'answer_count', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('quiz_attempts', 'review_skipped', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('review_cards', 'learning_steps', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('review_cards', 'last_rated_at', 'TEXT');
+
+  initializePdfLinks(db);
+  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '9')`).run();
+  return db;
+}

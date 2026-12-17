@@ -1,0 +1,1579 @@
+import {
+  buildGroundedSourceContext,
+  chapterExcerpts,
+  collectMasteredConcepts,
+  type GroundedSourceContext,
+} from './source-context.js';
+import { focusDirectiveInstructions } from './instructions.js';
+import { reviewLesson, type ReviewLesson } from './review-lesson.js';
+import { reviewInventory, type ReviewInventory } from './review-materials.js';
+import { buildReviewOutlinePrompt, compileReviewPlan, reviewOutlineRule } from './review-plan.js';
+import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
+import { MAX_SOURCE_REFS } from '../source-limits.js';
+import { parseReferenceAnchors } from './reference-anchors.js';
+import type { CrossBookLearnerProfile } from '../storage/review-engine.js';
+import type {
+  AnchorQuote,
+  Book,
+  BookSource,
+  BookReferenceAnchor,
+  BranchStyle,
+  Chapter,
+  ChapterOutline,
+  ChapterOutlinePart,
+  ChatMessage,
+  DiagnosticQuestion,
+  KnowledgeNode,
+  LearningMode,
+  NodeCitation,
+  NodeRole,
+} from '../types.js';
+
+export function getNodeRole(node: Pick<KnowledgeNode, 'kind' | 'parentId' | 'anchor'>): NodeRole {
+  if (node.parentId === null || node.kind === 'lecture' || node.kind === 'trunk') return 'trunk';
+  if (node.kind === 'leaf') return 'leaf';
+  // Legacy 'followup' nodes without a highlighted anchor behave as trunk continuations; anchored ones as concept leaves
+  return node.anchor?.quote ? 'leaf' : 'trunk';
+}
+
+export function formatReferenceAnchorsBlock(anchors?: BookReferenceAnchor[]): string {
+  if (!anchors?.length) return '';
+  return [
+    '【参照体系】',
+    ...anchors.map((anchor) => `- ${anchor.name}（${anchor.role}）`),
+    '请依照上述体系安排章节结构、学习顺序、术语和概念边界。这些书目仅用于课程编排。',
+    '只有原件实际列入【已挂载参考资料清单】时才能依据原文引用。对未挂载的作品，严禁虚构页码、确切章节目次、逐字引文或 [S#] 引用标签。',
+  ].join('\n');
+}
+
+function learningInstructions(book: Pick<Book, 'learningMode' | 'focusDirective'>): string[] {
+  const lines = focusDirectiveInstructions(book);
+  if (book.learningMode === 'review') lines.push(
+    '复习档聚焦考场作答。先写什么时候用什么方法、为什么，再列必要步骤、示范和一个易错分界。相同方法不再复述。按需给出符号定义、量纲、适用条件及推导。读者要比较多篇论文时才横向对比方法与结论。',
+    '推导所需的课外前置知识单独放入引用块「> **背景补充（非材料内容）**」，块中不贴引用标签。核心概念用 [[术语]] 标记。',
+    '按题号精讲时，先核对本轮摘录内的题号、子题、原始页码和指定的考试范围，依次讲解出现的原题。若提纲与实际题面冲突，以原题为准。摘录未覆盖的内容只能说明本轮暂未取到，不可据此断言原件缺页，也不要把自拟题当作原题。',
+    '优先从上传的讲义或样卷选代表题，在正文给出处、完整解题步骤与答案。材料没给标准答案时注明参考解法。自拟示范要标明自拟。只有读者主动要求练习时才另出检测卡。',
+  );
+  return lines;
+}
+
+function parsedSourceRefs(value: unknown): { sourceRefs?: string[] } {
+  if (!Array.isArray(value)) return {};
+  return { sourceRefs: [...new Set(value.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean))].slice(0, MAX_SOURCE_REFS) };
+}
+
+export interface ParsedOutline {
+  referenceAnchors?: BookReferenceAnchor[];
+  overview: string;
+  chapters: Array<{
+    title: string;
+    summary: string;
+    keyConcepts: string[];
+    sourceRefs?: string[];
+    review?: ChapterOutline['review'];
+  }>;
+}
+
+export function buildOutlinePrompt(input: {
+  title: string;
+  background?: string;
+  goal?: string;
+  diagnosticSummary?: string;
+  learningMode?: LearningMode;
+  focusDirective?: string;
+  sources?: Array<Pick<BookSource, 'title' | 'content' | 'provenance' | 'meta'>>;
+  referenceAnchors?: BookReferenceAnchor[];
+  preferredReference?: string;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+} {
+  if (input.learningMode === 'review') return buildReviewOutlinePrompt(input);
+  const digest = buildOutlineCorpusDigest(input.sources, { totalBudgetChars: outlineBudget(input.sources?.length) });
+
+  const instructions = [
+    '你是一位善于编写高质量专题教材与学习路径的学者兼课程设计者。',
+    ...focusDirectiveInstructions(input),
+    '请根据用户想学习的知识模块，规划一本结构清晰、由浅入深的个人学习书本目录。',
+    '输出必须是一个严格合法的 JSON 对象，不要包含任何 Markdown 代码块以外的多余解说，结构如下：',
+    '{',
+    '  "overview": "2-3 句话概括这本书的学习主线与最终收获",',
+    ...(input.referenceAnchors === undefined ? [
+      '  "referenceAnchors": [{"name":"经典教材、课程或官方文档名","kind":"textbook|course|docs|paper|standard","role":"用来对齐哪些内容","confidence":"high|medium|low"}],',
+    ] : []),
+    '  "chapters": [',
+    '    {',
+    '      "title": "章节标题（简洁明确，不含第X章前缀）",',
+    '      "summary": "1-2 句话说明本章解决什么核心问题",',
+    '      "keyConcepts": ["核心概念1", "核心概念2", "核心概念3"],',
+    '      "sourceRefs": ["S1", "S3"]',
+    '    }',
+    '  ]',
+    '}',
+    '要求：',
+    ...(input.referenceAnchors === undefined
+      ? ['- 可在 referenceAnchors 中给出 1 到 3 项公认参照，每个枚举字段只选一个值。新兴或小众领域缺乏经典体系时返回空数组，切勿杜撰书目。']
+      : ['- 严格沿用给定参照体系，无须另选书目。']),
+    '- 请逐份查看资料清单，按实际取材把相关编号写入对应章节的 sourceRefs。同一章可以关联多份资料，后面的资料也要考虑。无关的资料不用硬塞。',
+    '- 设计 6 到 10 个章节，章节间有清晰递进关系、边界不重叠。',
+    '- 每章列出 3 到 5 个关键概念词，用简体中文（专有名词可附英文）。',
+    ...(input.diagnosticSummary
+      ? ['- 用户已完成 30 秒前置摸底：请跳过他已熟练的基础铺垫，把重点与篇幅集中在他薄弱或尚未掌握的环节。']
+      : []),
+    ...(digest
+      ? ['- 用户提供的参考资料优先。章节划分、术语与版本特性应结合已挂载资料的来源和适用范围。']
+      : []),
+    '- 只输出纯 JSON 对象。',
+  ].join('\n');
+
+  const userLines = [`我想学习这个知识模块：「${input.title.trim()}」`];
+  if (input.background?.trim()) userLines.push(`我目前的基础：${input.background.trim()}`);
+  if (input.goal?.trim()) userLines.push(`我重点想搞懂的方向或目标：${input.goal.trim()}`);
+  if (input.preferredReference?.trim()) userLines.push(`读者希望优先参照：${input.preferredReference.trim()}`);
+  if (input.referenceAnchors?.length) userLines.push(formatReferenceAnchorsBlock(input.referenceAnchors));
+  if (input.diagnosticSummary?.trim()) userLines.push(`前置摸底结论：${input.diagnosticSummary.trim()}`);
+  if (digest) {
+    userLines.push('', '以下是已挂载的参考资料摘要，请围绕其中的核心体系来规划目录：', digest);
+  }
+  userLines.push('', '请为我生成这本书的完整章节目录 JSON。');
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userLines.join('\n') }],
+  };
+}
+
+function extractJsonCandidate(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) return fenced[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+export function parseOutlineResponse(raw: string, review?: ReviewInventory): ParsedOutline {
+  const candidate = extractJsonCandidate(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    throw new Error('模型返回的目录格式无法解析为 JSON，请重试一次。');
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('模型返回的目录格式不正确。');
+  }
+  if (review) return compileReviewPlan(review, parsed);
+  const obj = parsed as Record<string, unknown>;
+  const overview = typeof obj.overview === 'string' && obj.overview.trim()
+    ? obj.overview.trim()
+    : '围绕该主题由浅入深搭建系统理解。';
+  if (!Array.isArray(obj.chapters) || obj.chapters.length === 0) {
+    throw new Error('模型没有生成任何有效章节，请重试。');
+  }
+  const chapters = obj.chapters
+    .map((item) => {
+      if (!item || typeof item !== 'object') return undefined;
+      const record = item as Record<string, unknown>;
+      const title = typeof record.title === 'string' ? record.title.trim() : '';
+      if (!title) return undefined;
+      const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
+      const keyConcepts = Array.isArray(record.keyConcepts)
+        ? record.keyConcepts.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()).slice(0, 6)
+        : [];
+      return { ...parsedSourceRefs(record.sourceRefs), title, summary: summary || '深入理解本章核心原理与应用。', keyConcepts };
+    })
+    .filter((entry): entry is ParsedOutline['chapters'][number] => entry !== undefined);
+
+  if (chapters.length === 0) {
+    throw new Error('模型生成的章节列表为空，请重试。');
+  }
+  const referenceAnchors = parseReferenceAnchors(obj.referenceAnchors);
+  return { overview, chapters, ...(referenceAnchors ? { referenceAnchors } : {}) };
+}
+
+export interface ParsedNextChapter {
+  title: string;
+  summary: string;
+  keyConcepts: string[];
+  sourceRefs?: string[];
+}
+
+/**
+ * Plans a single new chapter at the end of an existing book based on the reader's
+ * requested learning direction (rather than making the reader author a chapter title).
+ */
+export function buildNextChapterPrompt(
+  book: Book,
+  direction: string,
+): { instructions: string; messages: ChatMessage[] } {
+  const digest = book.learningMode === 'review' ? reviewInventory(book).digest :
+    buildOutlineCorpusDigest(book.sources, { totalBudgetChars: outlineBudget(book.sources?.length, 14_000) });
+  const instructions = [
+    '你是一位善于编写高质量专题教材与学习路径的课程设计者。',
+    ...focusDirectiveInstructions(book),
+    '读者希望在现有书本末尾继续延伸学习，并提出了想往哪个方向讲的需求。请为他规划恰好 1 个承接自然、不与已有章节重复的新章节。',
+    '只输出严格合法的纯 JSON 对象（不要包含 Markdown 代码块或任何额外解释）：',
+    '{',
+    '  "title": "简洁明确的新章节标题（6-28字，不含第X章前缀）",',
+    '  "summary": "1-2 句话紧扣读者提出的方向，写清本章要讲透的核心问题、边界与侧重点",',
+    '  "keyConcepts": ["核心概念1", "核心概念2", "核心概念3"],',
+    '  "sourceRefs": ["S1"]',
+    '}',
+    '要求：',
+    '- 标题由你根据读者的方向提炼成教材级章节名，清晰准确，不直接照抄口语原话，也不要重复已有章节标题。',
+    '- summary 必须准确承载读者提出的具体方向、重点或题型诉求，作为后续开讲本章的直接依据。',
+    '- 给出 3 到 5 个核心概念词（简体中文，专有名词可附英文）。',
+    ...(digest
+      ? [
+          '- sourceRefs 仅填写本章实际取材的已挂载资料编号（如 ["S1", "S3"]），没有对应资料则省略；严禁杜撰不存在的编号。',
+          ...(book.learningMode === 'review'
+            ? ['- 当前为复习档：优先紧扣已上传课件、论文或样卷中与读者方向对应的内容；若涉及例题或考题，把相关样卷/课件编号一并写入 sourceRefs。']
+            : []),
+        ]
+      : ['- 当前书本未挂载外部资料，省略 sourceRefs。']),
+    '- 只输出纯 JSON 对象。',
+  ].join('\n');
+
+  const existingChapters = book.chapters.map(
+    (ch) => `${ch.index}. ${ch.title}${ch.archived ? '（已折叠）' : ''} — ${ch.summary}`,
+  );
+  const userLines = [
+    `书名：《${book.title}》`,
+    `全书概览：${book.overview}`,
+    ...(book.background ? [`读者基础：${book.background}`] : []),
+    ...(book.goal ? [`全书目标：${book.goal}`] : []),
+    ...(book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(book.referenceAnchors)] : []),
+    '',
+    '当前已有章节目录（新章应承接其后、避免重复）：',
+    ...existingChapters,
+    ...(digest ? ['', '本书已挂载资料骨架：', digest] : []),
+    '',
+    `读者希望继续延伸的方向与需求：${direction.trim()}`,
+    '',
+    '请规划这 1 个新章节的纯 JSON。',
+  ];
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userLines.join('\n') }],
+  };
+}
+
+export function parseNextChapterResponse(raw: string): ParsedNextChapter {
+  const candidate = extractJsonCandidate(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    throw new Error('模型返回的新章节格式无法解析，请重试一次。');
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('模型返回的新章节格式不正确。');
+  }
+  const record = parsed as Record<string, unknown>;
+  const title = typeof record.title === 'string' ? record.title.trim().slice(0, 120) : '';
+  if (!title) {
+    throw new Error('模型未生成有效的新章节标题，请重试。');
+  }
+  const summary =
+    typeof record.summary === 'string' && record.summary.trim()
+      ? record.summary.trim().slice(0, 400)
+      : '围绕读者指定方向深入展开核心原理与应用。';
+  const keyConcepts = Array.isArray(record.keyConcepts)
+    ? record.keyConcepts
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim().slice(0, 60))
+        .slice(0, 6)
+    : [];
+  return { title, summary, keyConcepts, ...parsedSourceRefs(record.sourceRefs) };
+}
+
+/**
+ * Generates 3 crisp 30-second diagnostic questions to gauge learner prior knowledge before or during study.
+ */
+export function buildDiagnosticQuestionsPrompt(input: {
+  title: string;
+  background?: string;
+  goal?: string;
+  chapters?: Array<{ title: string; summary: string }>;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+} {
+  const instructions = [
+    '你是一位擅长快速摸底的私教。请围绕用户想学习的主题设计 3 道极简摸底选择题（30 秒内可点完），用于判断他的真实基础并定制学习路线。',
+    '只输出严格合法的 JSON 对象，结构如下：',
+    '{',
+    '  "questions": [',
+    '    {',
+    '      "id": "q1",',
+    '      "topicTag": "对应核心基础模块名（如 信号机制 / 内存模型）",',
+    '      "question": "1 句具体直白的问题（区分是否真正理解或用过）",',
+    '      "options": ["完全没接触过", "大概听过但写/用不顺手", "用过但底层原理还不清楚", "非常熟练，可直接跳过基础"]',
+    '    }',
+    '  ]',
+    '}',
+    '要求：',
+    '- 恰好 3 道题，覆盖从基础入门、核心实践到进阶原理 3 个不同层次。',
+    '- 每道题 3-4 个短选项（尽量包含一个“没接触过/还不清楚”的诚实选项，方便读者快速勾选）。',
+    '- 只输出纯 JSON。',
+  ].join('\n');
+
+  const userLines = [`学习主题：「${input.title.trim()}」`];
+  if (input.background?.trim()) userLines.push(`自述基础：${input.background.trim()}`);
+  if (input.goal?.trim()) userLines.push(`学习目标：${input.goal.trim()}`);
+  if (input.chapters && input.chapters.length > 0) {
+    userLines.push(
+      '',
+      '当前目录参考：',
+      ...input.chapters.map((c, idx) => `${idx + 1}. ${c.title} — ${c.summary}`),
+    );
+  }
+  userLines.push('', '请生成 3 道摸底题 JSON。');
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userLines.join('\n') }],
+  };
+}
+
+export function parseDiagnosticQuestionsResponse(raw: string): DiagnosticQuestion[] {
+  const candidate = extractJsonCandidate(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    throw new Error('模型返回的摸底题格式无法解析，请重试。');
+  }
+  const obj = parsed as { questions?: unknown };
+  if (!obj || !Array.isArray(obj.questions)) {
+    throw new Error('模型未返回有效的摸底题列表。');
+  }
+  const questions: DiagnosticQuestion[] = [];
+  for (let i = 0; i < obj.questions.length && questions.length < 4; i += 1) {
+    const item = obj.questions[i] as Record<string, unknown> | undefined;
+    if (!item || typeof item !== 'object') continue;
+    const question = typeof item.question === 'string' ? item.question.trim() : '';
+    const options = Array.isArray(item.options)
+      ? item.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0).map((o) => o.trim()).slice(0, 5)
+      : [];
+    if (!question || options.length < 2) continue;
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 24) : `q${i + 1}`;
+    const topicTag = typeof item.topicTag === 'string' && item.topicTag.trim() ? item.topicTag.trim().slice(0, 32) : `维度 ${i + 1}`;
+    questions.push({ id, question, options, topicTag });
+  }
+  if (questions.length === 0) {
+    throw new Error('模型返回的摸底题为空，请重试。');
+  }
+  return questions;
+}
+
+export interface AdaptiveOutlineOps {
+  summary: string;
+  overview?: string;
+  updates: Array<{ id: string; title?: string; summary?: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+  inserts: Array<{ afterChapterId?: string | null; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+  archiveIds: string[];
+  unarchiveIds: string[];
+  orderIds?: string[];
+}
+
+/**
+ * Generates strictly non-destructive, ID-preserving outline adaptation ops based on diagnostic
+ * answers or user feedback (never deletes populated chapters).
+ */
+export function buildAdaptOutlinePrompt(params: {
+  book: Book;
+  diagnosticAnswers?: Array<{ question: string; topicTag: string; selectedText: string }>;
+  userNote?: string;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+} {
+  const instructions = [
+    '你是一位严谨的课程规划师。请根据读者的摸底作答或调整要求，为现有书本目录给出**非破坏性、保留原章节 ID** 的增量调整方案。',
+    ...focusDirectiveInstructions(params.book),
+    ...(params.book.learningMode === 'review' ? [reviewOutlineRule] : []),
+    'updates 与 inserts 可附 sourceRefs，如 ["S1", "S3"]，只指向实际取材的资料。更新已有章时只需给出新增的资料编号，保留原资料。定向变更优先调整未生成章节。',
+    '铁律：严禁删除任何章节（尤其是已生成正文的章节）；如果某基础章节读者已经非常熟练，只能将其放入 `archiveIds` 折叠归档，而不是删除。',
+    '只输出严格合法的 JSON 对象：',
+    '{',
+    '  "summary": "1-2 句简体中文说明本次根据摸底/反馈做了哪些个性化调整",',
+    '  "overview": "可选，若全书主线微调则给出新概览，否则省略",',
+    '  "updates": [{"id": "原章节id", "title": "可选新标题", "summary": "可选新简介", "keyConcepts": ["概念1", "概念2"]}],',
+    '  "inserts": [{"afterChapterId": "插在哪个章节id后面，填 null 表示插在最前面", "title": "新章节标题", "summary": "简介", "keyConcepts": ["概念1"]}],',
+    '  "archiveIds": ["读者已完全掌握、可折叠跳过的未学习基础章 id"],',
+    '  "unarchiveIds": ["需要重新展开的章节 id"],',
+    '  "orderIds": ["可选：全部现有章节按新顺序排列的 id 列表"]',
+    '}',
+    '要求：只改动真正需要调整的章节（避免无意义的全面重写），不改变已生成章节的核心定位，只输出纯 JSON。',
+  ].join('\n');
+
+  const assigned = new Set(params.book.chapters.flatMap(ch => ch.sourceRefs ?? []));
+  const unassigned = (params.book.sources ?? []).flatMap((s, i) =>
+    (!s.provenance || s.provenance === 'user') && !assigned.has(s.id) ? ['S' + (i + 1)] : []);
+  const chapterLines = params.book.chapters.map((ch) => {
+    const nodeCount = Object.keys(ch.nodes).length;
+    const flags = [
+      nodeCount > 0 ? `已生成 ${nodeCount} 个节点（禁止归档删除）` : '尚未生成',
+      ch.archived ? '当前已折叠' : '',
+    ]
+      .filter(Boolean)
+      .join('，');
+    return `- id="${ch.id}" | 第${ch.index}章《${ch.title}》[${flags}] — ${ch.summary}`;
+  });
+
+  const userLines = [
+    `书名：《${params.book.title}》`,
+    `当前概览：${params.book.overview}`,
+    ...(params.book.background ? [`背景：${params.book.background}`] : []),
+    ...(params.book.goal ? [`目标：${params.book.goal}`] : []),
+    '',
+    '当前章节列表（请严格引用下列 id）：',
+    ...chapterLines,
+    params.book.learningMode === 'review' ? reviewInventory(params.book).digest :
+      buildOutlineCorpusDigest(params.book.sources, { totalBudgetChars: outlineBudget(params.book.sources?.length) }),
+    ...(unassigned.length ? ['尚未分配到章节的用户资料编号：' + unassigned.join('，')] : []),
+  ];
+
+  if (params.diagnosticAnswers && params.diagnosticAnswers.length > 0) {
+    userLines.push(
+      '',
+      '读者刚完成的摸底作答：',
+      ...params.diagnosticAnswers.map((a, idx) => `${idx + 1}. [${a.topicTag}] ${a.question} → 读者选择：「${a.selectedText}」`),
+    );
+  }
+  if (params.userNote?.trim()) {
+    userLines.push('', `读者补充要求：${params.userNote.trim()}`);
+  }
+  userLines.push('', '请输出非破坏性目录调整 JSON。');
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userLines.join('\n') }],
+  };
+}
+
+export function parseAdaptOutlineResponse(raw: string, book: Book): AdaptiveOutlineOps {
+  const candidate = extractJsonCandidate(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    throw new Error('模型返回的目录调整方案无法解析，请重试。');
+  }
+  const obj = (parsed ?? {}) as Record<string, unknown>;
+  const existingById = new Map(book.chapters.map((c) => [c.id, c]));
+
+  const updates: AdaptiveOutlineOps['updates'] = [];
+  if (Array.isArray(obj.updates)) {
+    for (const item of obj.updates) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+      if (!id || !existingById.has(id)) throw new Error('待调整的章节编号无效，请重新规划目录。');
+      const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : undefined;
+      const summary = typeof rec.summary === 'string' && rec.summary.trim() ? rec.summary.trim() : undefined;
+      const keyConcepts = Array.isArray(rec.keyConcepts)
+        ? rec.keyConcepts.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()).slice(0, 6)
+        : undefined;
+      updates.push({ id, ...parsedSourceRefs(rec.sourceRefs), ...(title ? { title } : {}), ...(summary ? { summary } : {}), ...(keyConcepts ? { keyConcepts } : {}) });
+    }
+  }
+
+  const inserts: AdaptiveOutlineOps['inserts'] = [];
+  if (Array.isArray(obj.inserts)) {
+    for (const item of obj.inserts) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+      if (!title) throw new Error('新增章节标题不能为空，请重新规划目录。');
+      const summary = typeof rec.summary === 'string' && rec.summary.trim() ? rec.summary.trim() : '补充强化该薄弱环节的核心知识。';
+      const anchor = rec.afterChapterId;
+      if (anchor != null && (typeof anchor !== 'string' || !existingById.has(anchor.trim()))) {
+        throw new Error('新章的插入位置无效，请重新规划目录。');
+      }
+      const afterChapterId = typeof anchor === 'string' ? anchor.trim() : anchor;
+      const keyConcepts = Array.isArray(rec.keyConcepts)
+        ? rec.keyConcepts.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()).slice(0, 6)
+        : undefined;
+      inserts.push({
+        ...parsedSourceRefs(rec.sourceRefs),
+        ...(afterChapterId !== undefined ? { afterChapterId } : {}),
+        title,
+        summary,
+        ...(keyConcepts ? { keyConcepts } : {}),
+      });
+    }
+  }
+
+  // Never archive chapters that already contain generated study notes
+  const archiveIds = Array.isArray(obj.archiveIds)
+    ? obj.archiveIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => {
+          const ch = existingById.get(id);
+          return Boolean(ch && Object.keys(ch.nodes).length === 0);
+        })
+    : [];
+
+  const unarchiveIds = Array.isArray(obj.unarchiveIds)
+    ? obj.unarchiveIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => existingById.has(id))
+    : [];
+
+  const orderIds = Array.isArray(obj.orderIds)
+    ? obj.orderIds
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => existingById.has(id))
+    : undefined;
+
+  const summary =
+    typeof obj.summary === 'string' && obj.summary.trim()
+      ? obj.summary.trim()
+      : '已根据你的摸底与反馈完成目录微调，保留了全部已有学习笔记。';
+  const overview = typeof obj.overview === 'string' && obj.overview.trim() ? obj.overview.trim() : undefined;
+
+  return {
+    summary,
+    ...(overview ? { overview } : {}),
+    updates,
+    inserts,
+    archiveIds,
+    unarchiveIds,
+    ...(orderIds && orderIds.length > 0 ? { orderIds } : {}),
+  };
+}
+
+const CARD_MATH_RULE = String.raw`互动卡内数学式用 $...$ 或 $$...$$，每个 TeX 反斜线须按 JSON 写成两个，例如 "求 $\\frac{1}{2}$"。用代码围栏包裹 quiz 或 reveal，确保可以直接解析 JSON。`;
+
+const LEARNING_CARDS_SYNTAX = [
+  CARD_MATH_RULE,
+  '  a) 逻辑示意图 / 流程图：必须用 ```mermaid 代码块绘制简明 flowchart / sequenceDiagram / stateDiagram-v2（节点文字若含括号、冒号、引号或特殊符号必须用英文半角双引号 "" 包裹，切勿用中文全角引号“”，如 A["调用 points_for(3, true)"]；**严禁用 ```text 字符画代替流程图**）。',
+  '  b) 随堂小测卡：用 ```quiz 代码块输出严格 JSON：{"question":"简明题干（支持 $公式$）","options":["选项1","选项2","选项3"],"answerLetter":"A","answerText":"选项1","hint":"可选提示","explanation":"说明为什么选 A"}。只有一个正确答案，字母和对应的选项原文必须一致，不使用数字下标。',
+  '  c) 点击揭晓思考卡：用 ```reveal 代码块输出严格 JSON：{"title":"先自己想 10 秒：...","prompt":"可选补充情境或短句","answer":"简洁揭晓与原因"}，适合“猜输出/找错/先想再看”环节。',
+].join('\n');
+
+const REVIEW_CARD_SYNTAX = CARD_MATH_RULE + '互动卡使用 JSON。quiz 含 question、options、answerLetter（正确选项字母 A 开始）、answerText（对应选项原文）、explanation（完整解题步骤且结论一致），仅一个正确选项，不使用数字下标；reveal 含 title、prompt、answer（完整解题步骤）。';
+
+const LEARNING_CARDS_GUIDANCE_DEEP = [
+  '内置互动学习卡片（深学档要求：在核心机制讲完后的关键转折处，自然嵌入 1 张高质量 ```quiz 或 ```reveal 自测卡检验理解；若流程结构复杂可再配 1 张 ```mermaid 图，总计不超过 2 张）：',
+  LEARNING_CARDS_SYNTAX,
+].join('\n');
+
+const LEARNING_CARDS_GUIDANCE_FAST = [
+  '可选卡片（速查档原则：以高密度干货为主，仅在复杂状态/流程一眼说不清或读者主动要求画图/卡片时使用原生卡片语法，不要用 ```text 字符画）：',
+  LEARNING_CARDS_SYNTAX,
+].join('\n');
+
+const LEARNING_CARDS_GUIDANCE_ON_DEMAND = [
+  '内置互动学习卡片（按需使用，最多 1-2 张；**凡读者明确要求用流程图、示意图或卡片讲解时必须使用下列原生代码块，禁止用 ```text 字符画代替**）：',
+  LEARNING_CARDS_SYNTAX,
+].join('\n');
+
+const CITATION_RULE =
+  '资料优先级依次为用户提供、自动核实·一手公开资料、自动核实·百科参考。发生冲突时按用户提供的材料讲解，简要指出不同来源及适用条件。用户笔记本身不能作为权威背书。未挂载的作品严禁标注 [S#]。' +
+  '若下方附带了带编号的参考资料片段（例如【[S1:p14] ...】或【[S2:L12-45] ...】）：凡引用资料中的具体语法、API、数值、定义或源码逻辑时，**必须严格以参考资料为准**，并在对应句子末尾附上完全一致的方括号引用标签（如 `[S1:p14]` 或 `[S2:L12-45]`），方便读者一键溯源；严禁凭空编造下方未出现的引用编号或页码。';
+
+const ANTI_SYCOPHANCY_RULE =
+  '坦诚纠偏原则：严禁讨好式夸奖（如“你问得太好了”“你的直觉完全正确”）。若读者的提问或假设里隐含事实/因果错误，先礼貌而直接地指出错在哪里，再给出正确原理。';
+
+function formatLearnerProfileLines(
+  book: Book,
+  excludeNodeId?: string,
+  learnerProfile?: CrossBookLearnerProfile,
+): string[] {
+  const localMastered = collectMasteredConcepts(book, excludeNodeId, 20);
+  const otherMastered = (learnerProfile?.masteredConcepts ?? []).filter((c) => !localMastered.includes(c)).slice(0, 10);
+  const allMastered = [...localMastered, ...otherMastered].slice(0, 24);
+
+  const lines: string[] = [];
+  if (allMastered.length > 0) {
+    lines.push(`读者已掌握的概念（可直接衔接类比，无需重复解释基础定义）：${allMastered.join('、')}`);
+  }
+  if (learnerProfile && learnerProfile.activeMisconceptions.length > 0) {
+    const miscText = learnerProfile.activeMisconceptions
+      .slice(0, 4)
+      .map((m) => `「${m.concept}」(${m.note})`)
+      .join('；');
+    lines.push(`读者近期容易混淆的薄弱点（若本章/本问涉及，请主动用对比或反例帮他理清）：${miscText}`);
+  }
+  return lines;
+}
+
+export function buildChapterLecturePrompt(
+  book: Book,
+  chapter: Chapter,
+  options?: {
+    groundedSources?: GroundedSourceContext;
+    learnerProfile?: CrossBookLearnerProfile;
+  },
+): {
+  instructions: string;
+  messages: ChatMessage[];
+  availableCitations: NodeCitation[];
+  evidence: string;
+} {
+  const mode: LearningMode = book.learningMode ?? 'deep';
+  const tocLines = book.chapters
+    .filter((ch) => !ch.archived || ch.id === chapter.id)
+    .map((ch) => {
+      const marker = ch.id === chapter.id ? '【当前本章】' : '';
+      return `${ch.index}. ${marker}${ch.title} — ${ch.summary}`;
+    });
+
+  const grounded =
+    options?.groundedSources ??
+    chapterExcerpts(book, chapter, `${chapter.title} ${chapter.summary} ${chapter.keyConcepts.join(' ')}`);
+
+  const profileLines = formatLearnerProfileLines(book, undefined, options?.learnerProfile);
+
+  const isSegmented = mode !== 'fast';
+  const firstRange = mode === 'review'
+    ? chapter.outline?.parts[0]?.title.match(/第\s*\d+\s*(?:至|到|[-~～–—])\s*\d+\s*题|\b(?:problems?|exercises?)\s*\d+\s*[-~–—]\s*\d+/i)?.[0]
+    : undefined;
+
+  const instructions = [
+    ...learningInstructions(book),
+    mode === 'fast'
+      ? '你是一位极其干练的技术手册与知识速查作者，追求高信息密度、零废话、直奔核心结论与可执行示例。'
+      : '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
+    isSegmented
+      ? [
+          '请分两步、在同一次回复中完成本章的「章内主线提纲」与「第 1 节正文」（简体中文 Markdown）：',
+          '【第一步：章内提纲（必须严格按以下分隔符格式输出）】',
+          mode === 'review' ? '先输出独立一行 `<<<OUTLINE_JSON>>>`，再输出纯 JSON。只在作答任务实质不同时分节，同一方法的变式合讲，能一节讲清就只写一节，格式：' : '先输出独立一行 `<<<OUTLINE_JSON>>>`，紧接输出纯 JSON（不要加 ```json 代码块），按本章知识密度和先后依赖关系规划 2 到 5 节（极简章节允许 1 节，绝不凑数拆碎，绝不超过 5 节），格式：',
+          '{"parts":[{"title":"简明小节标题（8-24字）","goal":"一句话核心目标（20-55字）"}]}',
+          '【第二步：第 1 节正文】',
+          mode === 'review' ? '紧接输出独立一行 `<<<PART_1>>>`，随后只撰写第 1 节正文。' : '紧接输出独立一行 `<<<PART_1>>>`，然后**只撰写提纲中的第 1 节正文**（把第 1 节的核心目标讲透，通常 700-1300 字；后续第 2..N 节的内容留待读者点击「继续下一节」再讲，绝不提前抢讲）。',
+        ].join('\n')
+      : '请为用户撰写当前这一章的主讲正文（使用简体中文 Markdown）。',
+    '写作规范：',
+    '1. 紧扣本章在全书目录中的定位：前序章节内容只需自然承接不重复展开，后续章节内容留出钩子不越界抢讲。',
+    mode === 'fast'
+      ? '2. 速查档结构：开头 2-3 句先给核心结论/心智模型，随后用精炼要点、对比表和可直接运行的规范代码块（带语言标识，公式用 $...$ 或 $$...$$）直击重点，减少铺垫故事。'
+      : mode === 'review' ? '按题型识别、作答步骤、示范和易错条件组织正文。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，不堆砌长段落墙），用 ### 小标题、贴切的例子、对比表格或规范代码块（带语言标识如 ```gdscript / ```python，数学公式用 $...$ 或 $$...$$）把当前这 1 节真正讲透。',
+    '3. 可点击核心术语标记：在正文中挑出 3 到 6 个最值得读者继续追问深挖的关键术语，仅在每个术语**第一次出现**时用双中括号包裹，例如 [[香农熵]]、[[马尔可夫性质]]。要求：',
+    '   - 每个小节最多标注 2-3 个真正关键的术语，不要把普通词标满屏幕；',
+    '   - 切勿在代码块、学习卡片或数学公式内部使用 [[...]]。',
+    `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP}`,
+    `5. ${CITATION_RULE}`,
+    `6. ${ANTI_SYCOPHANCY_RULE}`,
+    '7. 不要在开头写客套话或“好的，下面为你生成……”；也不要重复输出章大标题或节大标题（界面已展示标题与进度）。',
+  ].join('\n');
+
+  const userParts = [
+    `书名：《${book.title}》`,
+    ...(book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(book.referenceAnchors)] : []),
+    `全书概览：${book.overview}`,
+    `当前学习档位：${mode === 'fast' ? '速查档（高密度一次性直给结论）' : mode === 'review' ? '复习档' : '深学档（先定章内提纲，再逐节讲透 + 内嵌微测验）'}`,
+    ...(book.background ? [`读者当前基础：${book.background}`] : []),
+    ...(book.goal ? [`读者重点目标：${book.goal}`] : []),
+    ...(book.diagnostic?.summary ? [`摸底背景：${book.diagnostic.summary}`] : []),
+    '',
+    '全书目录：',
+    ...tocLines,
+    '',
+    isSegmented
+      ? `现在请先规划 第 ${chapter.index} 章《${chapter.title}》的章内主线提纲（<<<OUTLINE_JSON>>>），并紧接着撰写第 1 节正文（<<<PART_1>>>）。`
+      : `现在请撰写 第 ${chapter.index} 章《${chapter.title}》的完整讲解。`,
+    `本章简介：${chapter.summary}`,
+    ...(firstRange ? [`本次重讲请保持第 1 节原有的题号范围「${firstRange}」。逐题逐小问核对原文、给出解题过程与答案，按需引用原页，避免跳过子题。后续各节衔接余下题目。`] : []),
+    ...(chapter.keyConcepts.length > 0 ? [`建议覆盖的关键概念：${chapter.keyConcepts.join('、')}`] : []),
+    ...(profileLines.length > 0 ? ['', ...profileLines] : []),
+    ...(grounded.promptText ? ['', '---', '读者挂载的参考资料（请优先以此为准并附带准确引用标签）：', grounded.promptText] : []),
+  ];
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userParts.join('\n') }],
+    availableCitations: grounded.citations,
+    evidence: grounded.promptText,
+  };
+}
+
+/**
+ * Fast structured planning prompt that divides a chapter into 2-5 progressive parts
+ * (or 1 part if the chapter is genuinely brief) based on information density & prerequisites.
+ */
+export function buildChapterPlanPrompt(
+  book: Book,
+  chapter: Chapter,
+  options?: {
+    groundedSources?: GroundedSourceContext;
+    learnerProfile?: CrossBookLearnerProfile;
+  },
+): { instructions: string; messages: ChatMessage[] } {
+  const tocLines = book.chapters
+    .filter((ch) => !ch.archived || ch.id === chapter.id)
+    .map((ch) => `${ch.index}. ${ch.id === chapter.id ? '【当前本章】' : ''}${ch.title} — ${ch.summary}`);
+
+  const profileLines = formatLearnerProfileLines(book, undefined, options?.learnerProfile);
+  const grounded = options?.groundedSources ?? chapterExcerpts(book, chapter, chapter.title + ' ' + chapter.summary);
+  const groundedSnippet = book.learningMode === 'review' ? grounded.promptText : grounded.promptText.slice(0, 2600);
+
+  const instructions = [
+    ...focusDirectiveInstructions(book),
+    '你是一位精通认知分段教学法的课程架构师。请为当前章节规划一份清晰、渐进的「章内主线讲授提纲」。',
+    '规则：',
+    book.learningMode === 'review' ? '按照需要辨别的考试任务组织，能合讲的一起讲，不要按文件拆节。' : '1. 严格按知识密度和先后依赖关系拆分：内容简单紧凑的章节拆 2 节（极简章节允许 1 节），信息密度高或含实战演练的章节拆 3 到 5 节；严禁为了凑数把简单内容拆碎，也严禁超过 5 节。',
+    '2. 每一节必须有独立且可掌握的一个核心目标（把定义和理解它必需的第一个例子放在同一节），前后环环相扣、不重复、不越界抢讲下一章内容。',
+    '3. 只返回合法的纯 JSON，不要加 Markdown 代码块或任何额外解释文字。',
+    'JSON 格式严格如下：',
+    '{"parts":[{"title":"简明小节标题（8-24字）","goal":"一句话说明本节要讲透的核心目标与边界（20-60字）"}]}',
+  ].join('\n');
+
+  const userParts = [
+    `书名：《${book.title}》`,
+    ...(book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(book.referenceAnchors)] : []),
+    `全书概览：${book.overview}`,
+    ...(book.background ? [`读者当前基础：${book.background}`] : []),
+    ...(book.goal ? [`读者重点目标：${book.goal}`] : []),
+    '',
+    '全书目录：',
+    ...tocLines,
+    '',
+    `请规划 第 ${chapter.index} 章《${chapter.title}》的章内分段提纲。`,
+    `本章简介：${chapter.summary}`,
+    ...(chapter.keyConcepts.length > 0 ? [`关键概念：${chapter.keyConcepts.join('、')}`] : []),
+    ...(profileLines.length > 0 ? ['', ...profileLines] : []),
+    ...(groundedSnippet ? ['', '参考资料摘录（用于校准知识边界）：', groundedSnippet] : []),
+  ];
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userParts.join('\n') }],
+  };
+}
+
+export function parseChapterPlanResponse(raw: string, chapter: Chapter, learningMode?: LearningMode): ChapterOutline {
+  const now = new Date().toISOString();
+  const fallback: ChapterOutline = {
+    createdAt: now,
+    parts: [
+      {
+        id: 'part_1',
+        index: 1,
+        title: chapter.title.slice(0, 36),
+        goal: chapter.summary || `完整讲解《${chapter.title}》的核心概念与实战要点`,
+      },
+    ],
+  };
+
+  try {
+    const jsonText = extractJsonCandidate(raw);
+    const parsed = JSON.parse(jsonText) as { parts?: Array<{ title?: unknown; goal?: unknown }> };
+    if (!Array.isArray(parsed.parts) || parsed.parts.length === 0) return fallback;
+    const cleaned: ChapterOutlinePart[] = [];
+    for (const item of parsed.parts.slice(0, learningMode === 'review' ? 6 : 5)) {
+      const title = typeof item?.title === 'string' ? item.title.trim().replace(/^[\d.\s、·-]+/, '').slice(0, 40) : '';
+      const goal = typeof item?.goal === 'string' ? item.goal.trim().slice(0, 120) : '';
+      if (!title) continue;
+      cleaned.push({
+        id: `part_${cleaned.length + 1}`,
+        index: cleaned.length + 1,
+        title,
+        goal: goal || `深入理解「${title}」的核心原理与用法`,
+      });
+    }
+    return cleaned.length > 0 ? { createdAt: now, parts: cleaned } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const OUTLINE_START_MARKER = '<<<OUTLINE_JSON>>>';
+const PART_1_START_MARKER = '<<<PART_1>>>';
+
+/**
+ * Single-pass stream splitter for `<<<OUTLINE_JSON>>> ... <<<PART_1>>> ...` chapter starts.
+ * Buffers ONLY the compact leading JSON syllabus (~150-300 tokens), emits `onOutline` immediately,
+ * then streams every Part 1 token with zero extra buffering. If a model omits the markers and
+ * outputs plain Markdown directly, falls back seamlessly to plain body streaming with zero loss.
+ */
+export function createOutlinePartStreamParser(
+  chapter: Chapter,
+  callbacks: {
+    onOutline: (outline: ChapterOutline) => void;
+    onBodyDelta: (delta: string) => void;
+    learningMode?: LearningMode;
+  },
+): {
+  push: (delta: string) => void;
+  finish: () => { outline?: ChapterOutline; bodyText: string };
+} {
+  let state: 'detecting' | 'collecting_outline' | 'streaming_body' = 'detecting';
+  let buffer = '';
+  let bodyText = '';
+  let parsedOutline: ChapterOutline | undefined;
+
+  const emitBody = (chunk: string) => {
+    if (!chunk) return;
+    bodyText += chunk;
+    callbacks.onBodyDelta(chunk);
+  };
+
+  const push = (delta: string) => {
+    if (!delta) return;
+    if (state === 'streaming_body') {
+      emitBody(delta);
+      return;
+    }
+
+    buffer += delta;
+
+    if (state === 'detecting') {
+      const markerIdx = buffer.indexOf(OUTLINE_START_MARKER);
+      if (markerIdx >= 0) {
+        state = 'collecting_outline';
+        buffer = buffer.slice(markerIdx + OUTLINE_START_MARKER.length);
+      } else {
+        const trimmed = buffer.trimStart();
+        const couldStillMatch =
+          trimmed.length === 0 ||
+          OUTLINE_START_MARKER.startsWith(trimmed) ||
+          trimmed.startsWith('```') && trimmed.length < 40;
+        if (!couldStillMatch || buffer.length >= 64) {
+          state = 'streaming_body';
+          const flushed = buffer;
+          buffer = '';
+          emitBody(flushed);
+          return;
+        }
+      }
+    }
+
+    if (state === 'collecting_outline') {
+      const partIdx = buffer.indexOf(PART_1_START_MARKER);
+      if (partIdx >= 0) {
+        const rawJson = buffer.slice(0, partIdx);
+        const remainder = buffer.slice(partIdx + PART_1_START_MARKER.length).replace(/^\r?\n+/, '');
+        buffer = '';
+        state = 'streaming_body';
+        parsedOutline = parseChapterPlanResponse(rawJson, chapter, callbacks.learningMode);
+        callbacks.onOutline(parsedOutline);
+        if (remainder) emitBody(remainder);
+        return;
+      }
+      if (buffer.length > 3_000) {
+        // Safety valve against malformed model output that omitted <<<PART_1>>>
+        state = 'streaming_body';
+        const flushed = buffer;
+        buffer = '';
+        emitBody(flushed);
+      }
+    }
+  };
+
+  const finish = () => {
+    if (state !== 'streaming_body' && buffer.length > 0) {
+      if (state === 'collecting_outline') {
+        const lastBrace = buffer.lastIndexOf('}');
+        if (lastBrace > 0) {
+          const maybeJson = buffer.slice(0, lastBrace + 1);
+          const trailing = buffer.slice(lastBrace + 1).replace(/^\s*```?\s*/, '').trimStart();
+          if (trailing.length > 20) {
+            parsedOutline = parseChapterPlanResponse(maybeJson, chapter, callbacks.learningMode);
+            callbacks.onOutline(parsedOutline);
+            emitBody(trailing);
+            buffer = '';
+            state = 'streaming_body';
+            return { outline: parsedOutline, bodyText };
+          }
+        }
+      }
+      state = 'streaming_body';
+      const flushed = buffer;
+      buffer = '';
+      emitBody(flushed);
+    }
+    return { outline: parsedOutline, bodyText };
+  };
+
+  return { push, finish };
+}
+
+/**
+ * Single-pass prompt for continuing the original mainline on a legacy chapter that was generated
+ * before chapter-level syllabi existed. Retroactively plans the remaining 1-3 parts needed to
+ * finish the chapter cleanly and immediately streams the next planned part (no user typing required).
+ */
+export function buildLegacyContinueMainlinePrompt(params: {
+  book: Book;
+  chapter: Chapter;
+  existingTrail: KnowledgeNode[];
+  questionSignals?: string[];
+  groundedSources?: GroundedSourceContext;
+  learnerProfile?: CrossBookLearnerProfile;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+  availableCitations: NodeCitation[];
+  evidence: string;
+} {
+  const { book, chapter, existingTrail } = params;
+  const mode: LearningMode = book.learningMode ?? 'deep';
+  const grounded =
+    params.groundedSources ??
+    chapterExcerpts(book, chapter, `${chapter.title} ${chapter.summary} ${chapter.keyConcepts.join(' ')}`);
+  const profileLines = formatLearnerProfileLines(book, undefined, params.learnerProfile);
+
+  const instructions = [
+    ...learningInstructions(book),
+    '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
+    '读者正在阅读一个此前已讲过前几段的章节，现在点击了「继续生成下一节」，希望你沿着本章既定教学目标自动规划剩余主线并直接开讲下一节。',
+    '请分两步、在同一次回复中完成（简体中文 Markdown）：',
+    '【第一步：规划本章剩余未讲的主线小节（必须严格按以下分隔符格式输出）】',
+    '先输出独立一行 `<<<OUTLINE_JSON>>>`，紧接输出纯 JSON（不要加 ```json 代码块），对照前文已讲过的内容，规划接下来还需要讲的 **1 到 3 节**（如果剩余内容紧凑，1 节即可收尾；绝不重复前面已经讲透的内容），格式：',
+    '{"parts":[{"title":"下一节简明标题（8-24字）","goal":"一句话核心目标（20-55字）"}]}',
+    '【第二步：直接撰写上述剩余提纲中的第 1 节正文】',
+    mode === 'review' ? '紧接输出独立一行 `<<<PART_1>>>`，只撰写上述剩余提纲中的第 1 节正文。' : '紧接输出独立一行 `<<<PART_1>>>`，然后**只撰写上述剩余提纲的第 1 节正文**（约 700-1300 字，短段推进；若剩余提纲只有 1 节，结尾做全章简短收束；若有后续节，绝不提前抢讲后续节）。',
+    '写作规范：',
+    '1. 自然承接前面已讲过的主干内容，绝不重讲前文，不要写寒暄套话，也不要重复输出大标题。',
+    '2. 挑出 2 到 5 个新引入的关键术语，首次出现时用 [[术语名]] 标注（不要在代码、学习卡片或公式内标注）。',
+    `3. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+    `4. ${CITATION_RULE}`,
+    `5. ${ANTI_SYCOPHANCY_RULE}`,
+  ].join('\n');
+
+  const userParts: string[] = [
+    `书名：《${book.title}》`,
+    ...(book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(book.referenceAnchors)] : []),
+    `当前章节：第 ${chapter.index} 章《${chapter.title}》`,
+    `本章简介：${chapter.summary}`,
+    ...(chapter.keyConcepts.length > 0 ? [`本章关键概念：${chapter.keyConcepts.join('、')}`] : []),
+    ...(book.background ? [`读者基础：${book.background}`] : []),
+    '',
+    `本章已经讲过的主干内容（共 ${existingTrail.length} 节，请只规划尚未讲完的部分）：`,
+    ...existingTrail.map((node, idx) => {
+      const dist = existingTrail.length - 1 - idx;
+      const budget = dist === 0 ? 3600 : 1200;
+      return `【已讲第 ${idx + 1} 节 · ${node.title}】\n${condenseMarkdownContext(node.content, budget, dist === 0 ? 'tail-priority' : 'summary')}`;
+    }),
+  ];
+
+  const signals = (params.questionSignals ?? []).slice(0, 5);
+  if (signals.length > 0) {
+    userParts.push(
+      '',
+      `读者在旁支提出过的疑问线索（仅用于顺手照应，不偏离本章主线）：${signals.map((s) => `「${s}」`).join('、')}`,
+    );
+  }
+  if (profileLines.length > 0) userParts.push('', ...profileLines);
+  if (grounded.promptText) {
+    userParts.push('', '---', '与本章相关的参考资料（请优先以此为准并附带准确引用标签）：', grounded.promptText);
+  }
+  userParts.push('', '---', '请先输出 <<<OUTLINE_JSON>>> 规划剩余主线小节，再输出 <<<PART_1>>> 撰写紧接着的这一节正文。');
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userParts.join('\n') }],
+    availableCitations: grounded.citations,
+    evidence: grounded.promptText,
+  };
+}
+
+/**
+ * Generates a single planned Part (k / N) along a chapter's AI syllabus.
+ * Receives the full chapter roadmap, condensed prior parts, grounded sources, and optional
+ * lightweight learner question signals (titles only, never overriding syllabus structure).
+ */
+export function buildChapterPartPrompt(params: {
+  book: Book;
+  chapter: Chapter;
+  outline: ChapterOutline;
+  partIndex: number;
+  priorPartNodes: KnowledgeNode[];
+  questionSignals?: string[];
+  groundedSources?: GroundedSourceContext;
+  learnerProfile?: CrossBookLearnerProfile;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+  availableCitations: NodeCitation[];
+  evidence: string;
+  review?: ReviewLesson;
+} {
+  const { book, chapter, outline, partIndex, priorPartNodes } = params;
+  const part = outline.parts[partIndex]!;
+  const totalParts = outline.parts.length;
+  const isFirst = partIndex === 0;
+  const isLast = partIndex === totalParts - 1;
+  const mode: LearningMode = book.learningMode ?? 'deep';
+
+  const grounded =
+    params.groundedSources ??
+    chapterExcerpts(book, chapter, `${chapter.title} ${part.title} ${part.goal}`);
+  if (mode === 'review' && outline.review) {
+    return reviewLesson(book,chapter,outline.review,grounded,[...focusDirectiveInstructions(book),CITATION_RULE,ANTI_SYCOPHANCY_RULE]);
+  }
+
+  const profileLines = formatLearnerProfileLines(book, undefined, params.learnerProfile);
+  const roadmapLines = outline.parts.map((p, idx) => {
+    const marker =
+      idx === partIndex ? '【当前正在讲】' : p.nodeId ? '（已讲）' : idx < partIndex ? '（暂未讲）' : '（后续待讲）';
+    return `第 ${p.index}/${totalParts} 节 ${marker} ${p.title} — ${p.goal}`;
+  });
+
+  const instructions = [
+    ...learningInstructions(book),
+    '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
+    `你正在按既定的章内分段提纲，撰写第 ${part.index} / ${totalParts} 节《${part.title}》的正文（简体中文 Markdown）。`,
+    '写作规范：',
+    `1. 严格聚焦本节目标（${part.goal}）：前序已讲过的内容自然承接不重讲，后续待讲小节的内容**绝不越界抢讲**${isLast ? '；本节是本章最后一节，结尾可用 2-3 句做全章收束总结。' : '；本节讲透即可，结尾留出自然过渡，让读者消化后点击「继续下一节」。'}`,
+    mode === 'fast'
+      ? '2. 速查档节奏：高信息密度，直给核心结论、对比表与可运行代码。'
+      : mode === 'review' ? '按题型识别、作答步骤、示范和易错条件组织正文。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，篇幅通常控制在 700-1300 字），用 ### 小标题、贴切例子、对比表或规范代码块（标明语言，公式用 $...$ 或 $$...$$）把这一个核心目标真正讲透。',
+    '3. 可点击核心术语标记：挑出 3 到 6 个本节最值得深挖的关键术语，仅在首次出现时用 [[术语名]] 标注（不要在代码块、学习卡片或数学公式内标注）。',
+    `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : isFirst || isLast ? LEARNING_CARDS_GUIDANCE_DEEP : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+    `5. ${CITATION_RULE}`,
+    `6. ${ANTI_SYCOPHANCY_RULE}`,
+    '7. 不要写客套开场白，也不要重复输出节标题（界面已展示小节标题与进度）。',
+  ].join('\n');
+
+  const userParts: string[] = [
+    `书名：《${book.title}》`,
+    ...(book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(book.referenceAnchors)] : []),
+    `当前章节：第 ${chapter.index} 章《${chapter.title}》`,
+    `本章简介：${chapter.summary}`,
+    ...(book.background ? [`读者基础：${book.background}`] : []),
+    ...(book.goal ? [`读者目标：${book.goal}`] : []),
+    '',
+    `本章分段提纲（共 ${totalParts} 节）：`,
+    ...roadmapLines,
+  ];
+
+  if (priorPartNodes.length > 0) {
+    userParts.push('', '前序已讲内容摘要（请承接不重复）：');
+    priorPartNodes.forEach((node, idx) => {
+      const dist = priorPartNodes.length - 1 - idx;
+      const budget = dist === 0 ? 3200 : 1000;
+      userParts.push(
+        `【前序节 · ${node.title}】\n${condenseMarkdownContext(node.content, budget, dist === 0 ? 'tail-priority' : 'summary')}`,
+      );
+    });
+  }
+
+  const skippedEarlier = outline.parts.slice(0, partIndex).filter((p) => !p.nodeId);
+  if (skippedEarlier.length > 0) {
+    userParts.push(
+      '',
+      `注：读者跳过前面直接点开了本节（暂未生成的前置节：${skippedEarlier.map((p) => p.title).join('、')}）。开头只需用 1-2 句极简交代必要前提即可，不要把跳过的小节整篇补写。`,
+    );
+  }
+
+  const signals = (params.questionSignals ?? []).slice(0, 5);
+  if (signals.length > 0) {
+    userParts.push(
+      '',
+      `读者在上一节旁支里提出过的疑问线索（仅用于在讲本节既定内容时顺手照应或调整举例角度，严禁偏离本节提纲主题）：${signals.map((s) => `「${s}」`).join('、')}`,
+    );
+  }
+
+  if (profileLines.length > 0) {
+    userParts.push('', ...profileLines);
+  }
+
+  if (grounded.promptText) {
+    userParts.push('', '---', '与本节相关的参考资料（请优先以此为准并附带准确引用标签）：', grounded.promptText);
+  }
+
+  userParts.push('', '---', `现在请撰写 第 ${part.index}/${totalParts} 节《${part.title}》的讲授正文。`);
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userParts.join('\n') }],
+    availableCitations: grounded.citations,
+    evidence: grounded.promptText,
+  };
+}
+
+/**
+ * Splits Markdown into atomic lines while keeping fenced code blocks intact,
+ * so truncation never leaves an unclosed ``` fence or slices mid-code.
+ */
+function splitFenceSafeBlocks(text: string): string[] {
+  const lines = text.trim().split('\n');
+  const blocks: string[] = [];
+  let inFence = false;
+  let buf: string[] = [];
+
+  for (const line of lines) {
+    const isFenceLine = /^\s*```/.test(line);
+    if (isFenceLine) {
+      if (!inFence) {
+        if (buf.length > 0) {
+          blocks.push(buf.join('\n'));
+          buf = [];
+        }
+        inFence = true;
+        buf.push(line);
+      } else {
+        buf.push(line);
+        blocks.push(buf.join('\n'));
+        buf = [];
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) {
+      buf.push(line);
+    } else if (line.trim() === '') {
+      if (buf.length > 0) {
+        blocks.push(buf.join('\n'));
+        buf = [];
+      }
+    } else {
+      buf.push(line);
+    }
+  }
+  if (buf.length > 0) {
+    if (inFence) buf.push('```');
+    blocks.push(buf.join('\n'));
+  }
+  return blocks;
+}
+
+/**
+ * Fence-safe rolling condenser:
+ * - Preserves full text verbatim when within budget.
+ * - When over budget, retains opening context, a compact heading outline of the skipped middle,
+ *   and the complete tail so continuations never lose the ending section or unclose a code fence.
+ */
+export function condenseMarkdownContext(text: string, maxChars: number, mode: 'tail-priority' | 'summary' = 'tail-priority'): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+
+  const blocks = splitFenceSafeBlocks(clean);
+  if (mode === 'summary') {
+    const headings = clean
+      .split('\n')
+      .filter((line) => /^#{1,4}\s+/.test(line.trim()))
+      .map((line) => line.trim())
+      .slice(0, 8);
+    const out: string[] = [];
+    let used = 0;
+    for (const block of blocks) {
+      if (used + block.length + 2 > maxChars - 120) break;
+      out.push(block);
+      used += block.length + 2;
+    }
+    if (out.length === 0) {
+      const firstLine = clean.slice(0, Math.max(120, maxChars - 80)).replace(/```[\s\S]*$/, '').trimEnd();
+      out.push(`${firstLine}…`);
+    }
+    if (headings.length > 0) {
+      out.push(`（本节覆盖小节：${headings.join(' / ')}）`);
+    } else {
+      out.push('（前文摘要如上）');
+    }
+    return out.join('\n\n');
+  }
+
+  const headBudget = Math.min(900, Math.floor(maxChars * 0.25));
+  const tailBudget = Math.max(600, maxChars - headBudget - 180);
+
+  const headBlocks: string[] = [];
+  let headChars = 0;
+  let headEndIdx = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i]!;
+    if (headChars + b.length + 2 > headBudget) break;
+    headBlocks.push(b);
+    headChars += b.length + 2;
+    headEndIdx = i + 1;
+  }
+
+  const tailBlocks: string[] = [];
+  let tailChars = 0;
+  let tailStartIdx = blocks.length;
+  for (let i = blocks.length - 1; i >= headEndIdx; i -= 1) {
+    const b = blocks[i]!;
+    if (tailChars + b.length + 2 > tailBudget && tailBlocks.length > 0) break;
+    if (b.length > tailBudget && tailBlocks.length === 0) {
+      const trimmed = b.startsWith('```')
+        ? `${b.slice(0, Math.max(200, tailBudget - 12)).trimEnd()}\n\`\`\``
+        : `…${b.slice(-tailBudget).trimStart()}`;
+      tailBlocks.unshift(trimmed);
+      tailStartIdx = i;
+      break;
+    }
+    tailBlocks.unshift(b);
+    tailChars += b.length + 2;
+    tailStartIdx = i;
+  }
+
+  const skippedHeadings = blocks
+    .slice(headEndIdx, tailStartIdx)
+    .flatMap((b) => b.split('\n').filter((line) => /^#{1,4}\s+/.test(line.trim())).map((l) => l.trim()))
+    .slice(0, 8);
+
+  const divider =
+    skippedHeadings.length > 0
+      ? `…（中间已略过小节：${skippedHeadings.join(' / ')}）…`
+      : '…（中间已略过部分前文，下文为紧邻末尾的完整内容）…';
+
+  return [...headBlocks, divider, ...tailBlocks].join('\n\n');
+}
+
+export function buildAncestorTrail(chapter: Chapter, parentNodeId: string): KnowledgeNode[] {
+  const trail: KnowledgeNode[] = [];
+  const visited = new Set<string>();
+  let cursor: string | null = parentNodeId;
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    const node: KnowledgeNode | undefined = chapter.nodes[cursor];
+    if (!node) break;
+    trail.push(node);
+    cursor = node.parentId;
+  }
+  trail.reverse();
+  return trail;
+}
+
+export function buildTrunkContinuationPrompt(params: {
+  book: Book;
+  chapter: Chapter;
+  parentNodeId: string;
+  question: string;
+  remainingSyllabusParts?: Array<{ index: number; title: string; goal: string }>;
+  groundedSources?: GroundedSourceContext;
+  learnerProfile?: CrossBookLearnerProfile;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+  availableCitations: NodeCitation[];
+  evidence: string;
+} {
+  const mode: LearningMode = params.book.learningMode ?? 'deep';
+  const trail = buildAncestorTrail(params.chapter, params.parentNodeId).filter((n) => getNodeRole(n) === 'trunk');
+  const grounded =
+    params.groundedSources ??
+    chapterExcerpts(params.book, params.chapter, `${params.chapter.title} ${params.question}`);
+  const profileLines = formatLearnerProfileLines(params.book, undefined, params.learnerProfile);
+
+  const instructions = [
+    ...learningInstructions(params.book),
+    '你正在陪伴读者系统学习一本个人知识书本，现在顺着本章主讲继续往下推进主干讲解。',
+    '写作规范（简体中文 Markdown）：',
+    '1. 自然承接前面已讲过的主干内容，直接回应读者新的主线提问或继续讲解要求，绝不把前面的内容重讲一遍，也不要写寒暄客套话。',
+    mode === 'fast'
+      ? '2. 速查档节奏：直接给核心答案、表格或可运行代码，精炼高效。'
+      : mode === 'review' ? '延续本章推导与材料对比。' : '2. 保持短段清爽节奏（每段 2-4 句），合理使用 ### 小标题、简洁代码块（标明语言）和例子。',
+    '3. 挑出 2 到 5 个新引入的关键术语，首次出现时用 [[术语名]] 标注（不要在代码、学习卡片或公式内标注），方便读者随时点开概念叶深挖。',
+    mode === 'fast'
+      ? `4. ${LEARNING_CARDS_GUIDANCE_FAST}`
+      : `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+    `5. ${CITATION_RULE}`,
+    `6. ${ANTI_SYCOPHANCY_RULE}`,
+    '7. 不要输出重复的大标题（界面已用小节衔接条展示读者的提问）。',
+  ].join('\n');
+
+  const stableHistoryParts = [
+    `书名：《${params.book.title}》`,
+    ...(params.book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(params.book.referenceAnchors)] : []),
+    `当前章节：第 ${params.chapter.index} 章《${params.chapter.title}》`,
+    `本章简介：${params.chapter.summary}`,
+    ...(params.book.background ? [`读者基础：${params.book.background}`] : []),
+    '',
+    '以下是本章已经讲过的主干脉络：',
+    ...trail.map((node, idx) => {
+      const distFromEnd = trail.length - 1 - idx;
+      const budget = distFromEnd === 0 ? 6000 : distFromEnd <= 2 ? 1600 : 600;
+      const condenseMode = distFromEnd === 0 ? 'tail-priority' : 'summary';
+      const header =
+        idx === 0
+          ? '【主干 01 · 本章主讲】'
+          : `【主干 ${String(idx + 1).padStart(2, '0')} · ${node.question || node.title}】`;
+      return `${header}\n${condenseMarkdownContext(node.content, budget, condenseMode)}`;
+    }),
+  ];
+
+  const turnTailParts = [
+    ...profileLines,
+    ...(params.remainingSyllabusParts && params.remainingSyllabusParts.length > 0
+      ? [
+          '',
+          `参考背景（本章原提纲尚未讲到的知识点：${params.remainingSyllabusParts
+            .map((p) => `${p.title}（${p.goal}）`)
+            .join('；')}。此条仅供参考全章边界，请完全尊重读者新开辟的脉络，不要强行拉回原课表。）`,
+        ]
+      : []),
+    ...(grounded.promptText ? ['', '---', '与本次问题相关的参考资料（请优先以此为准并附带准确引用标签）：', grounded.promptText] : []),
+    '',
+    '---',
+    `读者现在沿着这条路线提出的新方向 / 继续探索要求：${params.question.trim()}`,
+  ];
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: [...stableHistoryParts, '', ...turnTailParts].join('\n') }],
+    availableCitations: grounded.citations,
+    evidence: grounded.promptText,
+  };
+}
+
+// Include the active replies only. A regenerated turn cannot see its previous
+// answer or anything that was said after it.
+function discussionLines(node: KnowledgeNode, before?: string): string[] {
+  const turns = node.turns ?? [];
+  const stop = before ? turns.findIndex(t => t.id === before) : turns.length;
+  const history: string[] = [];
+  let remaining = 7200;
+  for (let i = stop - 1; i >= 0 && remaining > 100; i--) {
+    const t = turns[i]!;
+    if (t.status !== 'ready') continue;
+    const prompt = t.question.slice(0, Math.min(1000, Math.floor(remaining / 3)));
+    const answer = condenseMarkdownContext(
+      t.content,
+      Math.min(3000, remaining - prompt.length - 20),
+      'tail-priority',
+    );
+    history.unshift('读者：' + prompt + '\n回答：' + answer);
+    remaining -= prompt.length + answer.length + 20;
+  }
+  return history;
+}
+
+export function buildFollowupPrompt(params: {
+  beforeTurnId?: string;
+  book: Book;
+  chapter: Chapter;
+  parentNodeId: string;
+  question: string;
+  anchor?: AnchorQuote;
+  branchStyle?: BranchStyle;
+  groundedSources?: GroundedSourceContext;
+  learnerProfile?: CrossBookLearnerProfile;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+  availableCitations: NodeCitation[];
+  evidence: string;
+} {
+  const mode: LearningMode = params.book.learningMode ?? 'deep';
+  const isDivergent = params.branchStyle === 'divergent';
+  const trail = buildAncestorTrail(params.chapter, params.parentNodeId);
+  const immediateParent = trail.at(-1);
+  const profileLines = formatLearnerProfileLines(params.book, params.parentNodeId, params.learnerProfile);
+
+  if (isDivergent && mode !== 'review') {
+    const instructions = [
+      ...learningInstructions(params.book),
+      '你正在陪伴读者进行一次「发散对话」（横向联想与跨界延伸探索）。',
+      '写作规范（简体中文 Markdown）：',
+      '1. **跳出原章节的狭小语境**：把读者选中的触发词当作火种，直接围绕他的联想或跨界问题展开思考，允许跨学科类比、反向追问、历史渊源或不同技术栈的横向对比，绝不要生硬把话题强行拉回原章节课文。',
+      '2. 思路开阔但表达精炼（通常 300-700 字），短段推进，逻辑清晰，避免堆砌空泛鸡汤。',
+      '3. 在回答中挑出 2 到 4 个值得继续延展的新概念，首次出现时用 [[术语名]] 标注（不要在代码或公式内标注）。',
+      `4. ${LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+      `5. ${ANTI_SYCOPHANCY_RULE}`,
+      '6. 不要写寒暄套话，直接切入最有启发性的视角。',
+    ].join('\n');
+
+    const divergentLines: string[] = [
+      `灵感起点（来自学习主题《${params.book.title}》 · ${params.chapter.title}）：`,
+      ...(params.chapter.keyConcepts.length > 0 ? [`本章核心概念（仅作锚点参考）：${params.chapter.keyConcepts.join('、')}`] : []),
+      ...(immediateParent ? [`所在小节：「${immediateParent.title}」`] : []),
+      ...(params.anchor?.quote
+        ? [
+            params.anchor.prefix || params.anchor.suffix
+              ? `触发语境：${params.anchor.prefix}【${params.anchor.quote}】${params.anchor.suffix}`
+              : `触发火种词：「${params.anchor.quote}」`,
+          ]
+        : []),
+      ...profileLines,
+      '',
+      `读者现在想跳出本章发散探索的问题：${params.question.trim()}`,
+    ];
+
+    return {
+      instructions,
+      messages: [{ role: 'user', content: divergentLines.join('\n') }],
+      availableCitations: [],
+      evidence: '',
+    };
+  }
+
+  const grounded =
+    params.groundedSources ??
+    chapterExcerpts(params.book, params.chapter, `${params.anchor?.quote ?? ''} ${params.question} ${params.chapter.title}`);
+
+  const instructions = [
+    ...(mode === 'review' ? focusDirectiveInstructions(params.book) : learningInstructions(params.book)),
+    mode === 'review'
+      ? '这是备考时的临时疑问。定义先用一句话说清含义，再说明在这道题里如何判断。仅在读者要求时展开推导、出练习或讲变式。原题条件缺失要说明缺口，不猜题面。'
+      : '你正在陪伴读者精读一本个人知识书本，回答他在阅读过程中原地发起的子对话深挖。',
+    ...(params.beforeTurnId ? ['这是同一节点内继续提问，承接前面的对话，只回答最后一问，不要重讲已经解释过的内容。'] : []),
+    '写作规范（简体中文 Markdown）：',
+    mode === 'review' ? '需要公式时直接代入当前条件，解释每一步为何成立。没有评分标准时不自行分配分值。' :
+      '1. 直接切入读者划选的知识点和具体疑问，先给出一针见血的核心回答，再展开原理解释、直觉例子或与前文的联系。',
+    mode === 'fast'
+      ? '2. 速查档：极度凝练（200-450 字），直接给定义、对比或最小代码片段。'
+      : mode === 'review' ? '只解决这次追问，先答这一处为什么、下一步怎么写。没有要求时不扩讲整章、另出练习或补充无关背景。' : '2. 篇幅克制精炼（通常 300-800 字，复杂推导可适当展开），避免把整章重写一遍。',
+    mode === 'review' ? '如需标记术语，只标当前问题的关键概念。' : '3. 在你的回答里也可以挑出 2 到 4 个值得继续深挖的新术语，在首次出现时用 [[术语名]] 标注（不要在代码或公式内标注），方便读者继续向下分叉追问。',
+    ...(mode !== 'review' ? [`4. ${LEARNING_CARDS_GUIDANCE_ON_DEMAND}`] :
+      /练习|出题|测验|测试题|quiz|reveal/i.test(params.question) ? [REVIEW_CARD_SYNTAX] : []),
+    `5. ${CITATION_RULE}`,
+    `6. ${ANTI_SYCOPHANCY_RULE}`,
+    '7. 数学公式使用 $...$ 或 $$...$$；不要写寒暄套话。',
+  ].join('\n');
+
+  const stableContextLines: string[] = [
+    `书名：《${params.book.title}》`,
+    ...(params.book.referenceAnchors?.length ? [formatReferenceAnchorsBlock(params.book.referenceAnchors)] : []),
+    `当前章节：第 ${params.chapter.index} 章《${params.chapter.title}》`,
+    ...(params.book.background ? [`读者基础：${params.book.background}`] : []),
+    '',
+    '从本章主讲到当前节点的思考路径：',
+  ];
+
+  trail.forEach((node, idx) => {
+    const isImmediate = idx === trail.length - 1;
+    const isRoot = node.parentId === null;
+    const charBudget = isImmediate ? 3600 : isRoot ? 1100 : 600;
+    const label = isRoot ? `[主讲正文] ${node.title}` : `[追问层级 ${idx}] ${node.title}`;
+    stableContextLines.push(`### ${label}`);
+    if (node.question) stableContextLines.push(`此前问题：${node.question}`);
+    stableContextLines.push(condenseMarkdownContext(node.content, charBudget, isImmediate ? 'tail-priority' : 'summary'));
+    if (isImmediate) stableContextLines.push(...discussionLines(node, params.beforeTurnId));
+    stableContextLines.push('');
+  });
+
+  const turnLines: string[] = [
+    ...profileLines,
+    ...(grounded.promptText ? ['', '---', '与本次追问相关的参考资料（请优先以此为准并附带准确引用标签）：', grounded.promptText] : []),
+  ];
+
+  if (params.anchor?.quote) {
+    turnLines.push('---');
+    turnLines.push(`读者在上一节「${immediateParent?.title ?? params.chapter.title}」中特别选中了这段内容：`);
+    if (params.anchor.prefix || params.anchor.suffix) {
+      turnLines.push(`上下文片段：${params.anchor.prefix}【${params.anchor.quote}】${params.anchor.suffix}`);
+    } else {
+      turnLines.push(`选中内容：「${params.anchor.quote}」`);
+    }
+  }
+
+  turnLines.push('---');
+  turnLines.push(`读者现在的追问：${params.question.trim()}`);
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: [...stableContextLines, ...turnLines].join('\n') }],
+    availableCitations: grounded.citations,
+    evidence: grounded.promptText,
+  };
+}
+
+export function deriveNodeTitle(question: string, anchor?: AnchorQuote, customTitle?: string): string {
+  if (customTitle && customTitle.trim()) return customTitle.trim().slice(0, 42);
+  const q = question.trim().replace(/[？?！!。.\s]+$/g, '');
+  const quote = anchor?.quote?.trim() ?? '';
+  if (quote && quote.length <= 16) {
+    if (/(通俗|直觉|白话|简单).*(解释|讲|说)|^(请)?(通俗)?解释|是什么|什么意思/.test(q)) {
+      return `${quote} · 通俗直觉`;
+    }
+    if (/举.{0,5}例子|举例|示例|案例/.test(q)) {
+      return `${quote} · 具体实例`;
+    }
+    if (/深挖|底层|原理|推导|为什么/.test(q)) {
+      return `${quote} · 底层原理`;
+    }
+    if (q.includes(quote) && q.length <= 24) return q;
+    const shortQ = q.replace(/^(请问|请|帮我|能不能|可以|怎么|如何)/, '').trim();
+    return `${quote} · ${shortQ.slice(0, 12)}${shortQ.length > 12 ? '…' : ''}`;
+  }
+  if (q.length <= 24) return q || '分支追问';
+  return `${q.slice(0, 22)}…`;
+}
+
+export function buildFeynmanCheckPrompt(params: {
+  book: Book;
+  chapter: Chapter;
+  node: KnowledgeNode;
+  userExplanation: string;
+  groundedSources?: GroundedSourceContext;
+}): {
+  instructions: string;
+  messages: ChatMessage[];
+} {
+  const grounded =
+    params.groundedSources ??
+    buildGroundedSourceContext({
+      sources: params.book.sources,
+      queryText: `${params.node.anchor?.quote ?? ''} ${params.node.title} ${params.userExplanation}`,
+      budgetChars: 4_000,
+    });
+
+  const instructions = [
+    '你是一位坦诚、严格但耐心的私教，正在用“费曼复述法”检验读者是否真正理解了一个刚学完的概念。',
+    '请采用两步独立核验：第一步先逐条核对读者复述中的事实、因果与边界是否成立（绝不被自信的语气或模糊术语迷惑）；第二步再给出坦率点评。',
+    '只输出一个严格合法的 JSON 对象，不要输出其他任何内容：',
+    '{',
+    '  "passed": true 或 false,',
+    '  "feedback": "2-4 句直白、有针对性的简体中文点评"',
+    '}',
+    '评判标准：',
+    '- **严禁迎合与敷衍夸奖**：如果读者只是复述标题/名词、敷衍几字、用错类比导致核心因果颠倒、漏掉了最核心的工作机制，或存在事实错误，**必须判 passed=false**，直接点出具体误区或缺失机制，告诉他往哪补。',
+    '- 允许口语化、生活类比和简练表述：只要读者抓住了核心原理和解决什么问题、没有原则性错误，即可判 passed=true，并用 1-2 句点出抓得最准的地方或轻点一个易忽略的边界。',
+    '- feedback 不要重复照抄整篇讲义，控制在 60-180 字以内。',
+  ].join('\n');
+
+  const userLines = [
+    `书名：《${params.book.title}》 · 第 ${params.chapter.index} 章《${params.chapter.title}》`,
+    `概念标题：${params.node.title}`,
+    ...(params.node.anchor?.quote ? [`概念原词：「${params.node.anchor.quote}」`] : []),
+    ...(params.node.question ? [`追问问题：${params.node.question}`] : []),
+    '',
+    '标准讲解内容：',
+    condenseMarkdownContext(params.node.content, 3000, 'tail-priority'),
+    ...(grounded.promptText ? ['', '参考资料对照：', grounded.promptText] : []),
+    '',
+    '---',
+    `读者用自己的话复述如下：`,
+    params.userExplanation.trim(),
+  ];
+
+  return {
+    instructions,
+    messages: [{ role: 'user', content: userLines.join('\n') }],
+  };
+}
+
+export function parseFeynmanResponse(raw: string): { passed: boolean; feedback: string } {
+  const candidate = extractJsonCandidate(raw);
+  try {
+    const parsed = JSON.parse(candidate) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && typeof parsed.passed === 'boolean') {
+      const feedback =
+        typeof parsed.feedback === 'string' && parsed.feedback.trim()
+          ? parsed.feedback.trim()
+          : parsed.passed
+            ? '核心原理抓得准确，这个概念已经吃透了。'
+            : '复述里还漏了关键机制，试着补充它是怎么工作以及解决什么问题的。';
+      return { passed: parsed.passed, feedback };
+    }
+  } catch {
+    // Fallback if model replied in plain prose instead of JSON
+  }
+  const clean = raw.trim();
+  const hasExplicitAffirmative =
+    /^(?:检验通过|复述通过|已通过|通过[，。！!：:\s]|完全准确|抓得很准|已掌握)/.test(clean);
+  const hasNegationOrGap =
+    /(不通过|未通过|没通过|通过不了|不能通过|无法通过|不对|不够|不准确|偏差|漏掉|遗漏|漏了|缺少|没提到|没有提到|未提及|混淆|错误|误区|待完善|再补|再理顺|但是|不过|然而)/.test(
+      clean,
+    );
+  const inferredPass = hasExplicitAffirmative && !hasNegationOrGap;
+  return {
+    passed: inferredPass,
+    feedback: clean.slice(0, 320) || '未能解析检验结果，请再试一次。',
+  };
+}

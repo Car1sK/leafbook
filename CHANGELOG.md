@@ -1,0 +1,55 @@
+# 版本记录 · Changelog
+
+## 0.3.4 · 2026-12-16
+
+- 正式更名为 **LeafBook**，对齐公开主仓（`Car1sK/leafbook`）与公开登录组件仓（`Car1sK/sign-in-chatgpt-leafbook`），外观主题名称简化为**暖白 / 深色 / 纯白**，重写中英文首页说明并精简界面文案。
+- 加固 Mermaid 结构图在独立 SVG 文档打开时的安全边界，补充对应浏览器回归测试。
+- Windows 首次安装中断后可再次双击 `start.cmd` 续装；缺少文件、缺少 Node.js 或版本过旧时给出清晰指引。
+- 提问在服务接收后才清空；未连模型时可去设置配好后直接返回重试，复述、核对和重出题统一连接提示。
+- 模型设置兼容更多完整对话地址并支持点选拉取的模型列表；本机 Ollama 明确区分服务未启动与未下载模型；代理地址支持切换显示或隐藏。
+- 更新公开登录组件下载与校验指引（`sign-in-chatgpt-leafbook-0.3.4.sb-login`），选错文件或误存网页时会提示重新下载。
+- 更新资料校验、数学排版与测试依赖，改进图解导出与依赖审计。
+
+Renamed to **LeafBook** with public repositories (`Car1sK/leafbook` and `Car1sK/sign-in-chatgpt-leafbook`), simplified appearance names (**Warm Light / Dark / Pure White**), and rewritten bilingual documentation. Hardened Mermaid SVG rendering when opened as a standalone document. Windows setup now recovers cleanly after an interrupted install, unsent questions stay intact when no model is connected, and model settings accept more endpoint formats with selectable model lists and clearer Ollama guidance. Updated the public sign-in component (`sign-in-chatgpt-leafbook-0.3.4.sb-login`) along with validation, math rendering, and test dependencies.
+
+## 0.3.3 · 2026-12-16
+
+- 网址导入改为后台解析，保留更多标题、列表、表格、代码与常见公式结构；单页过大或过复杂时提示改用粘贴。
+- 修复部分资料文件名导致标题截断、备份无法恢复的问题；图解保留链接文字，单个公式出错不影响阅读其余内容。
+- Linux 设置仅展示可用通道；手填本机 Ollama 地址后可直接切换免密模式；设置提醒停留更久。
+- 独立 ChatGPT 登录组件补齐第三方许可声明；账号与书库保留。
+- 限制默认测试并发，降低多核环境下浏览器测试同时启动的偶发失败，并加强源码交付检查。
+
+Web imports now run in the background and retain richer document structure. Fixed backup recovery for certain filenames, kept diagrams readable when a formula fails, clarified model setup on Linux, added complete third-party notices for the optional ChatGPT component, and strengthened source verification.
+
+## 0.3.2 · 2026-12-16
+
+- 新书库内置《数据结构期中复习（示例）》与两份 PDF 原件，无需密钥即可查看示例、对照原题和确认存疑题。
+- Windows 支持首次双击 `start.cmd` 自动安装与构建；本机 Ollama 支持免密预设，普通接口首次保存校验地址与密钥。
+- ChatGPT 登录改为通过[独立组件](https://github.com/Car1sK/sign-in-chatgpt-leafbook)提供，适用上游[非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)。
+- 跨书引用改为显式点选概念名且仅当次生效；公开资料匹配默认关闭；切换服务后中断的自动续写与核对不转发给新服务。
+- 修复图解与导入内容可能触发的意外联网，过滤模型错误回显，清理导出中的本地路径与临时链接参数；Anki 导出保留代码尖括号与比较符。
+- 加强本机访问与文件读取限制，文档解析迁至后台，改进移动节点弹窗、深色主题对比度与公式排版。
+
+New libraries include an offline sample with both source PDFs. ChatGPT sign-in moved to a separately licensed optional component. Added keyless local Ollama setup, one-question cross-book concept sharing, safer imports/exports and public matching defaults, background document parsing, and stricter local security checks.
+
+## 0.3.1 · 2026-12-16
+
+- 增加中英文入门说明、示例、贡献与安全指南及跨平台自动检查。
+- 修复迟到的登录回调覆盖当前模型通道的问题。
+
+Added bilingual onboarding, sample materials, contribution/security guides, and cross-platform checks. Prevented late sign-in callbacks from overriding the active provider.
+
+## 0.3.0 · 2026-12-16
+
+- 复习档按考试范围、题型与解题条件组织讲解，支持单书 300 份个人资料与 PDF 原页对照，备考期间暂停长期复习排期。
+- 主线遇分叉或每满三节自动分组；支持断流后划词提问、节点内多轮追问与切换回答历史版本。
+- 新小测独立求解核对，存疑题暂停判分并支持单题重出或手动确认，保留历史作答记录。
+
+Exam-oriented review, PDF originals, branching discussions, answer history, and independent quiz verification with local SQLite migration.
+
+## 0.2.0 · 2026-12-12
+
+加入独立的补充搜索配置与单章资料补充，更新桌面使用说明。
+
+Added supplemental search settings, chapter-level source discovery, and desktop guidance.

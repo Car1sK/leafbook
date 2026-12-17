@@ -1,0 +1,51 @@
+name: LeafBook checks
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: study-book-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      STUDY_BOOK_OPEN_BROWSER: '0'
+      STUDY_BOOK_BROWSER_TESTS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: npm ci --no-fund --no-audit
+      - name: Check dependency tree and runtime advisories
+        if: runner.os == 'Linux'
+        run: |
+          npm ls --all --silent > /dev/null
+          npm run audit:runtime
+      - name: Check development advisories
+        if: runner.os == 'Linux' && !cancelled()
+        run: npm run audit:all
+      - name: Install headless Chromium
+        run: node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      - name: Verify the default build
+        run: node scripts/check-source.mjs --default

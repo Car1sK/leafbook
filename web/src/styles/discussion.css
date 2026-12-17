@@ -1,0 +1,76 @@
+.answer-versions,
+.discussion-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.answer-versions {
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+}
+.answer-versions button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 25px;
+  padding: 0;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.answer-versions button:not(:disabled):hover {
+  background: var(--accent-soft);
+}
+.answer-versions button:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+.discussion-turn {
+  margin-top: 26px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-hairline);
+}
+.discussion-question {
+  width: fit-content;
+  max-width: 94%;
+  margin-left: auto;
+  border-radius: var(--radius-card);
+  padding: 9px 14px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.65;
+}
+.discussion-actions {
+  width: 100%;
+  justify-content: flex-end;
+  margin: 4px 0 8px;
+  gap: 12px;
+}
+.discussion-actions .link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.leaf-composer-box .primary-btn,
+.leaf-composer-box .secondary-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.leaf-composer-box .icon-btn {
+  color: var(--accent);
+}
+.leaf-composer-box button:disabled,
+.discussion-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.trunk-turn-head__actions:has(.answer-versions) {
+  opacity: 1;
+}

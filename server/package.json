@@ -1,0 +1,33 @@
+{
+  "name": "@study-book/server",
+  "version": "0.3.4",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/dev.ts",
+    "start": "node --no-warnings=ExperimentalWarning dist/index.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "parse5": "8.1.1",
+    "ts-fsrs": "^6.0.1",
+    "undici": "^8.14.1",
+    "unpdf": "^2.2.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.15.3",
+    "fast-check": "4.11.0",
+    "tsx": "^4.19.4",
+    "vitest": "4.1.12",
+    "@types/mdast": "4.0.4",
+    "esbuild": "0.28.2"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,212 @@
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  /* Genuine Noto Serif SC loaded via swap; degrades cleanly to sans if offline (never SimSun) */
+  --font-serif: "Noto Serif SC", "Source Han Serif SC", var(--font-sans);
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --topbar-h: 46px;
+}
+
+/* ================= 暖白 (folio · Default) ================= */
+html[data-theme="folio"] {
+  color-scheme: light;
+  --bg-app: #FBF9F4;
+  --bg-topbar: #FBF9F4;
+  --bg-sidebar: #F3EFE7;
+  --bg-reader: #FBF9F4;
+  --bg-canvas: #F5F1E9;
+  --bg-card: #FFFFFF;
+  --bg-card-active: #FFFFFF;
+  --bg-elevated: #FFFFFF;
+  --bg-subtle: rgba(30, 28, 25, 0.04);
+  --bg-subtle-hover: rgba(30, 28, 25, 0.075);
+  --border-hairline: #E6DFD2;
+  --border-strong: #CEC5B4;
+  --text-primary: #22201C;
+  --text-secondary: #5B544A;
+  --text-muted: #736B60;
+  --accent: #1D5F63;
+  --accent-soft: rgba(29, 95, 99, 0.09);
+  --accent-soft-hover: rgba(29, 95, 99, 0.15);
+  --accent-ink: #FFFFFF;
+  /* Inline code distinct from teal accent: warm terracotta-ochre (~6:1 contrast on #FBF9F4) */
+  --inline-code-color: #9A4A2C;
+  --danger: #B43D33;
+  --danger-ink: #FFFFFF;
+  --danger-soft: rgba(180, 61, 51, 0.09);
+  --warn: #9A6310;
+  --warn-soft: rgba(180, 120, 24, 0.10);
+  --hl-bg: rgba(228, 174, 58, 0.30);
+  --hl-bg-hover: rgba(228, 174, 58, 0.44);
+  --hl-line: #B87D14;
+  --term-underline: rgba(34, 32, 28, 0.34);
+  --spine-color: #1D5F63;
+  --edge-inactive: rgba(91, 84, 74, 0.28);
+  --edge-active: #1D5F63;
+  --leaf-bg: rgba(29, 95, 99, 0.075);
+  --leaf-bg-hover: rgba(29, 95, 99, 0.13);
+  --shadow-popover: 0 12px 32px rgba(28, 26, 23, 0.11), 0 1px 3px rgba(28, 26, 23, 0.05);
+  --radius-card: 8px;
+  --radius-code: 10px;
+  --radius-sm: 7px;
+  --radius-pill: 999px;
+  --heading-font: var(--font-serif);
+  --body-line-height: 1.85;
+  --selection-bg: rgba(29, 95, 99, 0.16);
+  --flash-bg: rgba(228, 174, 58, 0.30);
+  --status-dot: #1D5F63;
+  --backdrop: rgba(28, 26, 23, 0.28);
+
+  /* Warm Charcoal Code Card (#262320) harmonized with Ivory Paper */
+  --code-bg: #262320;
+  --code-fg: #EAE4DA;
+  --code-line-num: #6B655D;
+  --code-border: #332F2B;
+  --shiki-foreground: #EAE4DA;
+  --shiki-background: transparent;
+  --shiki-token-keyword: #E07A5F;
+  --shiki-token-string: #A7C48B;
+  --shiki-token-string-expression: #A7C48B;
+  --shiki-token-function: #E9C46A;
+  --shiki-token-constant: #88C0B4;
+  --shiki-token-parameter: #E4C7A1;
+  --shiki-token-comment: #8D857B;
+  --shiki-token-punctuation: #B8B0A4;
+  --shiki-token-link: #88C0B4;
+}
+
+/* ================= 深色 (obsidian) ================= */
+html[data-theme="obsidian"] {
+  color-scheme: dark;
+  --bg-app: #262A3D;
+  --bg-topbar: #141726;
+  --bg-sidebar: #1B1E2E;
+  --bg-reader: #262A3D;
+  --bg-canvas: #1F2335;
+  --bg-card: #161928;
+  --bg-card-active: #1C2033;
+  --bg-elevated: #141726;
+  --bg-subtle: rgba(226, 230, 242, 0.055);
+  --bg-subtle-hover: rgba(226, 230, 242, 0.10);
+  --border-hairline: #363B54;
+  --border-strong: #4A5170;
+  --text-primary: #E2E6F2;
+  --text-secondary: #A6ACC4;
+  --text-muted: #8C92AB;
+  /* Emerald reserved strictly for trunk & active focus; sky blue reserved for inline code */
+  --accent: #4ADE80;
+  --accent-soft: rgba(74, 222, 128, 0.11);
+  --accent-soft-hover: rgba(74, 222, 128, 0.18);
+  --accent-ink: #0B1F14;
+  --inline-code-color: #5CB7F7;
+  --danger: #F87171;
+  --danger-ink: #161928;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --warn: #FBBF24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --hl-bg: rgba(250, 204, 21, 0.22);
+  --hl-bg-hover: rgba(250, 204, 21, 0.34);
+  --hl-line: #EAB308;
+  --term-underline: rgba(226, 230, 242, 0.38);
+  --spine-color: #4ADE80;
+  --edge-inactive: rgba(166, 172, 196, 0.30);
+  --edge-active: #4ADE80;
+  --leaf-bg: rgba(226, 230, 242, 0.075);
+  --leaf-bg-hover: rgba(226, 230, 242, 0.13);
+  --shadow-popover: 0 16px 40px rgba(6, 8, 18, 0.55);
+  --radius-card: 8px;
+  --radius-code: 10px;
+  --radius-sm: 7px;
+  --radius-pill: 999px;
+  --heading-font: var(--font-serif);
+  --body-line-height: 1.88;
+  --selection-bg: rgba(92, 183, 247, 0.24);
+  --flash-bg: rgba(250, 204, 21, 0.24);
+  --status-dot: #4ADE80;
+  --backdrop: rgba(8, 10, 20, 0.52);
+
+  /* Authentic GDQuest Deep-Navy Code Card (#101222) */
+  --code-bg: #101222;
+  --code-fg: #E4E6F2;
+  --code-line-num: #5A5E7A;
+  --code-border: #22263F;
+  --shiki-foreground: #E4E6F2;
+  --shiki-background: transparent;
+  --shiki-token-keyword: #DF617C;
+  --shiki-token-string: #9AE6B4;
+  --shiki-token-string-expression: #9AE6B4;
+  --shiki-token-function: #5CB7F7;
+  --shiki-token-constant: #6FD8BE;
+  --shiki-token-parameter: #F3C583;
+  --shiki-token-comment: #767B99;
+  --shiki-token-punctuation: #9BA1BE;
+  --shiki-token-link: #5CB7F7;
+}
+
+/* ================= 纯白 (swiss) ================= */
+html[data-theme="swiss"] {
+  color-scheme: light;
+  --bg-app: #FFFFFF;
+  --bg-topbar: #FFFFFF;
+  --bg-sidebar: #F5F6F8;
+  --bg-reader: #FFFFFF;
+  --bg-canvas: #F8F9FB;
+  --bg-card: #FFFFFF;
+  --bg-card-active: #FFFFFF;
+  --bg-elevated: #FFFFFF;
+  --bg-subtle: rgba(22, 25, 34, 0.04);
+  --bg-subtle-hover: rgba(22, 25, 34, 0.075);
+  --border-hairline: #E3E6EC;
+  --border-strong: #C2C8D4;
+  --text-primary: #161922;
+  --text-secondary: #4D5566;
+  --text-muted: #687082;
+  --accent: #2248B8;
+  --accent-soft: rgba(34, 72, 184, 0.085);
+  --accent-soft-hover: rgba(34, 72, 184, 0.14);
+  --accent-ink: #FFFFFF;
+  /* Plum inline code distinct from cobalt accent */
+  --inline-code-color: #9B2C5E;
+  --danger: #C22F2F;
+  --danger-ink: #FFFFFF;
+  --danger-soft: rgba(194, 47, 47, 0.09);
+  --warn: #9A5B09;
+  --warn-soft: rgba(180, 110, 20, 0.10);
+  --hl-bg: rgba(22, 25, 34, 0.08);
+  --hl-bg-hover: rgba(22, 25, 34, 0.14);
+  --hl-line: #5E677A;
+  --term-underline: rgba(22, 25, 34, 0.32);
+  --spine-color: #2248B8;
+  --edge-inactive: rgba(77, 85, 102, 0.28);
+  --edge-active: #2248B8;
+  --leaf-bg: rgba(34, 72, 184, 0.065);
+  --leaf-bg-hover: rgba(34, 72, 184, 0.12);
+  --shadow-popover: 0 8px 24px rgba(22, 25, 34, 0.11);
+  --radius-card: 3px;
+  --radius-code: 6px;
+  --radius-sm: 3px;
+  --radius-pill: 3px;
+  --heading-font: var(--font-sans);
+  --body-line-height: 1.82;
+  --selection-bg: rgba(34, 72, 184, 0.15);
+  --flash-bg: rgba(34, 72, 184, 0.16);
+  --status-dot: #2248B8;
+  --backdrop: rgba(22, 25, 34, 0.30);
+
+  /* Deep Slate Code Card (#141A26) */
+  --code-bg: #141A26;
+  --code-fg: #E6EAF2;
+  --code-line-num: #59657D;
+  --code-border: #232C3F;
+  --shiki-foreground: #E6EAF2;
+  --shiki-background: transparent;
+  --shiki-token-keyword: #F07178;
+  --shiki-token-string: #9ECE6A;
+  --shiki-token-string-expression: #9ECE6A;
+  --shiki-token-function: #7AA2F7;
+  --shiki-token-constant: #73DACA;
+  --shiki-token-parameter: #E0AF68;
+  --shiki-token-comment: #78849E;
+  --shiki-token-punctuation: #A3AFC6;
+  --shiki-token-link: #7AA2F7;
+}

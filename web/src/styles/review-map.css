@@ -1,0 +1,69 @@
+.review-map {
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  overflow: auto;
+  max-height: min(40vh, 440px);
+  flex-shrink: 0;
+}
+.review-map summary {
+  list-style: none;
+  padding: 10px 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--accent);
+}
+.review-map summary svg:last-child {
+  margin-left: auto;
+}
+.review-map details[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.review-map__items {
+  padding-bottom: 8px;
+}
+.review-map p {
+  margin: 0 5px 6px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.review-map button {
+  background: transparent;
+  color: var(--text-primary);
+  font-size: inherit;
+  line-height: 1.5;
+  padding: 7px 5px;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.review-map button:hover,
+.review-map button[aria-current] {
+  background: var(--bg-subtle-hover);
+}
+.review-map small {
+  font-size: 11px;
+  display: block;
+  color: var(--text-secondary);
+}
+.review-map .review-map__conflict {
+  color: var(--warn);
+  line-height: 1.5;
+}
+.review-map > .review-map__conflict {
+  padding: 8px 5px 0;
+}
+.chapter-empty-minimal .review-intro {
+  margin: 14px auto 2px;
+  max-width: 32em;
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}

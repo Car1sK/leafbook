@@ -1,0 +1,45 @@
+# 第三方声明 · Third-party notices
+
+[MIT](LICENSE) 适用于 LeafBook 自主代码、说明和自制示例。下列依赖、字体及可选登录组件各自的版权和许可保持不变。模型服务、搜索服务及读者导入的资料另受相应条款约束。
+
+The root MIT license covers original LeafBook code, documentation and examples. Each dependency, font and separately distributed component retains its own terms. Check the installed package and its notices before redistributing a build. This project does not grant rights to third-party services or materials uploaded by readers.
+
+## 核心依赖 · Core dependencies
+
+锁定版本、完整性校验和依赖关系见 [package-lock.json](package-lock.json)。源码安装时由 npm 获取这些包。Exact versions and integrity hashes are in the lockfile. See the [server](server/package.json) and [web](web/package.json) manifests for direct dependencies.
+
+| Packages | Purpose | License |
+|---|---|---|
+| React, React DOM, @xyflow/react | Reading interface and chapter tree | MIT |
+| react-markdown, mdast-util-from-markdown, remark-gfm, remark-math, rehype-katex, KaTeX | Markdown, math and interactive exercises | MIT |
+| Mermaid, Shiki | Diagrams and syntax highlighting | MIT |
+| elkjs 0.12.2 | Diagram layout | EPL-2.0 OR GPL-3.0-or-later. The build uses EPL-2.0. |
+| DOMPurify 3.5.1 | Content sanitization | MPL-2.0 OR Apache-2.0. The build uses Apache-2.0. |
+| lucide-react | Interface icons | ISC, including the upstream Feather MIT notice |
+| Express, Undici, Zod, parse5, ts-fsrs | Local server, model requests, validation, HTML extraction and scheduling | MIT |
+| unpdf 2.2.3 | Server-side PDF extraction | MIT, includes Apache-2.0 PDF.js and separately licensed decoders |
+| pdfjs-dist | PDF page rendering | Apache-2.0, with separate resource notices |
+| TypeScript, playwright-core | Development and testing | Apache-2.0 |
+| Vite, @vitejs/plugin-react, esbuild, Vitest, fast-check, type declarations | Development and testing | MIT |
+
+服务端的 unpdf 包含 PDF.js 及 JBIG2、OpenJPEG 解码器。分发服务端依赖时，保留 `node_modules/unpdf/dist/licenses/` 下的许可文件。
+
+The server installation includes the PDF.js, JBIG2 and OpenJPEG notices in `node_modules/unpdf/dist/licenses/`. Keep this directory with unpdf when redistributing the server dependencies.
+
+The web build copies the [PDF.js license](https://github.com/mozilla/pdf.js/blob/master/LICENSE) and the applicable character map, font, color profile and WebAssembly notices alongside their files in `web/dist/pdf-assets/`. Keep these files together. See also [KaTeX licensing](https://github.com/KaTeX/KaTeX/blob/main/LICENSE) and [Lucide licensing](https://lucide.dev/license).
+
+## 构建时的许可与源码 · Built assets
+
+构建生成的 `web/dist/THIRD-PARTY-NOTICES.txt` 随页面提供。它列出网页运行依赖及其间接依赖的锁定版本、获取地址和许可正文。实际页面可能只用到其中一部分。再次提供构建产物时，请同时保留声明与 PDF 资源目录。数学排版包的[上游 MIT 许可](web/licenses/remark-math.txt)对应锁定的 remark-math 和 rehype-katex 版本。
+
+The build includes `THIRD-PARTY-NOTICES.txt` alongside the web application. Keep it and the PDF resource notices with the build.
+
+- The source code for [elkjs 0.12.2](https://github.com/kieler/elkjs/tree/4ef2a1def157aab8a5ba6ae0807f888c982f8f7d) is available under [EPL-2.0](https://www.eclipse.org/org/documents/epl-2.0/EPL-2.0.txt). The build includes the license and identifies this source location.
+- [DOMPurify 3.5.1](https://github.com/cure53/DOMPurify/tree/64db587148c15e3c7be227f360e0c6d2f139e536) is provided under the Apache-2.0 option. Its bundled notices are retained.
+- PDF.js includes separate licenses for Foxit and Liberation fonts, CMaps, ICC profiles and the OpenJPEG, JBIG2 and QCMS decoders. The corresponding files are in `pdf-assets/standard_fonts/`, `pdf-assets/cmaps/`, `pdf-assets/iccs/` and `pdf-assets/wasm/`.
+
+## 独立安装的账号组件 · Optional account component
+
+LeafBook 主程序不附带登录组件、OpenAI 品牌图标或账号凭据。你可以在设置中单独安装[与本版匹配的组件](https://github.com/Car1sK/sign-in-chatgpt-leafbook/tree/210ca8c526051e6199b743a1aa715e73f8ee340a)。组件仅限[非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)允许的用途，下载文件保留原许可、修改声明和依赖许可。LeafBook 的 MIT 许可不扩展到该组件。请勿将本机的组件目录一并分发。
+
+ChatGPT sign-in is a [separate download](https://github.com/Car1sK/sign-in-chatgpt-leafbook/tree/210ca8c526051e6199b743a1aa715e73f8ee340a). The OpenAI Sign-in with ChatGPT Devkit Noncommercial License applies to that component, including its modifications. Its own source, notices and runtime dependency inventory are maintained separately. The MIT grant covers LeafBook's original implementation. The names OpenAI and ChatGPT identify the compatible service. No endorsement or trademark license is implied.

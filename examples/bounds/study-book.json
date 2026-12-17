@@ -1,0 +1,353 @@
+{
+  "id": "book_6f83c2c03829",
+  "title": "数据结构期中复习（示例）",
+  "overview": "两份虚构的课程资料。用一道查找题，练习区分两种边界，核对原题和存疑答案。",
+  "learningMode": "review",
+  "sources": [
+    {
+      "id": "src_751187183f034f18962869cc80d7c6c4",
+      "title": "期中范围说明",
+      "kind": "file",
+      "content": "<!-- page:1 -->\nDATA STRUCTURES / MIDTERM EXAMPLE / 01\n## Exam outline\nUse zero-based indexing for every question.\n## 01 BINARY SEARCH\nFind the first element at or above a target.\nContrast with a strict upper bound.\n## 02 SEARCH INTERVALS\nExplain why the interval shrinks at each step.\nAccount for equal values and empty ranges.\nOUT OF SCOPE\nDeletion in red-black trees.\nSTUDY BOOK / PRACTICE MATERIAL P. 01",
+      "charCount": 407,
+      "provenance": "user",
+      "origin": "scope.pdf",
+      "addedAt": "2026-12-16T03:16:19.688Z",
+      "meta": {
+        "docFormat": "pdf",
+        "pageCount": 1,
+        "hasExercises": false,
+        "referencesExcludedCount": 0,
+        "skeletonSummary": "期中范围说明\nDATA STRUCTURES / MIDTERM EXAMPLE / 01\np.1 ## Exam outline\np.1 ## 01 BINARY SEARCH\np.1 ## 02 SEARCH INTERVALS"
+      }
+    },
+    {
+      "id": "src_5cf677275bb84236a709edcd9fbd7830",
+      "title": "二分查找例题",
+      "kind": "file",
+      "content": "<!-- page:1 -->\nDATA STRUCTURES / NOTES EXAMPLE / 01\n## Binary search\nFor ascending data, start with the interval [lo, hi).\nUse lo = 0 and hi = n. Stop when lo equals hi.\nLOWER BOUND\nKeep a match in the search.\nFind the first value at least as large as x.\nUPPER BOUND\nSkip every match.\nFind the first value strictly greater than x.\nReturn n if no element satisfies the comparison.\nSTUDY BOOK / PRACTICE MATERIAL P. 01\n<!-- page:2 -->\nDATA STRUCTURES / PRACTICE EXAMPLE / 02\n## Two boundaries\nQuestion 1\nUse the sorted array below. Indices start at zero.\nIndex 0 1 2 3 4\n## Value 1 3 4 4 9\nTarget x = 4\nA Find the first index with a value at least 4.\nB Find the first index with a value greater than 4.\nShow which entries you keep or skip on equality.\nReport an index, not the value at that position.\nSTUDY BOOK / PRACTICE MATERIAL P. 02",
+      "charCount": 836,
+      "provenance": "user",
+      "origin": "practice.pdf",
+      "addedAt": "2026-12-16T03:16:19.688Z",
+      "meta": {
+        "docFormat": "pdf",
+        "pageCount": 2,
+        "hasExercises": true,
+        "referencesExcludedCount": 0,
+        "skeletonSummary": "二分查找例题\nDATA STRUCTURES / NOTES EXAMPLE / 01\np.1 ## Binary search\np.2 ## Two boundaries\np.2 ## Value 1 3 4 4 9"
+      }
+    }
+  ],
+  "createdAt": "2026-12-16T03:16:19.688Z",
+  "updatedAt": "2026-12-16T03:16:19.695Z",
+  "chapters": [
+    {
+      "id": "ch_1d9cdedd2f",
+      "index": 1,
+      "title": "二分边界",
+      "summary": "二分边界",
+      "keyConcepts": [
+        "二分边界"
+      ],
+      "status": "ready",
+      "rootNodeId": "bounds",
+      "updatedAt": "2026-12-16T03:16:19.688Z",
+      "sourceRefs": [
+        "src_751187183f034f18962869cc80d7c6c4",
+        "src_5cf677275bb84236a709edcd9fbd7830"
+      ],
+      "nodes": {
+        "bounds": {
+          "quality": {
+            "quizzes": [
+              {
+                "key": "qh_42a75708",
+                "id": "qv_00000000000000000000000000000001",
+                "status": "conflict",
+                "reason": "解析选了 B，题目标注的答案是 A。"
+              }
+            ]
+          },
+          "content": "### 不小于和严格大于，差在哪？\n\n给定有序数组 $[1, 3, 4, 4, 9]$，下标从 0 开始。题目只换了一个条件，答案就从 2 变成了 4。[S2:p2]\n\n| 题目要求 | 比较条件 | 返回下标 |\n|---|---|---|\n| 第一个不小于 4 的数 | $a_i \\ge 4$ | **2** |\n| 第一个严格大于 4 的数 | $a_i > 4$ | **4** |\n\n**作答**　遇到相等的元素，先判断它能不能作为答案。不小于允许相等，保留左边的 4。严格大于时，跳过所有相等项，第一个合格的数是 9。[S2:p1]\n\n**易错**　题目问的是下标。找到 9 以后，写出它的位置 **4**。\n\n~~~quiz\n{\"question\":\"数组中第一个严格大于 4 的元素，下标是多少？\",\"options\":[\"2\",\"4\",\"9\"],\"answerLetter\":\"A\",\"answerText\":\"2\",\"explanation\":\"跳过两个等于 4 的元素，9 位于下标 4，应选 B。\"}\n~~~",
+          "status": "ready",
+          "citations": [
+            {
+              "tag": "S2:p2",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "二分查找例题",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 2,
+              "heading": "Question 1",
+              "snippet": "Use the sorted array below. Indices start at zero."
+            },
+            {
+              "tag": "S2:p1",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "二分查找例题",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 1,
+              "heading": "Binary search",
+              "snippet": "Keep a match in the search."
+            }
+          ],
+          "id": "bounds",
+          "parentId": null,
+          "childrenIds": [
+            "equality",
+            "indices",
+            "duplicate"
+          ],
+          "kind": "lecture",
+          "outlinePartId": "part_1",
+          "title": "二分边界",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z"
+        },
+        "equality": {
+          "content": "严格大于要求 $a_i > 4$。即使已经找到了 4，这个位置也不能作为答案。\n\n### 只看相等的两个位置\n\n下标 2 和 3 的值都是 4。两次比较都不满足条件。再往右，下标 4 的值是 9，才第一次满足要求。[S2:p2]\n\n换成“不小于”时，下标 2 已符合要求，还得检查左侧。",
+          "status": "ready",
+          "citations": [
+            {
+              "tag": "S2:p2",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "二分查找例题",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 2,
+              "heading": "Question 1",
+              "snippet": "Use the sorted array below. Indices start at zero."
+            }
+          ],
+          "turns": [
+            {
+              "content": "没有数严格大于 9。按题目约定返回数组长度 **5**，表示没有找到合格的元素。这个位置不能用来读取数组。[S2:p1]",
+              "status": "ready",
+              "citations": [
+                {
+                  "tag": "S2:p1",
+                  "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+                  "sourceIndex": 2,
+                  "sourceTitle": "二分查找例题",
+                  "sourceKind": "file",
+                  "sourceOrigin": "practice.pdf",
+                  "pageNum": 1,
+                  "heading": "Binary search",
+                  "snippet": "Keep a match in the search."
+                }
+              ],
+              "id": "t1",
+              "question": "如果目标值恰好是 9 呢？",
+              "createdAt": "2026-12-16T03:16:19.688Z",
+              "updatedAt": "2026-12-16T03:16:19.688Z"
+            },
+            {
+              "content": "可以。都从区间 $[0,n)$ 开始。找“不小于”时，遇到 $a_m < x$ 才向右移动。找“严格大于”时，遇到 $a_m \\le x$ 就向右移动。其余步骤相同。",
+              "status": "ready",
+              "id": "t2",
+              "question": "两种查找能共用一段程序吗？",
+              "createdAt": "2026-12-16T03:16:19.688Z",
+              "updatedAt": "2026-12-16T03:16:19.688Z"
+            }
+          ],
+          "id": "equality",
+          "parentId": "bounds",
+          "childrenIds": [
+            "interval"
+          ],
+          "kind": "leaf",
+          "title": "相等时往哪找？",
+          "question": "相等时往哪找？",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "跳过所有相等项",
+            "prefix": "",
+            "suffix": ""
+          }
+        },
+        "interval": {
+          "content": "返回 $n$ 表示插入位置在所有元素之后。它是边界，读取该下标前仍需判断 $i < n$。",
+          "status": "ready",
+          "turns": [],
+          "id": "interval",
+          "parentId": "equality",
+          "childrenIds": [],
+          "kind": "leaf",
+          "title": "为什么返回长度？",
+          "question": "为什么返回长度？",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "下标 4",
+            "prefix": "",
+            "suffix": ""
+          }
+        },
+        "indices": {
+          "content": "按顺序给五个元素编号为 0、1、2、3、4。最后一个数的值是 9，它的位置是 4。",
+          "status": "ready",
+          "turns": [],
+          "id": "indices",
+          "parentId": "bounds",
+          "childrenIds": [],
+          "kind": "leaf",
+          "title": "下标还是数值？",
+          "question": "下标还是数值？",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "下标从 0 开始",
+            "prefix": "",
+            "suffix": ""
+          }
+        },
+        "duplicate": {
+          "content": "等于 4 时先记住当前位置，向左缩小区间，直到找不到更早的合格位置。",
+          "status": "ready",
+          "turns": [],
+          "id": "duplicate",
+          "parentId": "bounds",
+          "childrenIds": [],
+          "kind": "leaf",
+          "title": "如何找左边界？",
+          "question": "如何找左边界？",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "保留左边的 4",
+            "prefix": "",
+            "suffix": ""
+          }
+        }
+      },
+      "outline": {
+        "review": {
+          "scopeSourceIds": [
+            "src_751187183f034f18962869cc80d7c6c4"
+          ],
+          "excluded": [
+            "红黑树删除"
+          ],
+          "methods": [
+            {
+              "questions": [
+                {
+                  "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+                  "label": "例题 1",
+                  "pageNum": 2
+                }
+              ],
+              "name": "二分边界",
+              "scope": [
+                "不小于与严格大于"
+              ],
+              "queries": [
+                "binary search",
+                "Question 1"
+              ],
+              "sourceIds": [
+                "src_5cf677275bb84236a709edcd9fbd7830"
+              ]
+            }
+          ]
+        },
+        "parts": [
+          {
+            "id": "part_1",
+            "index": 1,
+            "title": "二分边界",
+            "goal": "二分边界",
+            "nodeId": "bounds"
+          }
+        ],
+        "createdAt": "2026-12-16T03:16:19.688Z"
+      }
+    },
+    {
+      "id": "ch_97e6ea5e65",
+      "index": 2,
+      "title": "搜索区间与终止条件",
+      "summary": "搜索区间与终止条件",
+      "keyConcepts": [
+        "区间如何缩小"
+      ],
+      "status": "ready",
+      "rootNodeId": "half",
+      "updatedAt": "2026-12-16T03:16:19.688Z",
+      "sourceRefs": [
+        "src_751187183f034f18962869cc80d7c6c4",
+        "src_5cf677275bb84236a709edcd9fbd7830"
+      ],
+      "nodes": {
+        "half": {
+          "content": "### 每次至少排除一个位置\n\n**判断**　区间 $[l,r)$ 包含左端点，右端点留在区间外。初始取 $l=0$、$r=n$。[S2:p1]\n\n**作答**　取中点 $m$。如果中点太小，就令 $l=m+1$。否则令 $r=m$，保留这个位置作为可能的返回值。\n\n**示范**　区间 $[2,3)$ 里只有一个数。取 $m=2$，无论哪种更新，两个端点都会相遇。\n\n**易错**　当左端点就是中点时，写成 $l=m$ 会卡在原地。",
+          "status": "ready",
+          "citations": [
+            {
+              "tag": "S2:p1",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "二分查找例题",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 1,
+              "heading": "Binary search",
+              "snippet": "Keep a match in the search."
+            }
+          ],
+          "id": "half",
+          "parentId": null,
+          "childrenIds": [],
+          "kind": "lecture",
+          "outlinePartId": "part_1",
+          "title": "搜索区间与终止条件",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z"
+        }
+      },
+      "outline": {
+        "review": {
+          "scopeSourceIds": [
+            "src_751187183f034f18962869cc80d7c6c4"
+          ],
+          "excluded": [
+            "红黑树删除"
+          ],
+          "methods": [
+            {
+              "name": "区间如何缩小",
+              "scope": [
+                "半开区间与终止条件"
+              ],
+              "queries": [
+                "search interval"
+              ],
+              "sourceIds": [
+                "src_5cf677275bb84236a709edcd9fbd7830"
+              ]
+            }
+          ]
+        },
+        "parts": [
+          {
+            "id": "part_1",
+            "index": 1,
+            "title": "搜索区间与终止条件",
+            "goal": "搜索区间与终止条件",
+            "nodeId": "half"
+          }
+        ],
+        "createdAt": "2026-12-16T03:16:19.688Z"
+      }
+    }
+  ],
+  "backupVersion": 1,
+  "quizAttempts": [],
+  "reviewCards": []
+}

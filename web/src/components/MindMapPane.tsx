@@ -1,0 +1,652 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Handle,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from '@xyflow/react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  Compass,
+  FolderInput,
+  GitBranch,
+  Maximize2,
+  MoreHorizontal,
+  Pencil,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import { computeCombTreeLayout, getDirectTrunks } from '../lib/tree';
+import type { BranchStyle, Chapter, KnowledgeNode, ThemeId } from '../types';
+
+interface TrunkNodeData extends Record<string, unknown> {
+  node: KnowledgeNode;
+  trunkCode: string;
+  leafCount: number;
+  masteredLeafCount: number;
+  isActiveTrunk: boolean;
+  isOnActiveBranch: boolean;
+  isForkChild: boolean;
+  hasForkChildren: boolean;
+  canDemoteToLeaf: boolean;
+  isStreaming: boolean;
+  width: number;
+  height: number;
+  onForkFromTrunk: (trunkId: string) => void;
+  onDemoteTrunk?: (trunkId: string) => void;
+  onRename: (nodeId: string, title: string) => void;
+  onDelete: (nodeId: string) => void;
+  onRegenerate: (nodeId: string) => void;
+}
+
+interface LeafNodeData extends Record<string, unknown> {
+  node: KnowledgeNode;
+  isSelectedLeaf: boolean;
+  isOnLeafPath: boolean;
+  isStreaming: boolean;
+  width: number;
+  height: number;
+  onPromoteLeaf?: (leafId: string) => void;
+  onMoveLeaf?: (leafId: string) => void;
+  onToggleLeafStyle?: (leafId: string, nextStyle: BranchStyle) => void;
+  onRename: (nodeId: string, title: string) => void;
+  onDelete: (nodeId: string) => void;
+}
+
+interface ExpandNodeData extends Record<string, unknown> {
+  trunkId: string;
+  hiddenCount: number;
+  onExpand: (trunkId: string) => void;
+}
+
+type TrunkFlowNode = Node<TrunkNodeData, 'trunk'>;
+type LeafFlowNode = Node<LeafNodeData, 'leaf'>;
+type ExpandFlowNode = Node<ExpandNodeData, 'expand'>;
+type StudyFlowNode = TrunkFlowNode | LeafFlowNode | ExpandFlowNode;
+
+const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowNode>) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(data.node.title);
+
+  useEffect(() => {
+    setDraft(data.node.title);
+  }, [data.node.title]);
+
+  const {
+    node,
+    trunkCode,
+    leafCount,
+    masteredLeafCount,
+    isActiveTrunk,
+    isOnActiveBranch,
+    isForkChild,
+    hasForkChildren,
+    isStreaming,
+    width,
+    height,
+  } = data;
+  const isRoot = node.parentId === null;
+  const isError = node.status === 'error';
+
+  function commitRename(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = draft.trim();
+    setEditing(false);
+    if (cleaned && cleaned !== node.title) data.onRename(node.id, cleaned);
+    else setDraft(node.title);
+  }
+
+  return (
+    <div
+      className={`tree-trunk-card${isActiveTrunk ? ' is-active' : ''}${!isOnActiveBranch ? ' is-inactive-branch' : ''}${isError ? ' is-interrupted' : ''}`}
+      style={{ width, height }}
+      onMouseLeave={() => setMenuOpen(false)}
+      title={node.question || node.title}
+    >
+      {!isRoot && !isForkChild && <Handle type="target" position={Position.Top} id="spine-in" />}
+      {!isRoot && isForkChild && <Handle type="target" position={Position.Left} id="branch-in" />}
+      <Handle type="source" position={Position.Bottom} id="spine-out" />
+      <Handle type="source" position={Position.Left} id="branch-out" style={{ top: '75%' }} />
+      <Handle type="source" position={Position.Right} id="twig-out" />
+
+      <div className="tree-trunk-card__top">
+        <span className="tree-trunk-card__idx">{trunkCode}</span>
+        {editing ? (
+          <form className="nodrag nopan" style={{ flex: 1 }} onSubmit={commitRename} onClick={(e) => e.stopPropagation()}>
+            <input
+              className="text-input"
+              style={{ padding: '2px 5px', fontSize: 12 }}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitRename}
+              autoFocus
+            />
+          </form>
+        ) : (
+          <span className="tree-trunk-card__title">{node.title}</span>
+        )}
+        {isStreaming && <span className="tree-live-dot" title="生成中" />}
+      </div>
+
+      <div className="tree-trunk-card__foot">
+        <span>
+          {leafCount > 0
+            ? masteredLeafCount > 0
+              ? masteredLeafCount === leafCount
+                ? `${leafCount} 片叶 · 全懂`
+                : `${leafCount} 片叶 · 已懂 ${masteredLeafCount}`
+              : `${leafCount} 片概念叶`
+            : hasForkChildren
+              ? '有分支'
+              : isRoot
+                ? '主线起点'
+                : isForkChild
+                  ? '平行分支'
+                  : '主线续节'}
+        </span>
+        {isError && <span className="tree-trunk-card__warn">中断</span>}
+      </div>
+
+      <button
+        type="button"
+        className="tree-node-more nodrag nopan"
+        aria-label="主干节点操作"
+        onClick={(e) => {
+          e.stopPropagation();
+          setMenuOpen((v) => !v);
+        }}
+      >
+        <MoreHorizontal size={12} />
+      </button>
+
+      {menuOpen && (
+        <div className="rf-node-menu nodrag nopan" onClick={(e) => e.stopPropagation()}>
+          <button type="button" onClick={() => { setMenuOpen(false); data.onForkFromTrunk(node.id); }}>
+            <GitBranch size={12} /> 从此分叉
+          </button>
+          <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}>
+            <Pencil size={12} /> 重命名
+          </button>
+          <button type="button" onClick={() => { setMenuOpen(false); data.onRegenerate(node.id); }}>
+            <RotateCcw size={12} /> 重新生成
+          </button>
+          {data.canDemoteToLeaf && data.onDemoteTrunk && (
+            <button type="button" onClick={() => { setMenuOpen(false); data.onDemoteTrunk!(node.id); }}>
+              <ArrowDownLeft size={12} /> 转为旁支
+            </button>
+          )}
+          {!isRoot && (
+            <button type="button" className="is-danger" onClick={() => { setMenuOpen(false); data.onDelete(node.id); }}>
+              <Trash2 size={12} /> 删除此节及全部下级
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode>) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(data.node.title);
+
+  useEffect(() => {
+    setDraft(data.node.title);
+  }, [data.node.title]);
+
+  const { node, isSelectedLeaf, isOnLeafPath, isStreaming, width, height } = data;
+  const isError = node.status === 'error';
+  const isMastered = node.mastery === 'mastered';
+  const isDivergent = node.branchStyle === 'divergent';
+
+  function commitRename(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = draft.trim();
+    setEditing(false);
+    if (cleaned && cleaned !== node.title) data.onRename(node.id, cleaned);
+    else setDraft(node.title);
+  }
+
+  return (
+    <div
+      className={`tree-leaf-pill${isSelectedLeaf ? ' is-selected' : ''}${isOnLeafPath ? ' is-on-path' : ''}${isMastered ? ' is-mastered' : ''}${isDivergent ? ' is-divergent' : ''}${isError ? ' is-interrupted' : ''}`}
+      style={{ width, height }}
+      onMouseLeave={() => setMenuOpen(false)}
+      title={
+        node.anchor?.quote
+          ? `${isDivergent ? '发散自' : '源自'}：「${node.anchor.quote}」${isMastered ? ' · 已掌握' : ''}`
+          : `${isDivergent ? '发散 · ' : ''}${node.title}${isMastered ? ' · 已掌握' : ''}`
+      }
+    >
+      <Handle type="target" position={Position.Left} id="twig-in" />
+      <Handle type="source" position={Position.Right} id="subtwig-out" />
+
+      {!editing && isMastered ? (
+        <Check size={11} className="tree-leaf-pill__check" aria-label="已掌握" />
+      ) : !editing && isDivergent ? (
+        <Compass size={11} className="tree-leaf-pill__diverge-icon" aria-label="发散对话" />
+      ) : null}
+
+      {editing ? (
+        <form className="nodrag nopan" style={{ flex: 1 }} onSubmit={commitRename} onClick={(e) => e.stopPropagation()}>
+          <input
+            className="text-input"
+            style={{ padding: '1px 5px', fontSize: 12 }}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitRename}
+            autoFocus
+          />
+        </form>
+      ) : (
+        <span className="tree-leaf-pill__label">{node.title}</span>
+      )}
+
+      {isStreaming && <span className="tree-live-dot" title="生成中" />}
+
+      <button
+        type="button"
+        className="tree-node-more nodrag nopan"
+        aria-label="叶节点操作"
+        onClick={(e) => {
+          e.stopPropagation();
+          setMenuOpen((v) => !v);
+        }}
+      >
+        <MoreHorizontal size={11} />
+      </button>
+
+      {menuOpen && (
+        <div className="rf-node-menu nodrag nopan" onClick={(e) => e.stopPropagation()}>
+          {data.onPromoteLeaf && (
+            <button type="button" onClick={() => { setMenuOpen(false); data.onPromoteLeaf!(node.id); }}>
+              <ArrowUpRight size={12} /> 收入主线
+            </button>
+          )}
+          {data.onMoveLeaf && (
+            <button type="button" onClick={() => { setMenuOpen(false); data.onMoveLeaf!(node.id); }}>
+              <FolderInput size={12} /> 移动到…
+            </button>
+          )}
+          {data.onToggleLeafStyle && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                data.onToggleLeafStyle!(node.id, isDivergent ? 'child' : 'divergent');
+              }}
+            >
+              <Compass size={12} /> {isDivergent ? '切回紧扣本节' : '切为开放联想'}
+            </button>
+          )}
+          <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}>
+            <Pencil size={12} /> 重命名
+          </button>
+          <button type="button" className="is-danger" onClick={() => { setMenuOpen(false); data.onDelete(node.id); }}>
+            <Trash2 size={12} /> 删除此叶及全部下级
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const ClusterExpandChip = memo(function ClusterExpandChip({ data }: NodeProps<ExpandFlowNode>) {
+  return (
+    <button
+      type="button"
+      className="tree-expand-chip nodrag nopan"
+      style={{ width: '100%', height: '100%' }}
+      onClick={(e) => {
+        e.stopPropagation();
+        data.onExpand(data.trunkId);
+      }}
+    >
+      <Handle type="target" position={Position.Left} id="twig-in" />
+      +{data.hiddenCount} 片概念叶
+    </button>
+  );
+});
+
+const nodeTypes = {
+  trunk: TrunkNodeCard,
+  leaf: LeafNodeCard,
+  expand: ClusterExpandChip,
+};
+
+const MIN_ZOOM = 0.1;
+const AUTO_FIT_MIN_ZOOM = 0.45;
+
+interface MindMapInnerProps {
+  chapter: Chapter;
+  activeTrunkId: string | undefined;
+  activeLeafId: string | undefined;
+  visibleTrunkIds: Set<string>;
+  streamingNodeIds: Set<string>;
+  theme: ThemeId;
+  onSelectTrunk: (trunkId: string) => void;
+  onSelectLeaf: (leafId: string) => void;
+  onForkFromTrunk: (trunkId: string) => void;
+  onPromoteLeaf?: (leafId: string) => void;
+  onDemoteTrunk?: (trunkId: string) => void;
+  onMoveNode?: (nodeId: string) => void;
+  onToggleLeafStyle?: (leafId: string, nextStyle: BranchStyle) => void;
+  onRenameNode: (nodeId: string, title: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+  onRegenerateNode: (nodeId: string) => void;
+}
+
+function MindMapInner({
+  chapter,
+  activeTrunkId,
+  activeLeafId,
+  visibleTrunkIds,
+  streamingNodeIds,
+  theme,
+  onSelectTrunk,
+  onSelectLeaf,
+  onForkFromTrunk,
+  onPromoteLeaf,
+  onDemoteTrunk,
+  onMoveNode,
+  onToggleLeafStyle,
+  onRenameNode,
+  onDeleteNode,
+  onRegenerateNode,
+}: MindMapInnerProps) {
+  const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const manuallyMoved = useRef(false);
+  const { setViewport, viewportInitialized } = useReactFlow();
+
+  const handleExpandCluster = useCallback((trunkId: string) => {
+    setExpandedClusters((prev) => {
+      const next = new Set(prev);
+      next.add(trunkId);
+      return next;
+    });
+  }, []);
+
+  const layout = useMemo(
+    () =>
+      computeCombTreeLayout({
+        chapter,
+        activeTrunkId: undefined,
+        activeLeafId,
+        visibleTrunkIds,
+        expandedClusterIds: expandedClusters,
+      }),
+    [chapter, activeLeafId, visibleTrunkIds, expandedClusters],
+  );
+
+  const flowNodes: StudyFlowNode[] = useMemo(
+    () =>
+      layout.nodes.map((item): StudyFlowNode => {
+        if (item.role === 'expand') {
+          return {
+            id: item.id,
+            type: 'expand',
+            position: { x: item.x, y: item.y },
+            width: item.width,
+            height: item.height,
+            draggable: false,
+            selectable: false,
+            data: {
+              trunkId: item.owningTrunkId,
+              hiddenCount: item.hiddenCount ?? 1,
+              onExpand: handleExpandCluster,
+            },
+          };
+        }
+        const node = chapter.nodes[item.id]!;
+        if (item.role === 'trunk') {
+          return {
+            id: item.id,
+            type: 'trunk',
+            position: { x: item.x, y: item.y },
+            initialWidth: item.width,
+            initialHeight: item.height,
+            draggable: false,
+            selectable: true,
+            focusable: true,
+            data: {
+              node,
+              trunkCode: item.trunkCode ?? '01',
+              leafCount: item.totalClusterLeaves ?? 0,
+              masteredLeafCount: item.masteredClusterLeaves ?? 0,
+              isActiveTrunk: activeTrunkId === item.id,
+              isOnActiveBranch: item.isOnActiveBranch ?? true,
+              isForkChild: Boolean(item.isForkChild),
+              hasForkChildren: Boolean(item.hasForkChildren),
+              canDemoteToLeaf: node.parentId !== null && getDirectTrunks(chapter, node.id).length === 0,
+              isStreaming: streamingNodeIds.has(item.id) || node.status === 'streaming',
+              width: item.width,
+              height: item.height,
+              onForkFromTrunk,
+              onDemoteTrunk,
+              onRename: onRenameNode,
+              onDelete: onDeleteNode,
+              onRegenerate: onRegenerateNode,
+            },
+          };
+        }
+        return {
+          id: item.id,
+          type: 'leaf',
+          position: { x: item.x, y: item.y },
+          initialWidth: item.width,
+          initialHeight: item.height,
+          draggable: false,
+          selectable: true,
+          focusable: true,
+          data: {
+            node,
+            isSelectedLeaf: activeLeafId === item.id,
+            isOnLeafPath: layout.activeLeafPath.has(item.id),
+            isStreaming: streamingNodeIds.has(item.id) || node.status === 'streaming',
+            width: item.width,
+            height: item.height,
+            onPromoteLeaf,
+            onMoveLeaf: onMoveNode,
+            onToggleLeafStyle,
+            onRename: onRenameNode,
+            onDelete: onDeleteNode,
+          },
+        };
+      }),
+    [
+      layout,
+      chapter,
+      activeTrunkId,
+      activeLeafId,
+      streamingNodeIds,
+      handleExpandCluster,
+      onForkFromTrunk,
+      onPromoteLeaf,
+      onDemoteTrunk,
+      onMoveNode,
+      onToggleLeafStyle,
+      onRenameNode,
+      onDeleteNode,
+      onRegenerateNode,
+    ],
+  );
+
+  const flowEdges: Edge[] = useMemo(
+    () =>
+      layout.edges.map((edge) => {
+        if (edge.kind === 'spine') {
+          return {
+            id: edge.id,
+            source: edge.source,
+            sourceHandle: 'spine-out',
+            target: edge.target,
+            targetHandle: 'spine-in',
+            type: 'straight',
+            style: {
+              stroke: edge.isActive ? 'var(--spine-color)' : 'var(--edge-inactive)',
+              strokeWidth: edge.isActive ? 2 : 1.5,
+              transition: 'stroke 200ms ease',
+            },
+          };
+        }
+        if (edge.kind === 'branch') {
+          return {
+            id: edge.id,
+            source: edge.source,
+            sourceHandle: 'branch-out',
+            target: edge.target,
+            targetHandle: 'branch-in',
+            type: 'smoothstep',
+            pathOptions: { borderRadius: 8, offset: 12 },
+            style: {
+              stroke: edge.isActive ? 'var(--spine-color)' : 'var(--edge-inactive)',
+              strokeWidth: edge.isActive ? 2.1 : 1.5,
+              transition: 'stroke 200ms ease',
+            },
+          };
+        }
+        return {
+          id: edge.id,
+          source: edge.source,
+          sourceHandle: edge.kind === 'twig' ? 'twig-out' : 'subtwig-out',
+          target: edge.target,
+          targetHandle: 'twig-in',
+          type: edge.kind === 'subtwig' || theme === 'swiss' ? 'smoothstep' : 'default',
+          pathOptions: { borderRadius: 6, offset: 10 },
+          style: {
+            stroke: edge.isActive ? 'var(--edge-active)' : 'var(--edge-inactive)',
+            strokeWidth: edge.isActive ? 2 : edge.kind === 'subtwig' ? 1.15 : 1.35,
+            ...(edge.isDivergent ? { strokeDasharray: '4 4' } : {}),
+            transition: 'stroke 240ms ease, stroke-width 240ms ease',
+          },
+        };
+      }),
+    [layout.edges, theme],
+  );
+
+  // React Flow may still be measuring a newly inserted node. Use the same
+  // dimensions we render and depend on geometry, not streaming text updates.
+  const { minX, minY, maxX, maxY } = useMemo(() => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const item of layout.nodes) {
+      minX = Math.min(minX, item.x);
+      minY = Math.min(minY, item.y);
+      maxX = Math.max(maxX, item.x + item.width);
+      maxY = Math.max(maxY, item.y + item.height);
+    }
+    return { minX, minY, maxX, maxY };
+  }, [layout.nodes]);
+  const focus = layout.nodes.find(item => item.id === (activeLeafId ?? activeTrunkId)) ?? layout.nodes[0];
+  const focusX = focus ? focus.x + focus.width / 2 : 0;
+  const focusY = focus ? focus.y + focus.height / 2 : 0;
+
+  const fitView = useCallback((overview = false) => {
+    const el = wrapperRef.current;
+    if (!el || el.clientWidth < 40 || el.clientHeight < 40 || !viewportInitialized) return;
+    const paneW = el.clientWidth;
+    const paneH = el.clientHeight;
+    const padX = 20;
+    const padTop = Math.max(64, Math.min(108, Math.round(paneH * 0.11)));
+    const padBottom = 48;
+    const treeW = maxX - minX;
+    const treeH = maxY - minY;
+    const fitX = (paneW - 2 * padX) / treeW;
+    const fitY = (paneH - padTop - padBottom) / treeH;
+
+    // Keep the active node in view when the whole tree would be too small to read.
+    // The explicit fit button can zoom further out for an overview.
+    const zoom = Math.max(overview ? MIN_ZOOM : AUTO_FIT_MIN_ZOOM, Math.min(1, fitX, fitY));
+    const top = treeH * zoom < paneH * 0.62 ? padTop : (paneH - treeH * zoom) / 2;
+    const x = zoom <= fitX
+      ? (paneW - treeW * zoom) / 2 - minX * zoom
+      : Math.min(padX - minX * zoom, Math.max(paneW - padX - maxX * zoom, paneW / 2 - focusX * zoom));
+    const y = zoom <= fitY
+      ? top - minY * zoom
+      : Math.min(padTop - minY * zoom, Math.max(paneH - padBottom - maxY * zoom, paneH / 2 - focusY * zoom));
+    void setViewport({ x: Math.round(x), y: Math.round(y), zoom });
+  }, [viewportInitialized, setViewport, minX, minY, maxX, maxY, focusX, focusY]);
+
+  useLayoutEffect(() => {
+    const el = wrapperRef.current;
+    if (!el || !viewportInitialized) return;
+    const autoFit = () => {
+      if (!manuallyMoved.current) fitView();
+    };
+    autoFit();
+    const observer = new ResizeObserver(autoFit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fitView, viewportInitialized]);
+
+  const handleNodeClick = useCallback(
+    (_event: React.MouseEvent, node: StudyFlowNode) => {
+      if (node.type === 'trunk') {
+        onSelectTrunk(node.id);
+      } else if (node.type === 'leaf') {
+        onSelectLeaf(node.id);
+      }
+    },
+    [onSelectTrunk, onSelectLeaf],
+  );
+
+  if (!chapter.rootNodeId || flowNodes.length === 0) {
+    return (
+      <div className="mindmap-empty">
+        <GitBranch size={20} style={{ color: 'var(--text-muted)' }} />
+        <div>本章开始后，主线小节与旁支概念叶会显示在这里</div>
+      </div>
+    );
+  }
+
+  return (
+    <div ref={wrapperRef} className="mindmap-canvas-wrap">
+      <button
+        type="button"
+        className="tree-fit-btn"
+        title="缩放以查看整棵知识树"
+        onClick={() => {
+          manuallyMoved.current = false;
+          fitView(true);
+        }}
+      >
+        <Maximize2 size={12} /> 适配
+      </button>
+
+      <ReactFlow
+        nodes={flowNodes}
+        edges={flowEdges}
+        nodeTypes={nodeTypes}
+        onNodeClick={handleNodeClick}
+        onMove={event => {
+          if (event) manuallyMoved.current = true;
+        }}
+        minZoom={MIN_ZOOM}
+        maxZoom={1.35}
+        nodesDraggable={false}
+        nodesConnectable={false}
+        elementsSelectable={true}
+        proOptions={{ hideAttribution: true }}
+      />
+    </div>
+  );
+}
+
+export const MindMapPane = memo(function MindMapPane(props: MindMapInnerProps) {
+  return (
+    <ReactFlowProvider key={props.chapter.id}>
+      <MindMapInner {...props} />
+    </ReactFlowProvider>
+  );
+});
