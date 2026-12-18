@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/leafbook/runtime/node --no-warnings=ExperimentalWarning /opt/leafbook/launcher.mjs "$@"

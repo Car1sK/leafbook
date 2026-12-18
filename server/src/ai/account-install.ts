@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // The source checkout contains the contract and a pinned digest, never the executable.
@@ -25,7 +25,11 @@ export function requireLoginSupport() {
   if (!supportsCredentialStorage) throw new Error(LOGIN_UNSUPPORTED);
 }
 
-const projectRoot = fileURLToPath(new URL('../../../', import.meta.url));
+// Desktop installs can be read-only and shared between OS users. Source
+// checkouts continue to use their own project directory.
+const projectRoot = process.env.LEAFBOOK_COMPONENT_ROOT
+  ? resolve(process.env.LEAFBOOK_COMPONENT_ROOT)
+  : fileURLToPath(new URL('../../../', import.meta.url));
 const installedName = 'chatgpt.sb-login';
 const paused = 'chatgpt.disabled';
 type ReadResult =

@@ -90,6 +90,20 @@ it('ZIP 允许 Node 生成的编译缓存，但其他临时文件仍须检查', 
   expect(run('check-source', '--distribution').output).toContain('缺少交付文件 LICENSE');
 });
 
+it('安装版的可选组件使用用户目录，程序安装路径保持只读', () => {
+  const profile = join(dir, '用户资料');
+  write(join(profile, '.study-book-components/chatgpt.disabled'), 'disabled');
+  write(join(profile, '.study-book-components/chatgpt.sb-login'), 'fixture');
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "import {readLoginFile} from './server/src/ai/account-install.ts'; console.log(readLoginFile().state)"], {
+    cwd: root, encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, LEAFBOOK_COMPONENT_ROOT: profile },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim()).toBe('disabled');
+  expect(existsSync(join(root, '.study-book-components'))).toBe(false);
+});
+
 function manifests() {
   const pkg = { version: '1.0.0', type: 'module', license: 'MIT', dependencies: {} };
   write(join(root, 'package.json'), {

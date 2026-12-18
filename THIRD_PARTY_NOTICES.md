@@ -4,6 +4,12 @@
 
 The root MIT license covers original LeafBook code, documentation and examples. Each dependency, font and separately distributed component retains its own terms. Check the installed package and its notices before redistributing a build. This project does not grant rights to third-party services or materials uploaded by readers.
 
+## 安装包 · Installers
+
+安装包随附 Node.js，其许可与内嵌依赖声明见安装目录中的 `runtime/LICENSE`。服务端依赖保留各自的许可文件。应用图标使用 Lucide 的 BookMarked，许可随网页的第三方声明提供。
+
+The installers include Node.js with its bundled notices in `runtime/LICENSE`. Server packages retain their own license files. The LeafBook icon uses Lucide's BookMarked glyph. The Lucide notice is included in `app/web/dist/THIRD-PARTY-NOTICES.txt`.
+
 ## 核心依赖 · Core dependencies
 
 锁定版本、完整性校验和依赖关系见 [package-lock.json](package-lock.json)。源码安装时由 npm 获取这些包。Exact versions and integrity hashes are in the lockfile. See the [server](server/package.json) and [web](web/package.json) manifests for direct dependencies.

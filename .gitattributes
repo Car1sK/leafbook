@@ -1,4 +1,10 @@
 *.cmd text eol=crlf
 *.pdf binary
 *.png binary
+*.ico binary
+*.icns binary
+*.sh text eol=lf
+installers/linux/leafbook text eol=lf
+installers/linux/*.desktop text eol=lf
+installers/linux/*.spec text eol=lf
 *.gif binary

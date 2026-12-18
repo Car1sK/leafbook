@@ -1,6 +1,6 @@
 # LeafBook
 
-[English](README.en.md) · [使用说明](docs/guide.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+[下载安装包](https://github.com/Car1sK/leafbook/releases) · [English](README.en.md) · [使用说明](docs/guide.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
 **本地优先的分支式 AI 学习书本**——按章节推进主线、在接缝随时分叉、划词追问归入右侧知识树，正文引文直达 PDF 原页。
 
@@ -32,7 +32,20 @@
 
 ## 快速开始
 
-### 运行环境与启动
+### 下载安装
+
+在 [Releases](https://github.com/Car1sK/leafbook/releases) 中展开 **Assets**，选择适合本机的安装包。安装版自带运行环境，首次打开即可离线阅读示例书。
+
+| 系统 | 下载文件 | 启动 |
+|---|---|---|
+| Windows 64 位 | `Windows-x64-Setup.exe` | 安装后在开始菜单打开 LeafBook |
+| macOS（Apple 芯片和 Intel） | `macOS-universal.pkg` | 在「应用程序」打开 LeafBook |
+| Ubuntu、Debian | `amd64.deb` 或 `arm64.deb` | 从应用菜单打开 LeafBook |
+| Fedora 等 RPM 发行版 | `x86_64.rpm` 或 `aarch64.rpm` | 从应用菜单打开 LeafBook |
+
+启动后会在默认浏览器打开本机书架。Windows 和 Linux 使用期间请保留终端窗口。安装版的书库在用户目录，使用旧书库前请先看[迁移说明](docs/guide.md#更新与换电脑)。0.3.4 的 Windows 安装包未做发布者签名，macOS 安装包未经开发者签名和 Apple 公证。系统可能提示或阻止运行，也可按下文从源码启动。
+
+### 从源码启动
 
 需要 [Node.js 24](https://nodejs.org/)（自带 npm）。克隆本仓库或点击 **Code → Download ZIP** 解压至可写目录。
 
@@ -72,11 +85,11 @@ Windows 和 macOS 用户在符合上游[非商业许可](https://github.com/open
 2. 在文件页点击 **Download raw file** 下载 `sign-in-chatgpt-leafbook-0.3.4.sb-login`（请勿使用 `Ctrl+S` 保存网页）。
 3. 返回设置点击「选择文件并安装」，本地校验通过后即可切换至 ChatGPT 完成授权。
 
-也可在项目根目录运行 `npm run enable:chatgpt` 并重启应用。停用与详细说明见[使用说明 · 可选的 ChatGPT 登录](docs/guide.md#可选的-chatgpt-登录)。
+使用源码版时，也可在项目根目录运行 `npm run enable:chatgpt` 并重启应用。停用与详细说明见[使用说明 · 可选的 ChatGPT 登录](docs/guide.md#可选的-chatgpt-登录)。
 
 ## 数据与隐私
 
-- **本地存储**：书本、笔记、知识树与全文索引保存在 `data/study-book.db`，上传的 PDF 原件去重保存在 `data/pdf-originals/`，不随请求上传给模型。单书最多 300 份个人资料（单份 PDF/PPTX 上限 30 MiB、PDF 最多 3,000 页，文本/Markdown 上限 10 MiB；纯扫描件需先做 OCR）。
+- **本地存储**（[不同系统的书库位置](docs/guide.md#数据位置)）中的书本、笔记、知识树与全文索引保存在 `data/study-book.db`，上传的 PDF 原件去重保存在 `data/pdf-originals/`，不随请求上传给模型。单书最多 300 份个人资料（单份 PDF/PPTX 上限 30 MiB、PDF 最多 3,000 页，文本/Markdown 上限 10 MiB；纯扫描件需先做 OCR）。
 - **在线模型外发范围**：使用在线模型时，长资料按相关片段检索发送，但书内较短资料或勾选代码在单次预算内可能**整份**附带，生成目录时也会发送各份资料摘要。其他书的划词与错题不会自动带出（仅在旁支提问时手动「引用其他书」选取概念名才会附带）。
 - **本机 Ollama 与联网检索独立**：选择本机 Ollama 时，模型推理本身不出本机；「自动匹配公开资料」与「为本章补充公开资料」默认关闭且相互独立，手动开启或点击后仍会按需用书名（单章补充含章名）联网查询公开资料。外部图片默认不加载，需逐张点击加载。
 - **凭据保护**：API Key 与搜索密钥通过 Windows DPAPI 或 macOS 钥匙串加密保存，并绑定对应服务地址，切换接口地址不会误发旧密钥。

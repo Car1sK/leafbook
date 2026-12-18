@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LeafBook
+Name[zh_CN]=LeafBook 学习书本
+Exec=/usr/bin/leafbook
+Icon=leafbook
+Terminal=true
+Categories=Education;

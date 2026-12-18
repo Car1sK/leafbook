@@ -1,6 +1,6 @@
 # LeafBook
 
-[简体中文](README.md) · [User Guide (ZH)](docs/guide.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Download installers](https://github.com/Car1sK/leafbook/releases) · [简体中文](README.md) · [User Guide (ZH)](docs/guide.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 **A local-first, branching AI study book app** — move through chapters on a steady trunk, fork parallel paths at section seams, organize side follow-ups in a right-hand knowledge tree, and jump straight to original PDF pages from inline citations.
 
@@ -32,7 +32,22 @@ See the [exam review design](specs/exam-review.md) and [answer verification note
 
 ## Quick start
 
-### Requirements & launch
+### Install LeafBook
+
+Open [Releases](https://github.com/Car1sK/leafbook/releases) and expand **Assets**. The installers include Node.js and an offline example book.
+
+| System | Choose the file ending in | Launch from |
+|---|---|---|
+| Windows 64-bit | `Windows-x64-Setup.exe` | Start menu |
+| macOS, Apple silicon or Intel | `macOS-universal.pkg` | Applications |
+| Debian or Ubuntu | `amd64.deb` or `arm64.deb` | Applications menu |
+| Fedora and other RPM systems | `x86_64.rpm` or `aarch64.rpm` | Applications menu |
+
+LeafBook opens the local bookshelf in your default browser. On Windows and Linux, keep the terminal open during use. The Windows package has no publisher signature. The macOS installer has no Developer ID signature or Apple notarization. If the system blocks installation, use the source instructions below.
+
+Installed copies keep the library under `%LOCALAPPDATA%\LeafBook\data` on Windows, `~/Library/Application Support/LeafBook/data` on macOS and `$XDG_DATA_HOME/leafbook/data` (normally `~/.local/share/leafbook/data`) on Linux. Close LeafBook and back up this folder before updating. When migrating from source, copy your entire `data` folder there **before first launch**. Never overwrite another library.
+
+### Run from source
 
 Requires [Node.js 24](https://nodejs.org/) with npm. Clone this repository or select **Code → Download ZIP** and extract it to a writable folder.
 
@@ -72,7 +87,7 @@ On Windows and macOS, for eligible use under the upstream [noncommercial license
 2. On the file page, click **Download raw file** to save `sign-in-chatgpt-leafbook-0.3.4.sb-login` (do not save the web page with `Ctrl+S`).
 3. Return to settings and click **选择文件并安装**. Once local checksum verification passes, switch to ChatGPT and authorize in your browser.
 
-From the command line, you can also run `npm run enable:chatgpt` (or `npm run enable:chatgpt -- <path>`) and restart the app, or `npm run disable:chatgpt` to disable it without removing saved accounts or books.
+For a source checkout, you can also run `npm run enable:chatgpt` (or `npm run enable:chatgpt -- <path>`) and restart the app, or `npm run disable:chatgpt` to disable it without removing saved accounts or books.
 
 ## Data & privacy
 
