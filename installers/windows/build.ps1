@@ -55,13 +55,8 @@ try {
     }
 
     if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Missing Start menu shortcut.' }
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-    if ($link.TargetPath -ne "$installDir\runtime\node.exe" -or
-        $link.Arguments -cne ('--no-warnings=ExperimentalWarning "{0}\launcher.mjs"' -f $installDir) -or
-        $link.WorkingDirectory -ne $installDir -or
-        $link.IconLocation -notlike "$installDir\LeafBook.ico,*" -or $link.WindowStyle -ne 1) {
-        throw 'Incorrect Start menu shortcut.'
-    }
+    & pwsh -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'check-launch.ps1') -Shortcut $shortcut -InstallDir $installDir
+    if ($LASTEXITCODE -ne 0) { throw "Start menu check failed ($LASTEXITCODE)." }
 
     & node installers/smoke.mjs $installDir
     if ($LASTEXITCODE -ne 0) { throw "Installed LeafBook smoke test failed ($LASTEXITCODE)." }
