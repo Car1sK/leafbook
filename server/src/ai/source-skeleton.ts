@@ -1,3 +1,4 @@
+import { documentFormat } from '../shared/document-format.js';
 import { sourceLabel, withoutReferences } from './source-text.js';
 import type { BookSource, BookSourceMeta, SourceDocFormat } from '../types.js';
 
@@ -15,7 +16,7 @@ function clipEvenly(text: string, limit: number): string {
 
 function docFormat(source: SkeletonSource): SourceDocFormat {
   if (source.meta?.docFormat) return source.meta.docFormat;
-  if (source.meta?.slideCount) return 'pptx';
+  if (source.meta?.slideCount || (source.kind === 'file' && documentFormat(source) === 'pptx')) return 'pptx';
   if (source.meta?.pageCount || source.content.startsWith('<!-- page:')) return 'pdf';
   if (/\.md(?:own)?$/i.test(source.origin ?? source.title) || /^#{1,6}\s/m.test(source.content)) return 'markdown';
   if (source.kind === 'url') return 'web';

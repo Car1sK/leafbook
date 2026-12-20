@@ -16,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { AttachPdf, isUploadedPdf, PdfOriginal } from './PdfOriginal';
+import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
+import { uploadedDocumentFormat } from '../../../server/src/shared/document-format';
 import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, sourceMatches, unassignedSources, uploadFormat, useSourceBatch, useSourceDocument } from '../lib/sourceFiles';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import type { Book, BookSource, LocalFilePreviewItem } from '../types';
@@ -90,7 +91,8 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
   const [filter, setFilter] = useState('');
   const sources = book.sources ?? [];
   const expanded = open ? sources.find(s => s.id === expandedId) : undefined;
-  const preview = useSourceDocument(book.id, expanded?.originalPdfBytes ? undefined : expanded);
+  const [showText, setShowText] = useState(false);
+  const preview = useSourceDocument(book.id, expanded && hasOriginal(expanded) && !showText ? undefined : expanded);
   const remaining = MAX_SOURCES_PER_BOOK - sources.filter(s => !s.provenance || s.provenance === 'user').length;
   const unassigned = new Set(open ? unassignedSources(book).map(s => s.id) : []);
   const matches = sources.map((source, index) => ({source, index})).filter(({source, index}) =>
@@ -342,11 +344,11 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                   {busy ? '正在解析并建索引…' : '选择 PDF / PPTX / Markdown / 代码（可多选）'}
                 </button>
                 <p className="sources-hint" style={{ marginTop: 8 }}>
-                  PDF 和 PPTX 单份上限 30 MB，也支持 Markdown、文本和源码。PDF 原件留在本机不随请求上传，点正文引文可直达原页；使用在线模型时会按预算发送提取文字的摘要或相关片段（较短资料可能整份发送）。
+                  PDF 和 PPTX 单份上限 30 MiB，原件留在本机，点正文引文可直达原页。也支持 Markdown、文本和源码。在线模型会收到摘要或相关片段，较短的资料可能发送全文。
                 </p>
-                {sources.some(s => isUploadedPdf(s) && !s.originalPdfBytes) && (
+                {sources.some(s => uploadedDocumentFormat(s) && !hasOriginal(s)) && (
                   <p className="sources-hint" style={{ marginTop: 4 }}>
-                    旧资料补原件：展开下方对应条目，点「补选 PDF 原件」，原有引文会保留。
+                    展开下方的旧资料即可补选原件，原有引文会保留。
                   </p>
                 )}
               </div>
@@ -501,21 +503,22 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
               {matches.map(({source: src, index: idx}) => {
                 const isOpen = expandedId === src.id;
                 const prov = provenanceBadge(src);
-                const isPptx = src.meta?.docFormat === 'pptx';
+                const format = uploadedDocumentFormat(src);
+                const isPptx = format === 'pptx' || src.meta?.docFormat === 'pptx';
                 const unitCount = isPptx ? (src.meta?.slideCount ?? src.meta?.pageCount) : src.meta?.pageCount;
                 const metaText = unitCount
                   ? `${unitCount} ${isPptx ? '张' : '页'} · ${formatCharCount(src.charCount)}`
                   : src.meta?.lineCount
                     ? `${src.meta.lineCount} 行`
                     : formatCharCount(src.charCount);
-                const displayKind = isPptx ? 'PPTX' : src.meta?.docFormat === 'pdf' || isUploadedPdf(src) ? 'PDF' : kindLabel(src.kind);
+                const displayKind = isPptx ? 'PPTX' : src.meta?.docFormat === 'pdf' || format === 'pdf' ? 'PDF' : kindLabel(src.kind);
                 return (
                   <div key={src.id} className="source-item">
                     <div className="source-item__row">
                       <button
                         type="button"
                         className="source-item__toggle"
-                        onClick={() => setExpandedId(isOpen ? null : src.id)}
+                        onClick={() => { setShowText(false); setExpandedId(isOpen ? null : src.id); }}
                       >
                         {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         <span className="source-item__tag">S{idx + 1}</span>
@@ -552,11 +555,16 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                       </div>
                     </div>
                     {src.origin && <div className="source-item__origin">{src.origin}</div>}
-                    {isOpen && isUploadedPdf(src) && !src.originalPdfBytes && (
-                      <AttachPdf bookId={book.id} source={src} onAttached={onOriginalAttached} onToast={onToast} />
+                    {isOpen && format && !hasOriginal(src) && (
+                      <AttachOriginal bookId={book.id} source={src} onAttached={onOriginalAttached} onToast={onToast} />
                     )}
-                    {isOpen && (src.originalPdfBytes ? (
-                      <PdfOriginal bookId={book.id} source={src} onAttached={onOriginalAttached} onToast={onToast} />
+                    {isOpen && hasOriginal(src) && (
+                      <button type="button" className="link-btn" onClick={() => setShowText(!showText)}>
+                        {showText ? '查看 ' + displayKind + ' 原件' : '查看提取文字'}
+                      </button>
+                    )}
+                    {isOpen && (hasOriginal(src) && !showText ? (
+                      <DocumentOriginal bookId={book.id} source={src} onAttached={onOriginalAttached} onToast={onToast} />
                     ) : (
                       <pre className="source-item__preview">
                         {preview.error ? <>{preview.error} <button type="button" className="link-btn" onClick={preview.retry}>重试</button></>

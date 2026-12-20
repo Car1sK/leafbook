@@ -17,8 +17,8 @@ it('随源码提供的虚构书能独立恢复、关联两份 PDF、核对页码
     expect(restored.sources?.map(s => s.origin)).toEqual(['scope.pdf', 'practice.pdf']);
     for (const source of restored.sources!) {
       const pdf = await readFile(new URL(source.origin!, example));
-      const { source: attached } = await store.attachOriginalPdf(restored.id, source.id, pdf);
-      expect(attached.originalPdfBytes).toBe(pdf.length);
+      const result = await store.attachOriginalFile(restored.id, source.id, 'pdf', pdf);
+      expect('source' in result && result.source.originalPdfBytes).toBe(pdf.length);
     }
     const book = (await store.getBook(restored.id, 'summary'))!;
     const chapter = book.chapters[0]!;
@@ -108,7 +108,7 @@ it('新书库一次预装示例与两个原件，保留使用进度，手动删�
     });
     const book = (await store.getBook(shelf[0]!.id, 'summary'))!;
     for (const source of book.sources!) {
-      const link = store.getOriginalPdf(book.id, source.id);
+      const link = store.getOriginalFile(book.id, source.id, 'pdf');
       expect(link?.size).toBeGreaterThan(0);
       expect(await readFile(link!.path)).toEqual(
         await readFile(new URL('../../examples/bounds/' + source.origin, import.meta.url)),

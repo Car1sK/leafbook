@@ -1,5 +1,10 @@
 # 版本记录 · Changelog
 
+## 尚未发布 · Unreleased
+
+- 导入 PPTX 后可在「原文与源码」侧栏查看幻灯片、按引用跳转、缩放和下载原件。旧课件可直接补选原件，保留已有引用和笔记。
+- View PPTX slides from inline citations, zoom in, and download the local original. Reattach files to older imports from the sidebar without losing citations or notes.
+
 ## 0.3.4 · 2026-12-16
 
 - 正式更名为 **LeafBook**，对齐公开主仓（`Car1sK/leafbook`）与公开登录组件仓（`Car1sK/sign-in-chatgpt-leafbook`），外观主题名称简化为**暖白 / 深色 / 纯白**，重写中英文首页说明并精简界面文案。

@@ -1,3 +1,4 @@
+import type { OriginalFormat } from '../../../server/src/shared/document-format';
 import type { DeleteConfirmation } from '../../../server/src/outline-snapshot';
 import type {
   AnchorQuote,
@@ -198,8 +199,8 @@ function fileHeaders(file: File) {
   return { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) };
 }
 
-function originalPdfUrl(bookId: string, sourceId: string) {
-  return `/api/books/${encodeURIComponent(bookId)}/sources/${encodeURIComponent(sourceId)}/original.pdf`;
+function originalUrl(bookId: string, sourceId: string, format: OriginalFormat) {
+  return `/api/books/${encodeURIComponent(bookId)}/sources/${encodeURIComponent(sourceId)}/original.${format}`;
 }
 
 function nodeUrl(bookId: string, chapterId: string, nodeId: string) {
@@ -433,10 +434,10 @@ export const api = {
       method: 'POST', headers: fileHeaders(file), body: file,
     }),
 
-  originalPdfUrl,
+  originalUrl,
 
-  attachOriginalPdf: (bookId: string, sourceId: string, file: File) =>
-    requestJson<{source: BookSource}>(originalPdfUrl(bookId, sourceId), {
+  attachOriginal: (bookId: string, sourceId: string, format: OriginalFormat, file: File, confirmImages = false) =>
+    requestJson<{ source: BookSource } | { confirmImageSlides: number }>(originalUrl(bookId, sourceId, format) + (confirmImages ? '?confirmImages=1' : ''), {
       method: 'POST', headers: fileHeaders(file), body: file,
     }),
 

@@ -2,7 +2,7 @@
 
 [Download installers](https://github.com/Car1sK/leafbook/releases) · [简体中文](README.md) · [User Guide (ZH)](docs/guide.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-**A local-first, branching AI study book app** — move through chapters on a steady trunk, fork parallel paths at section seams, organize side follow-ups in a right-hand knowledge tree, and jump straight to original PDF pages from inline citations.
+**A local-first, branching AI study book app** — move through chapters on a steady trunk, fork parallel paths at section seams, organize side follow-ups in a right-hand knowledge tree, and jump straight to PDF pages or PowerPoint slides from inline citations.
 
 *The app interface is in Simplified Chinese. A built-in sample book is included for offline use with no API key required.*
 
@@ -14,7 +14,7 @@
   - **Structured chapters:** lessons progress chapter by chapter and section by section so reading order stays clear across long study sessions.
   - **Seam forking:** fork a parallel trunk at any section seam to pursue an alternative line of reasoning while keeping the original path intact.
   - **Side concept leaves:** highlighting text or asking ad-hoc questions creates concept leaves in the right-hand knowledge tree, supporting multi-turn follow-ups, nested sub-branches, single-turn regeneration, and answer version history. Side threads stay inside their leaf instead of interrupting the chapter or dumping back into the main text; when generating the next trunk section, LeafBook only takes a light reference to up to five unmastered question titles and mastered concept names from the previous section to tune examples and avoid repetition.
-- **Local sources & PDF page citations:** attach up to 300 local PDF, PPTX, Markdown, web, or code files per book; clicking an inline citation such as `S2 · p.2` opens that exact PDF page side by side.
+- **Local sources and citations** · Each book supports up to 300 PDF, PPTX, Markdown, web, or code sources. Click an inline citation such as `S2 · p.2` to open the cited PDF page or PowerPoint slide in the sidebar. For older imports, select the original file there to enable previews.
 - **Independent quiz verification:** newly generated quizzes are solved independently before grading; when the answer key and explanation conflict, grading pauses automatically so you can inspect the source, confirm the answer manually, or regenerate that single question while preserving previous versions and attempts.
 - **Three study modes**
   - **Deep Study:** plans a chapter outline and unfolds section by section with side Q&A, recall checks, and spaced repetition.
@@ -91,11 +91,11 @@ For a source checkout, you can also run `npm run enable:chatgpt` (or `npm run en
 
 ## Data & privacy
 
-- **Local storage:** books, notes, knowledge trees, and full-text indexes are stored in `data/study-book.db`; uploaded PDF originals are deduplicated in `data/pdf-originals/` and are never uploaded to models. Each book accepts up to 300 personal sources (30 MiB and 3,000 pages per PDF, 30 MiB per PPTX, 10 MiB per text/Markdown file; run OCR on image-only scans first).
+- **Local storage:** books, notes, knowledge trees, and full-text indexes are stored in `data/study-book.db`. LeafBook deduplicates PDFs in `data/pdf-originals/` and slides in `data/pptx-originals/`. It never sends these files to models. Each book accepts up to 300 personal sources (30 MiB and 3,000 pages per PDF, 30 MiB per PPTX, 10 MiB per text/Markdown file; run OCR on image-only scans first).
 - **Remote model outbound scope:** long sources are searched and sent as relevant excerpts, while shorter sources in the book or selected code files may be sent **in full** within the request budget, and outline generation also sends source summaries. Highlights and quiz mistakes from other books are never attached automatically unless you explicitly select concept names from another book for a single side question.
 - **Local Ollama vs. web lookup:** with local Ollama, model inference never leaves your computer. Optional web lookup (**自动匹配公开资料** and **为本章补充公开资料**) is off by default and configured independently; if enabled or clicked, LeafBook sends the book title (plus the chapter title for chapter supplements) to query public sources. Remote images in answers only load when clicked.
 - **Credential protection:** API and search keys are encrypted via Windows DPAPI or macOS Keychain and bound to their service URL so switching endpoints never sends an old key to a new host.
-- **Exports & verification limits:** single-book JSON exports include extracted text and notes (not PDF originals) and strip local paths and temporary URL parameters. **Before exporting a book JSON or sharing notes, review the lessons, notes, and extracted source text for personal content you do not want to share.** For a full backup including PDF originals, close the app and copy the entire `data` folder. Automated checks can still miss errors — verify complex math and key passages against the original page.
+- **Exports & verification limits:** single-book JSON exports include extracted text and notes (excluding PDF and PPTX files) and strip local paths and temporary URL parameters. **Before exporting a book JSON or sharing notes, review the lessons, notes, and extracted source text for personal content you do not want to share.** For a full backup including PDF and PPTX originals, close the app and copy the entire `data` folder. Automated checks can still miss errors — verify complex math and key passages against the original page.
 
 ## License & docs
 

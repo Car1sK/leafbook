@@ -50,9 +50,10 @@ import { archiveAnswer, getAnswer, recoverTurns, switchAnswer, type VersionChang
 import { groundReview } from '../ai/review-evidence.js';
 import { prepareReviewChapter, studyOutline } from '../ai/review-plan.js';
 import type { ReviewGuide } from '../types.js';
-import { PdfOriginals } from './pdf-originals.js';
-import { isUploadedPdf } from '../shared/pdf-source.js';
+import { SourceOriginals } from './source-originals.js';
+import { uploadedDocumentFormat, type OriginalFormat } from '../shared/document-format.js';
 import { extractPdfTextWithMeta } from '../ai/pdf-parser.js';
+import { extractPptxTextWithMeta } from '../ai/pptx-parser.js';
 import { buildFtsIndexText, buildFtsMatchQuery, openStudyBookDatabase } from './sqlite-db.js';
 
 import { MAX_CHAPTERS_PER_BOOK, MAX_SOURCE_REFS } from '../source-limits.js';
@@ -354,7 +355,7 @@ export class BookStore {
   readonly #db: DatabaseSync;
   readonly #review: ReviewEngine;
   readonly #library: SourceLibrary;
-  readonly #pdfs: PdfOriginals;
+  readonly #originals: SourceOriginals;
   readonly #draftCleanup: ReturnType<typeof setInterval>;
   readonly #bookQueues = new Map<string, Promise<unknown>>();
   #initPromise: Promise<void> | undefined;
@@ -368,7 +369,7 @@ export class BookStore {
     this.#db = openStudyBookDatabase(this.#dbPath);
     this.#review = new ReviewEngine(this.#db);
     this.#library = new SourceLibrary(this.#db);
-    this.#pdfs = new PdfOriginals(this.#db, dataDir);
+    this.#originals = new SourceOriginals(this.#db, dataDir);
     this.expireDrafts();
     this.#draftCleanup = setInterval(() => {
       try { this.expireDrafts(); } catch { console.warn('临时资料清理未完成，将在下一轮重试。'); }
@@ -939,46 +940,61 @@ export class BookStore {
     return excerpts.join('\n\n');
   }
 
-  getOriginalPdf(bookId: string, sourceId: string) {
+  getOriginalFile(bookId: string, sourceId: string, format: OriginalFormat) {
     assertBookId(bookId);
-    return this.#pdfs.original(bookId, sourceId);
+    return this.#originals.original(bookId, sourceId, format);
   }
 
-  async attachOriginalPdf(bookId: string, sourceId: string, pdf: Buffer) {
+  async attachOriginalFile(bookId: string, sourceId: string, format: OriginalFormat, bytes: Buffer, confirmImages = false) {
     const previous = await this.getBookSource(bookId, sourceId);
     if (!previous) throw new Error('找不到该资料，可能已被移除。');
-    if (!isUploadedPdf(previous)) throw new Error('只能为已上传的 PDF 资料补选原件。');
-    const { content, meta } = await extractPdfTextWithMeta(pdf, previous.title, previous);
+    if (uploadedDocumentFormat(previous) !== format) {
+      throw new Error('只能为已上传的 ' + format.toUpperCase() + ' 资料补选原件。');
+    }
+    const parsed = format === 'pdf' ? await extractPdfTextWithMeta(bytes, previous.title, previous)
+      : await extractPptxTextWithMeta(bytes, previous.title);
+    if ('slideCount' in parsed) {
+      // The extracted text includes ordered page markers, notes and placeholders for image-only slides.
+      const counts = [previous.meta?.slideCount, previous.meta?.pageCount];
+      if (counts.some(count => count !== undefined && count !== parsed.slideCount) ||
+          previous.content.replace(/\r\n?/g, '\n').normalize('NFC') !== parsed.content.normalize('NFC')) {
+        throw new Error('幻灯片张数、正文或讲师备注与现有资料不一致。请选择当时上传的 PPTX，已有资料和引用已保留。');
+      }
+      if (!parsed.hasText && !confirmImages) return { confirmImageSlides: parsed.slideCount };
+    }
     return this.#enqueue(bookId, async () => {
       const source = this.#library.readOne(bookId, sourceId);
-      if (!source || source.content !== previous.content) throw new Error('资料已变化，请刷新后再补选原件。');
-      return this.#pdfs.save(pdf, original => this.#runInTx(() => {
-        if (!original) throw new Error('请选择 PDF 原件。');
-        this.#pdfs.link(bookId, sourceId, original);
-        // Refresh only this document's extracted text. Page numbers and source ID stay stable.
-        if (source.content !== content || source.meta?.docFormat !== 'pdf') {
-          source.content = content;
-          source.charCount = content.length;
-          source.meta = { ...source.meta, ...meta };
+      if (!source || source.content !== previous.content || uploadedDocumentFormat(source) !== format) {
+        throw new Error('资料已变化，请刷新后再补选原件。');
+      }
+      return this.#originals.save(source, bytes, original => this.#runInTx(() => {
+        if (!original) throw new Error('请选择原件。');
+        this.#originals.link(bookId, source, original);
+        // Only legacy PDF extraction needs a refresh. Linking slides never rewrites citations or chunks.
+        if (format === 'pdf' && (source.content !== parsed.content || source.meta?.docFormat !== 'pdf')) {
+          source.content = parsed.content;
+          source.charCount = parsed.content.length;
+          source.meta = { ...source.meta, ...parsed.meta };
           this.#insertSourceWithChunks(bookId, source, true);
+        } else if ('slideCount' in parsed && (!source.meta?.slideCount || !source.meta.pageCount || !source.meta.docFormat)) {
+          source.meta = { ...parsed.meta, ...source.meta, docFormat: 'pptx', pageCount: parsed.slideCount, slideCount: parsed.slideCount };
+          this.#db.prepare('UPDATE sources SET meta_json=? WHERE book_id=? AND id=?')
+            .run(JSON.stringify(source.meta), bookId, sourceId);
         }
-        return { source: { ...sourceSummary(source), originalPdfBytes: original.size } };
+        return { source: sourceSummary(source) };
       }));
     });
   }
 
-  async stageSource(draftId: string | undefined, file: NewSource, pdf?: Buffer) {
+  async stageSource(draftId: string | undefined, file: NewSource, bytes?: Buffer) {
     if (file.kind !== 'file' && file.kind !== 'text') throw new Error('请上传文本或文档。');
     await this.#ensureMigrated();
     const source = newDocument({ ...file, id: undefined, provenance: 'user' }, new Date().toISOString());
-    return this.#pdfs.save(pdf, original => this.#runInTx(() => {
+    return this.#originals.save(source, bytes, original => this.#runInTx(() => {
       const id = this.#library.startOrExtend(draftId, Date.now());
       this.#library.checkRoom(id);
       this.#insertSourceWithChunks(id, source);
-      if (original) {
-        this.#pdfs.link(id, source.id, original);
-        source.originalPdfBytes = original.size;
-      }
+      if (original) this.#originals.link(id, source, original);
       return { draftId: id, source: sourceSummary(source) };
     }));
   }
@@ -994,12 +1010,12 @@ export class BookStore {
 
   async removeDraftSource(id: string, sourceId: string): Promise<void> {
     this.#runInTx(() => this.#library.removeFromDraft(id, sourceId));
-    this.#pdfs.collect();
+    this.#originals.collect();
   }
 
   expireDrafts(now = Date.now()): void {
     this.#runInTx(() => this.#library.expire(now));
-    this.#pdfs.collect();
+    this.#originals.collect();
   }
 
   async exportBackup(bookId: string): Promise<BookBackup | undefined> {
@@ -1048,11 +1064,11 @@ export class BookStore {
       if (first?.origin !== 'scope.pdf' || second?.origin !== 'practice.pdf' || book.learningMode !== 'review') {
         throw new Error('随附示例书与原件不匹配。');
       }
-      return this.#pdfs.save(scope, left => this.#pdfs.save(practice, right => {
+      return this.#originals.save(first, scope, left => this.#originals.save(second, practice, right => {
         if (!left || !right) throw new Error('示例书缺少原件。');
         this.#writeBookTransaction(book, undefined, undefined, { quizAttempts, reviewCards, answerVersions }, () => {
-          this.#pdfs.link(id, first.id, left);
-          this.#pdfs.link(id, second.id, right);
+          this.#originals.link(id, first, left);
+          this.#originals.link(id, second, right);
           mark.run(id);
         });
         return this.#readBookFromDb(id, 'summary');
@@ -1293,7 +1309,7 @@ export class BookStore {
         this.#db.prepare('DELETE FROM source_chunks_fts WHERE book_id = ?').run(bookId);
         return this.#db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
       });
-      this.#pdfs.collect();
+      this.#originals.collect();
       return Number(info.changes) > 0;
     });
   }
@@ -1740,20 +1756,17 @@ export class BookStore {
     }));
   }
 
-  async addBookSource(bookId: string, input: Omit<NewSource, 'id'>, pdf?: Buffer): Promise<{ source: BookSource; updatedAt: string }> {
+  async addBookSource(bookId: string, input: Omit<NewSource, 'id'>, bytes?: Buffer): Promise<{ source: BookSource; updatedAt: string }> {
     assertBookId(bookId);
     await this.#ensureMigrated();
     const now = new Date().toISOString();
     const source = newDocument(input, now);
-    return this.#enqueue(bookId, () => this.#pdfs.save(pdf, original => this.#runInTx(() => {
+    return this.#enqueue(bookId, () => this.#originals.save(source, bytes, original => this.#runInTx(() => {
       const updated = this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ? AND draft_expires_at IS NULL').run(now, bookId);
       if (!updated.changes) throw new Error('找不到对应的书本。');
       this.#library.checkRoom(bookId, source.provenance);
       this.#insertSourceWithChunks(bookId, source);
-      if (original) {
-        this.#pdfs.link(bookId, source.id, original);
-        source.originalPdfBytes = original.size;
-      }
+      if (original) this.#originals.link(bookId, source, original);
       return { source: sourceSummary(source), updatedAt: now };
     })));
   }
@@ -2145,7 +2158,7 @@ export class BookStore {
         }
         this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
       });
-      this.#pdfs.collect();
+      this.#originals.collect();
       const updated = this.#readBookFromDb(bookId)!;
       return { book: structuredClone(updated), deleted: true };
     });

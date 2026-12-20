@@ -1453,8 +1453,8 @@ export function BookWorkspace({
             style={{ width: 30, height: 30, textDecoration: 'none' }}
             href={api.exportBookJsonUrl(book.id)}
             download={`${book.title}.json`}
-            title="导出书本正文、资料文字和学习记录；PDF 原件请随 data 文件夹一起备份。"
-            aria-label="导出 JSON 备份（不含 PDF 原件）"
+            title="导出书本正文、资料文字和学习记录；PDF 和 PPTX 原件请随 data 文件夹一起备份。"
+            aria-label="导出 JSON 备份（不含 PDF 和 PPTX 原件）"
           >
             <FileJson size={13} />
           </a>

@@ -25,6 +25,7 @@ The installers include Node.js with its bundled notices in `runtime/LICENSE`. Se
 | Express, Undici, Zod, parse5, ts-fsrs | Local server, model requests, validation, HTML extraction and scheduling | MIT |
 | unpdf 2.2.3 | Server-side PDF extraction | MIT, includes Apache-2.0 PDF.js and separately licensed decoders |
 | pdfjs-dist | PDF page rendering | Apache-2.0, with separate resource notices |
+| @meshesha/pptxjs, fflate | Local PowerPoint slide previews and decompression | MIT |
 | TypeScript, playwright-core | Development and testing | Apache-2.0 |
 | Vite, @vitejs/plugin-react, esbuild, Vitest, fast-check, type declarations | Development and testing | MIT |
 

@@ -1,7 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { initializePdfLinks } from './pdf-originals.js';
 
 const CJK_RUN_RE = /[\u4e00-\u9fff\u3400-\u4dbf]+/g;
 
@@ -168,6 +167,15 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_sources_book ON sources(book_id);
 
+    -- Keep this table name. Older releases use it to remove unreferenced PDFs at startup.
+    CREATE TABLE IF NOT EXISTS source_pdf_links (
+      book_id TEXT NOT NULL, source_id TEXT NOT NULL,
+      digest TEXT NOT NULL, size INTEGER NOT NULL CHECK(size > 0),
+      PRIMARY KEY(book_id, source_id),
+      FOREIGN KEY(book_id, source_id) REFERENCES sources(book_id, id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_source_pdf_digest ON source_pdf_links(digest);
+
     CREATE TABLE IF NOT EXISTS source_chunks (
       id TEXT NOT NULL,
       book_id TEXT NOT NULL,
@@ -278,7 +286,14 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
   ensureColumn('review_cards', 'learning_steps', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('review_cards', 'last_rated_at', 'TEXT');
 
-  initializePdfLinks(db);
-  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '9')`).run();
+  ensureColumn('source_pdf_links', 'format', "TEXT NOT NULL DEFAULT 'pdf' CHECK(format IN ('pdf','pptx'))");
+  db.exec(`
+    CREATE TEMP TABLE IF NOT EXISTS unused_originals (format TEXT, digest TEXT, PRIMARY KEY(format,digest));
+    CREATE TEMP TRIGGER IF NOT EXISTS track_unused_original AFTER DELETE ON source_pdf_links
+    BEGIN
+      INSERT OR IGNORE INTO unused_originals (format,digest) VALUES (OLD.format,OLD.digest);
+    END;
+  `);
+  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '10')`).run();
   return db;
 }

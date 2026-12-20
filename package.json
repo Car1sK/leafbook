@@ -38,7 +38,7 @@
     "typescript": "^5.9.3"
   },
   "license": "MIT",
-  "description": "LeafBook — Local-first knowledge tree and study books with branching conversations, page-level PDF citations and exam review",
+  "description": "LeafBook — Local-first knowledge tree and study books with branching conversations, PDF and PPTX citations and exam review",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Car1sK/leafbook.git"

@@ -109,6 +109,7 @@ it('所有原始文件入口按格式限制媒体类型，拒绝表单、普通�
     sources + 'upload-pdf',
     sources + 'upload-pptx',
     sources + 'S1/original.pdf',
+    sources + 'S1/original.pptx',
     '/api/sources/extract-pdf-raw',
     '/api/sources/extract-pptx-raw',
   ];
@@ -131,6 +132,7 @@ it('所有原始文件入口按格式限制媒体类型，拒绝表单、普通�
     }
   }
   expect((await post('/api/source-drafts/pptx', 'application/pdf')).status).toBe(415);
+  expect((await post(sources + 'S1/original.pptx', 'application/pdf')).status).toBe(415);
   const pdf = smallPdf('BT /F1 12 Tf 40 600 Td (Test lesson with one page of material) Tj ET');
   const extracted = await fetch(base + '/api/sources/extract-pdf-raw', {
     method: 'POST',

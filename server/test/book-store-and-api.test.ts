@@ -315,9 +315,14 @@ describe('Study Book Server API & concurrency invariants', () => {
       });
       const a = await (await upload('开篇')).json();
       const b = await (await upload('期末推导', a.draftId)).json();
+      const slides = zipFiles(pptxFixtureFiles());
+      const c = await (await fetch(env.baseUrl + '/api/source-drafts/pptx', {
+        method: 'POST', body: new Uint8Array(slides),
+        headers: { ...headers, 'content-type': 'application/octet-stream', 'x-source-draft': a.draftId },
+      })).json();
       expect(b.source).not.toHaveProperty('content');
       expect(b.draftId).toBe(a.draftId);
-      const draft = { id: a.draftId, sourceIds: [a.source.id,b.source.id] };
+      const draft = { id: a.draftId, sourceIds: [a.source.id, b.source.id, c.source.id] };
       const data = { learningMode: 'review', title: '备考', sourceDraft: draft, referenceAnchors: [] };
       const stale = await post('/api/books/generate-outline', { ...data, sourceDraft:{...draft, sourceIds:[a.source.id]} });
       expect(stale.status).toBe(409);
@@ -329,6 +334,10 @@ describe('Study Book Server API & concurrency invariants', () => {
       expect(response.status).toBe(201);
       const {book} = await response.json();
       expect(planPrompt).toContain('期末推导');
+      expect(planPrompt).toContain('先验证单位');
+      expect(planPrompt).not.toMatch(/originalPptxBytes|pptx-originals|original\.pptx/);
+      expect(planPrompt).not.toContain(slides.toString('base64'));
+      expect(book.sources[2].originalPptxBytes).toBe(slides.length);
       expect(book.referenceAnchors).toEqual([]);
       expect(book.chapters[0].sourceRefs).toEqual([b.source.id]);
       expect(book.sources[0]).not.toHaveProperty('content');
@@ -955,7 +964,7 @@ describe('Study Book Server API & concurrency invariants', () => {
       expect((await store.getBook(legacy.id))?.sources?.[0]?.provenance).toBe('user');
       const migrated = new DatabaseSync(store.dbPath);
       try {
-        expect(migrated.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()?.value).toBe('9');
+        expect(migrated.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()?.value).toBe('10');
       } finally { migrated.close(); }
 
       const automatic = { ...source, provenance: 'auto-primary' as const, meta: { authorityLabel: '官方文档' } };
@@ -3082,6 +3091,8 @@ describe('Study Book Server API & concurrency invariants', () => {
       const { book } = await create.json();
       expect(book.sources).toHaveLength(300);
       expect(book.chapters[0].sourceRefs).toEqual(ids.slice(-2));
+      expect(book.sources[298].originalPptxBytes).toBe(slides.length);
+      expect(book.sources[299].originalPdfBytes).toBeGreaterThan(0);
       expect((await env.bookStore.getBookSource(book.id, ids[2]!))?.content).toContain('paper3');
       expect((await env.bookStore.getBookSource(book.id, ids[298]!))?.content).toContain('先验证单位');
       const result = await env.bookStore.groundSources(book, 'paper300', 18_000, book.chapters[0].sourceRefs);

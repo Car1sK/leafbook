@@ -60,6 +60,8 @@
 .pdf-sheet { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; position: relative; overscroll-behavior: contain; }
 .pdf-surface { width: max-content; padding: 8px; }
 .pdf-surface canvas { display: block; background: white; box-shadow: 0 1px 5px #0001; }
+.pptx-slide { overflow: hidden; background: white; box-shadow: 0 1px 5px #0001; }
+.pptx-slide iframe { display: block; max-width: none; border: 0; pointer-events: none; transform-origin: top left; }
 .pdf-notice { padding: 10px 12px; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .pdf-sheet .pdf-notice[role="status"] {
   position: absolute;

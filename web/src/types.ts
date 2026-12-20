@@ -70,6 +70,7 @@ export interface BookSourceMeta {
 
 export interface BookSource {
   originalPdfBytes?: number;
+  originalPptxBytes?: number;
   id: string;
   title: string;
   kind: BookSourceKind;

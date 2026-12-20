@@ -11,7 +11,7 @@ const hasDriver = host.resolve.paths('playwright-core')?.some(path => existsSync
 const hasBrowser = process.env.STUDY_BOOK_BROWSER_TESTS === '1' || Boolean(process.env.STUDY_BOOK_BROWSER_EXECUTABLE)
   || (hasDriver && existsSync(host('playwright-core').chromium.executablePath()));
 
-export function browserTest(name: string, contents: string, verify: (page: any) => Promise<void>) {
+export function browserTest(name: string, contents: string, verify: (page: any) => Promise<void>, prepare?: (page: any) => Promise<void>) {
   it.runIf(hasBrowser)(name, async () => {
     const { chromium } = host('playwright-core');
     const { outputFiles } = await build({
@@ -27,6 +27,7 @@ export function browserTest(name: string, contents: string, verify: (page: any) 
       const errors: Error[] = [];
       page.on('pageerror', (error: Error) => errors.push(error));
       page.setDefaultTimeout(4000);
+      if (prepare) await prepare(page);
       await page.setContent('<div id="root"></div>');
       for (const file of outputFiles) {
         if (file.path.endsWith('.css')) await page.addStyleTag({ content: file.text });

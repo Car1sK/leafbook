@@ -43,7 +43,7 @@ export async function listenLocal(explicitPort?: number) {
 }
 
 // Increment only when a running service can no longer serve the current UI safely.
-export const LOCAL_PROTOCOL = 2;
+export const LOCAL_PROTOCOL = 3;
 class IncompatibleOwner extends Error {}
 
 interface Endpoint {

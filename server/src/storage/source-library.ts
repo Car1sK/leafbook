@@ -5,7 +5,9 @@ import type { ReviewIndex } from '../ai/review-evidence.js';
 import { sourceTitle } from '../ai/source-name.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, MAX_SOURCE_CHARS } from '../source-limits.js';
+import type { OriginalFormat } from '../shared/document-format.js';
 import type { Book, BookSource, BookSourceMeta, SourceDocument, SourceDraft } from '../types.js';
+import { originalBytes } from './source-originals.js';
 
 export class SourceDraftError extends Error {
   constructor(readonly code: 'draft_changed' | 'draft_expired') {
@@ -61,27 +63,30 @@ export function newDocument(input: NewSource, now: string): SourceDocument {
 export class SourceLibrary {
   constructor(private readonly db: DatabaseSync) {}
 
-  read(bookId: string, projection: SourceProjection, id?: string): BookSource[] {
-    const body = projection === 'full' ? 'content,' : '';
+  read(bookId: string, projection: SourceProjection | 'detail', id?: string): BookSource[] {
+    const body = projection === 'full' || projection === 'detail' ? 'content,' : '';
     const meta = projection === 'summary'
       ? "CASE WHEN json_valid(meta_json) THEN json_remove(meta_json, '$.skeletonSummary') END"
       : 'meta_json';
-    // The portable full-book projection intentionally contains extracted text only.
-    const original = projection === 'summary' || id !== undefined
-      ? '(SELECT size FROM source_pdf_links l WHERE l.book_id=sources.book_id AND l.source_id=sources.id) AS pdfSize,'
-      : '';
+    // Only reader requests need the local file size. Planning, grounding and exports use extracted text.
+    const reader = projection === 'summary' || projection === 'detail';
+    const original = reader ? 'l.format, l.size,' : '';
+    const links = reader ? 'LEFT JOIN source_pdf_links l ON l.book_id=sources.book_id AND l.source_id=sources.id' : '';
     // node:sqlite truncates strings at NUL. Only read the affected labels as
     // bytes, so old titles can be recovered without touching the book on disk.
     const stmt = this.db.prepare(`SELECT id, kind,
       CASE WHEN instr(title,char(0))>0 THEN CAST(title AS BLOB) ELSE title END AS title,
       CASE WHEN instr(origin,char(0))>0 THEN CAST(origin AS BLOB) ELSE origin END AS origin, ${body} ${original} char_count AS charCount,
-      ${meta} AS metadata, added_at AS addedAt, provenance FROM sources
-      WHERE book_id = ? ${id === undefined ? '' : 'AND id = ?'} ORDER BY added_at ASC, rowid ASC`);
+      ${meta} AS metadata, added_at AS addedAt, provenance FROM sources ${links}
+      WHERE sources.book_id = ? ${id === undefined ? '' : 'AND id = ?'} ORDER BY added_at ASC, sources.rowid ASC`);
     const rows = stmt.all(bookId, ...(id === undefined ? [] : [id])) as unknown as
-      (Omit<BookSource, 'meta' | 'title' | 'origin'> & {title: string | Uint8Array; origin?: string | Uint8Array | null; metadata: string | null; pdfSize?: number | null})[];
+      (Omit<BookSource, 'meta' | 'title' | 'origin'> & {
+        title: string | Uint8Array; origin?: string | Uint8Array | null; metadata: string | null;
+        format?: OriginalFormat | null; size?: number | null;
+      })[];
     const legacyBody = projection === 'outline'
       ? this.db.prepare('SELECT content FROM sources WHERE book_id=? AND id=?') : undefined;
-    return rows.map(({metadata, title, origin: rawOrigin, pdfSize, ...fields}) => {
+    return rows.map(({metadata, title, origin: rawOrigin, format, size, ...fields}) => {
       const row = {...fields, title: typeof title === 'string' ? title : sourceTitle(Buffer.from(title).toString('utf8'))};
       const origin = typeof rawOrigin === 'string' ? rawOrigin
         : rawOrigin && fields.kind === 'file' ? Buffer.from(rawOrigin).toString('utf8').replaceAll('\0', '') : undefined;
@@ -97,7 +102,8 @@ export class SourceLibrary {
           info = sourceMetaWithSkeleton({ ...row, origin, content, meta: info });
         }
       }
-      return { ...row, ...(pdfSize ? {originalPdfBytes:pdfSize} : {}), provenance: row.provenance ?? 'user', ...(origin ? { origin } : {}), ...(info ? {meta: info} : {}) };
+      return { ...row, ...(format && size ? originalBytes(format, size) : {}), provenance: row.provenance ?? 'user',
+        ...(origin ? { origin } : {}), ...(info ? {meta: info} : {}) };
     });
   }
 
@@ -190,7 +196,7 @@ export class SourceLibrary {
 
   readOne(bookId: string, id: string): SourceDocument | undefined {
     if (!this.db.prepare('SELECT 1 FROM books WHERE id=? AND draft_expires_at IS NULL').get(bookId)) return;
-    const row = this.read(bookId, 'full', id)[0];
+    const row = this.read(bookId, 'detail', id)[0];
     return row && row.content !== undefined ? { ...row, content: row.content } : undefined;
   }
 

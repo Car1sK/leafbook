@@ -3,7 +3,8 @@ import { BookMarked, FileCode2, FileText, Globe, Plus, RefreshCw, Sparkles } fro
 import { api } from '../lib/api';
 import { sourceMatches, useSourceDocument } from '../lib/sourceFiles';
 import { formatCitationPillLabel } from '../lib/remark-study';
-import { AttachPdf, isUploadedPdf, PdfOriginal } from './PdfOriginal';
+import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
+import { documentFormat, uploadedDocumentFormat } from '../../../server/src/shared/document-format';
 import type { Book, BookSource, NodeCitation } from '../types';
 
 interface SourceInspectorPaneProps {
@@ -38,8 +39,9 @@ function splitIntoPages(content: string): ParsedPageSection[] | null {
 }
 
 function sourceKindLabel(src: BookSource): string {
-  if (src.meta?.docFormat === 'pptx') return 'PPTX 课件';
-  if (src.meta?.docFormat === 'pdf' || isUploadedPdf(src)) return 'PDF';
+  const format = src.meta?.docFormat ?? uploadedDocumentFormat(src);
+  if (format === 'pptx') return 'PPTX 课件';
+  if (format === 'pdf') return 'PDF';
   if (src.kind === 'local-file') return '本地源码';
   if (src.kind === 'url') return '网页';
   if (src.kind === 'file') return '文档';
@@ -67,7 +69,8 @@ export function SourceInspectorPane({
   const selectedId = activeCitation?.sourceId ?? selectedSourceId;
   const activeSource = sources.find(s => s.id === selectedId) ?? (activeCitation ? undefined : sources[0]);
   const [textSelection, setTextSelection] = useState<{ id:string; citation:NodeCitation | null }>();
-  const original = !!activeSource?.originalPdfBytes &&
+  const format = activeSource && uploadedDocumentFormat(activeSource);
+  const original = activeSource && hasOriginal(activeSource) &&
     !(textSelection?.id === activeSource.id && textSelection.citation === activeCitation);
   const loaded = useSourceDocument(book.id, original ? undefined : activeSource, activeCitation);
   const doc = loaded.value;
@@ -211,8 +214,8 @@ export function SourceInspectorPane({
                   自动核实 · {activeSource.meta?.authorityLabel || '百科参考'}
                 </span>
               )}
-              {activeSource.meta?.docFormat === 'pptx' && (activeSource.meta?.slideCount ?? activeSource.meta?.pageCount) ? (
-                <span>· {activeSource.meta.slideCount ?? activeSource.meta.pageCount} 张</span>
+              {documentFormat(activeSource) === 'pptx' && (activeSource.meta?.slideCount ?? activeSource.meta?.pageCount) ? (
+                <span>· {activeSource.meta?.slideCount ?? activeSource.meta?.pageCount} 张</span>
               ) : activeSource.meta?.pageCount ? (
                 <span>· {activeSource.meta.pageCount} 页</span>
               ) : null}
@@ -225,12 +228,12 @@ export function SourceInspectorPane({
               )}
             </div>
             <div className="source-inspector__meta-right">
-              {activeSource.originalPdfBytes ? (
+              {hasOriginal(activeSource) ? (
                 <button type="button" className="link-btn" onClick={() => setTextSelection(
                   original ? { id:activeSource.id, citation:activeCitation } : undefined,
-                )}>{original ? '查看提取文字' : '查看 PDF 原件'}</button>
-              ) : isUploadedPdf(activeSource) ? (
-                <AttachPdf bookId={book.id} source={activeSource} onAttached={onOriginalAttached} onToast={onToast} />
+                )}>{original ? '查看提取文字' : '查看 ' + format?.toUpperCase() + ' 原件'}</button>
+              ) : format ? (
+                <AttachOriginal bookId={book.id} source={activeSource} onAttached={onOriginalAttached} onToast={onToast} />
               ) : null}
               {activeSource.kind === 'local-file' && (
                 <button
@@ -257,7 +260,7 @@ export function SourceInspectorPane({
           )}
 
           {original ? (
-            <PdfOriginal key={activeSource.id} bookId={book.id} source={activeSource}
+            <DocumentOriginal key={activeSource.id} bookId={book.id} source={activeSource}
               citation={activeCitation} onAttached={onOriginalAttached} onToast={onToast} />
           ) : (
           <div ref={bodyRef} className="source-inspector__body">

@@ -87,6 +87,7 @@ export interface BookSourceMeta {
 
 export interface BookSource {
   originalPdfBytes?: number;
+  originalPptxBytes?: number;
   provenance?: BookSourceProvenance;
   id: string;
   title: string;
