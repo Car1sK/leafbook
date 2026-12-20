@@ -6,7 +6,7 @@ import {
   type ExternalSourceChunkHit as Hit,
   type GroundedSourceContext,
 } from './source-context.js';
-import { containsQuestion, materialRole, normalized } from './review-materials.js';
+import { answerLead, answerMarker, caseQuestions, containsQuestion, materialRole, normalized } from './review-materials.js';
 
 export type ReviewIndex = {
   search: (query: string, ids?: string[]) => Promise<Hit[]>;
@@ -17,9 +17,11 @@ export type ReviewIndex = {
 
 const sampleText =
   /(?:^|\n)\s*(?:#+\s*)?(?:(?:problem|q(?:uestion)?|exercise|example|case)\s*\d+|(?:例题?|习题|题目)\s*\d+|第\s*\d+\s*题|求证|计算下列|试分析|试比较|简述)/i;
+const englishStopWords = new Set('the this that your you and are with for who can will not have from how what when would should does same both all has was'.split(' '));
 const keyText =
   /评分|解答|参考答案|判分|给分|扣分|得分|解析|适用条件|关键步骤|标准答案|rubric|mark(?:ing)? scheme|answer key|(?:^|\n)#+\s*solution|worked example/i;
 const questionHeading = /^(?:#+\s*)?(?:question|problem|exercise|题目|例题|第)\s*\d+/i;
+const problemNumber = /^[\s#*•-]*(?:question|problem|exercise|example|q|题目|例题|第)\s*#?\s*(\d+)/i;
 const headerOnly = /^(?:#+\s*)?(?:question|problem|exercise|题目|例题|第)\s*\d+题?[：:.、]?$/i;
 const evidenceRoles = [
   /评分|判分|给分|评分细则|得分|rubric|mark(?:ing)? scheme/i,
@@ -52,7 +54,7 @@ function signal(text: string, term: string) {
       : 0;
   }
   if (text.includes(term)) return term.length >= 3 ? 6 : 3;
-  const words = term.match(/[a-z][a-z\d_-]{2,}/g) ?? [];
+  const words = (term.match(/[a-z][a-z\d_-]{2,}/g) ?? []).filter(w => !englishStopWords.has(w));
   const tokens = [...words, ...Array.from(term.matchAll(/(?=([\u3400-\u9fff]{2}))/g), m => m[1]!)];
   const hits = tokens.filter(t => text.includes(t)).length;
   return hits >= 2 && hits * 2 >= tokens.length ? (3 * hits) / tokens.length : 0;
@@ -187,11 +189,13 @@ export async function groundReview(
   if (remaining.length && query) jobs.set('b:' + query, remaining);
   for (const [key, ids] of jobs) for (const hit of await index.search(key.slice(2), ids)) add(hit);
 
-  const all = [...pool.values()]
+  const hits = [...pool.values()];
+  const cases = caseQuestions(hits);
+  const all = hits
     .map(hit => {
       const text = normalized(hit.text);
       const role = materialRole(hit.sourceTitle);
-      const key = keyText.test(hit.sourceTitle + ' ' + text);
+      const key = keyText.test(hit.sourceTitle + ' ' + text) || answerMarker.test(hit.text);
       const anchored = methods.map(m =>
         m.questions.filter(
           q =>
@@ -202,7 +206,8 @@ export async function groundReview(
             containsQuestion(text, q.label),
         ),
       );
-      const example = anchored.some(a => a.length) || sampleText.test(hit.text) || (role === '题目' && !key);
+      const example = anchored.some(a => a.length) || sampleText.test(hit.text) ||
+        cases.has(hit) || (!key && role === '题目');
       const support = key || !example;
       const needsBody = headerOnly.test(hit.text.trim());
       const tail = example && (needsBody || /[：:（(=+，,]$/.test(hit.text.trim())) ? index.next(hit) : undefined;
@@ -228,6 +233,7 @@ export async function groundReview(
           (match +
             Math.min(4, signals.filter(Boolean).length - 1) +
             (explicit ? 3 : 0) +
+            (m.terms.includes(normalized(hit.text.match(/^#+\s+(.+)$/m)?.[1] ?? '')) ? 5 : 0) +
             (key ? 3 : 0) +
             (role === '讲义' ? 1 : 0)) *
           (hit.provenance && hit.provenance !== 'user' ? 0.45 : 1) *
@@ -251,11 +257,22 @@ export async function groundReview(
       };
     })
     .filter(c => c.strength.some(s => s > 0));
+  // A keyword shared by many subjects is not a reason to exchange a planned
+  // question for a shorter one from an unrelated paper.
+  for (const [i, m] of methods.entries()) {
+    if (!all.some(c => c.example && m.ids.has(c.hit.sourceId) && c.strength[i]! >= 9)) continue;
+    const localSupport = all.some(c => c.support && m.ids.has(c.hit.sourceId) && c.strength[i]! >= 9);
+    for (const c of all) {
+      if (m.ids.has(c.hit.sourceId) || c.anchored[i]!.length) continue;
+      if (c.example || (localSupport && !allowed.has(c.hit.sourceId))) c.strength[i] = 0;
+    }
+  }
   const evidence = methods.map(method => {
     const skipped = unreadable.find(h => method.terms.some(term => signal(normalized(h.text), term) >= 3));
     return {
       examples: [] as string[],
       support: [] as string[],
+      answers: [] as string[],
       contrasts: [] as string[],
       primary: false,
       ...(skipped ? { unreadable: 'S' + positions.get(skipped.sourceId) + ' 第 ' + skipped.pageNum + ' 页' } : {}),
@@ -329,6 +346,35 @@ export async function groundReview(
       if (best.support) evidence[i]!.support.push(...tags);
       for (const role of best.roles) filled[i]!.add(role);
       for (const goal of best.objectives[i]!) objectives[i]!.add(goal);
+    }
+  }
+  // Teachers often repeat one subquestion per following slide, then give
+  // its answer. Require overlap or an immediately adjacent bare answer. Keep
+  // the source/page of each answer, even if the search terms occur only in the stem.
+  for (const c of picked) {
+    if (!c.example || !c.hit.pageNum || answerMarker.test(c.hit.text)) continue;
+    const stem = fingerprint(c.hit.text);
+    let prev = c.next ?? c.hit;
+    while (remainingBudget > 0) {
+      const hit = index.next(prev);
+      if (!hit || hit.sourceId !== prev.sourceId || hit.chunkIndex <= prev.chunkIndex || !hit.pageNum) break;
+      const answer = validHit(hit);
+      const marker = answer && answerMarker.exec(answer.text);
+      if (!answer || !marker) break;
+      const number = problemNumber.exec(answer.text.slice(marker.index + marker[0].length))?.[1];
+      if (number && number !== problemNumber.exec(c.hit.text)?.[1]) break;
+      const lead = fingerprint(answerLead(answer.text));
+      if (lead ? lead.length < 8 || !stem.includes(lead) : prev !== c.hit && prev !== c.next) break;
+      const tag = formatCitationTag(positions.get(answer.sourceId)!, answer);
+      const already = selected.some(s => s.sourceId === answer.sourceId && s.chunkIndex === answer.chunkIndex);
+      if (!already && !take(answer)) break;
+      for (const [i, strength] of c.strength.entries()) {
+        if (!strength) continue;
+        const { support, answers } = evidence[i]!;
+        if (!support.includes(tag)) support.push(tag);
+        if (!answers.includes(tag)) answers.push(tag);
+      }
+      prev = answer;
     }
   }
   return { ...renderExcerpts(sources, selected, budget, jobs.size > 0), evidence };

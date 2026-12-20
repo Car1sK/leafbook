@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { BookSource } from '../types.js';
 import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
+import { buildChunksForSource } from './source-chunks.js';
 import { withoutReferences } from './source-text.js';
 
 export type ReviewSource = Pick<BookSource, 'title'> &
@@ -31,6 +32,34 @@ const logistics =
   /^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|联系方式|开卷|闭卷|exam (?:date|time|format)|duration|location|instructor|date|room|office hours)\b|^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|总分|满分|分值)/i;
 const question =
   /^(?:#+\s*)?(?:(?:problem|question|exercise|example|case|q)\s*[\d一二三四五六七八九十]+(?:[.:-]|\b)|(?:第\s*)?[\d一二三四五六七八九十]+\s*题|(?:例题?|习题|题目)\s*\d+)/i;
+
+// Slide decks often give an unnumbered situation followed by a few questions.
+// A rhetorical heading and a numbered list of instructions are not a problem.
+export const answerMarker = /^[ \t>#*•-]*(?:参考答案|答案|解析|解答|answers?|solutions?)\s*(?:[：:]|$)/im;
+
+export function answerLead(text: string) {
+  return normalized(text.split(answerMarker, 1)[0]!.replace(/^\s*(?:[-•]|[a-z][.)])\s*/i, ''));
+}
+
+function isCaseQuestion(prompt: string) {
+  return /[?？]|(?:请|试)(?:求|判断|分析|说明|计算)|\b(?:calculate|determine|compute|decide whether)\b/i.test(prompt) &&
+    /(?:案例|例题|情境|假设|已知|某(?:公司|人|企业|实验|学校|工厂)|给定)|\b(?:example|case study|suppose|assume|given|imagine|you (?:are|have|learn)|a firm)\b/i.test(prompt);
+}
+
+// The same question can be followed by several answer slides, each repeating
+// a subquestion. An independent case with an answer on the same page still counts.
+export function caseQuestions<T extends { text: string; chunkIndex: number; sourceId?: string }>(chunks: T[]) {
+  const previous = new Map<string, string>();
+  const cases = new Set<T>();
+  for (const chunk of [...chunks].sort((a, b) => a.chunkIndex - b.chunkIndex)) {
+    const id = chunk.sourceId ?? '';
+    const prompt = answerLead(chunk.text);
+    if (!prompt || (answerMarker.test(chunk.text) && previous.get(id)?.includes(prompt))) continue;
+    previous.set(id, prompt);
+    if (isCaseQuestion(prompt)) cases.add(chunk);
+  }
+  return cases;
+}
 
 export function materialRole(title: string): Role {
   return scopeTitle.test(title) ? '范围' : exercises.test(title) ? '题目' : classes.test(title) ? '讲义' : '参考';
@@ -155,7 +184,7 @@ export function containsQuestion(text: string, label: string) {
   return false;
 }
 
-function stems(text: string, n: number, full: boolean) {
+function stems(text: string, n: number, full: boolean, slides: boolean) {
   const lines = text.split(/\r?\n/);
   const items: {
     code: string;
@@ -165,6 +194,13 @@ function stems(text: string, n: number, full: boolean) {
     pageNum?: number;
     lineStart?: number;
   }[] = [];
+  const cases = new Map<number, string>();
+  if (slides && full) {
+    for (const chunk of caseQuestions(buildChunksForSource(text))) {
+      if (!chunk.pageNum || !chunk.lineStart) continue;
+      if (!chunk.text.split('\n').some(line => question.test(line.trim()))) cases.set(chunk.lineStart, chunk.text.split(answerMarker, 1)[0]!);
+    }
+  }
   let page: number | undefined;
   for (const [i, raw] of lines.entries()) {
     const marker = raw.match(/<!--\s*page:(\d+)\s*-->/);
@@ -178,10 +214,8 @@ function stems(text: string, n: number, full: boolean) {
       .replace(/^p\.\d+\s+/, '')
       .replace(/^#+\s*/, '')
       .trim();
-    const label = question
-      .exec(line)?.[0]
-      ?.trim()
-      .replace(/[.:-]$/, '');
+    const scenario = cases.get(i + 1);
+    const label = scenario ? line.slice(0, 72).trim() : question.exec(line)?.[0]?.trim().replace(/[.:-]$/, '');
     if (!label) continue;
     const next = lines[i + 1]?.trim() ?? '';
     const extra = next && !question.test(next) && !next.startsWith('<!--') ? ' ' + next : '';
@@ -189,7 +223,7 @@ function stems(text: string, n: number, full: boolean) {
       code: 'S' + n + 'Q' + (items.length + 1),
       label,
       position: page ? 'p.' + page : '',
-      excerpt: (line + extra).slice(0, 180),
+      excerpt: scenario ? scenario.replace(/\s+/g, ' ').slice(0, 320) : (line + extra).slice(0, 180),
       ...(page ? { pageNum: page } : {}),
       ...(full ? { lineStart: i + 1 } : {}),
     });
@@ -223,19 +257,21 @@ export function reviewInventory(input: ReviewRequest) {
       (role === '范围' ||
         scopeMarker.test(body) ||
         /不考|不会考|不计入考试|(?:excluded|not included|not on) (?:in |from )?(?:the )?(?:exam|test)/i.test(body));
+    const slides = source.meta?.docFormat === 'pptx' || role === '讲义';
     const questions =
-      role === '题目' || isScope || named.has(n) || source.meta?.hasExercises
+      slides || role === '题目' || isScope || named.has(n) || source.meta?.hasExercises
         ? stems(
             source.reviewExcerpt ? body + '\n' + (source.meta?.skeletonSummary ?? '') : body,
             n,
             source.content !== undefined,
+            slides,
           )
         : [];
     const skeleton = source.meta?.skeletonSummary ?? '';
     const summary = alias
       ? 'S' + n + ' 与 S' + alias + ' 内容相同，合并取材。'
       : questions.length
-        ? questions.map(q => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')).join('\n')
+        ? [...questions.map(q => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')), ...(slides && skeleton ? [skeleton] : [])].join('\n')
         : skeleton || body.slice(0, 2000);
     return {
       n,

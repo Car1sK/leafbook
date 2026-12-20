@@ -1,5 +1,7 @@
 import type { Book } from '../types.js';
 
+export const reviewAudience = '默认读者是零基础，想尽快学会独立应对这类考题。不能假定读者已经看过原题、记得术语或懂公式。只在解题需要时补基础，先用题中具体的人、事、数量解释，再给术语。省去重复和背景铺陈，不能省掉把条件连到结论的关键一步。';
+
 export function focusDirectiveInstructions(book: Pick<Book, 'focusDirective'>): string[] {
   if (!book.focusDirective?.trim()) return [];
   return [

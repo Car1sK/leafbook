@@ -18,7 +18,7 @@
 - **Independent quiz verification:** newly generated quizzes are solved independently before grading; when the answer key and explanation conflict, grading pauses automatically so you can inspect the source, confirm the answer manually, or regenerate that single question while preserving previous versions and attempts.
 - **Three study modes**
   - **Deep Study:** plans a chapter outline and unfolds section by section with side Q&A, recall checks, and spaced repetition.
-  - **Exam Review:** organizes syllabi, slides, and past papers by problem type with a scope-to-citation tracker; pauses long-term review queues during exam prep.
+  - **Exam Review** · Groups problems by how to solve them. Each lesson assumes no prior knowledge, explains the problem and why the method works, then shows what to write on the exam. Track coverage in the sidebar. Long-term review pauses during exam prep.
   - **Quick Lookup:** answers focused questions in one pass, with on-demand source and derivation checks.
 - **Math, isolated diagrams & clean themes:** LaTeX rendering across lessons, quizzes, and review cards; structural diagrams rendered in an isolated sandbox; three built-in appearances (**Warm Light**, **Dark**, and **Pure White**).
 

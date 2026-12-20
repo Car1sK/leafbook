@@ -68,7 +68,7 @@ it('复习审校只查四类硬伤，按原题分别核对计算、边界、引�
   expect(send).toHaveBeenCalledTimes(1);
   const { instructions } = send.mock.calls[0]![0];
   for (const rule of [
-    '自行复算', '寻找反证', '推导', '正负号', '不等号', '明确否定', '套话',
+    '自行复算', '寻找反证', '推导', '正负号', '不等号', '明确否定', '套话', '零基础', '漏答',
     '反面例子', '对照题', '题面残缺', '截短', '只能判 uncertain', '不输出思维过程', '不改写',
   ]) expect(instructions).toContain(rule);
 });

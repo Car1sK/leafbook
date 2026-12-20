@@ -2,6 +2,9 @@
 
 ## 尚未发布 · Unreleased
 
+- 复习档按零基础讲题。先读懂题目、理解原理，再逐问看卷面答案。改进课件中无编号例题和后续答案页的匹配。已生成的讲解保持原样。
+- Exam Review now walks beginners through the question and reasoning before giving an exam-ready answer. It pairs unnumbered slide problems with their solution pages and preserves existing lessons.
+
 - 导入 PPTX 后可在「原文与源码」侧栏查看幻灯片、按引用跳转、缩放和下载原件。旧课件可直接补选原件，保留已有引用和笔记。
 - View PPTX slides from inline citations, zoom in, and download the local original. Reattach files to older imports from the sidebar without losing citations or notes.
 

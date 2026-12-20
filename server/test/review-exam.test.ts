@@ -274,9 +274,26 @@ const historyPlan = JSON.stringify({
   ],
 });
 const reliable =
-  '### 证据可靠性\n**判断** 出现晚年回忆时，成文与事发相隔较久，须防记忆偏差。[S2:p5]\n**作答** 先标明两件事的日期，再寻找同期记录交叉核对。\n**示范** 材料是晚年回忆录，细节可能失真，需以同期日记核对再下结论。[S1:p2]\n**易错** 成文晚不等于记载全错。';
+  '### 证据可靠性\n**题目** 仅凭一份回忆录，能判断其中叙述的事情可靠吗？[S1:p2]\n**怎么想** 回忆录靠记忆写成。先标明事情和写作的日期，隔得越久越容易记错。用同期记录交叉核对，意思是找当时留下的独立记录来比对。[S2:p5]\n**卷面答案** 回忆录可能有记忆偏差，需核对成文时间，再用同期记录验证具体细节。';
 const stance =
-  '### 立场比较\n**判断** 证词相互矛盾时，利益关系可能影响叙述角度。[S2:p6]\n**作答** 分别指出两位证人的利益，再联系各自省略的细节对比。\n**示范** 两份证词一方获益，一方受损，因此对同一措施的评价不同。[S1:p3]\n**易错** 只列观点差异却没说明动机。';
+  '### 立场比较\n**题目** 怎么根据叙述人的立场比较两份证词？[S1:p3]\n**怎么想** 立场是叙述人看这件事的角度。先看他会得到或失去什么，就能解释他为什么强调某些细节。[S2:p6]\n**卷面答案** 分别指出两人的利益关系，用材料中的细节说明叙述角度有何不同。';
+
+it.each([
+  ['只剩抽象步骤', '### 证据可靠性\n**判断** 评估材料时先判断类型。[S2:p5]\n**作答** 确认问题和思路再进行分析。\n**示范** 回忆录可能有记忆偏差，核实后使用。[S1:p2]\n**易错** 注意分辨。'],
+  ['把真题误写成自拟', reliable.replace('**题目** ', '**题目** 自拟。')],
+  ['没有解释原理', reliable.replace(/\*\*怎么想\*\*.+/, '**怎么想** 和答案一样。[S2:p5]')],
+])('复习按零基础讲清原题和原理再落笔，%s 只补当前题', async (_name, bad) => {
+  await exercise([historyPlan, bad + '\n\n' + stance, reliable], async ({ post, prompts }) => {
+    const { book } = await post('/generate-outline', historyInput);
+    const done = (await post('/' + book.id + '/chapters/' + book.chapters[0].id + '/generate')).at(-1);
+    expect(prompts[1]).toContain('零基础');
+    expect(prompts[1]).toMatch(/\*\*题目\*\*[\s\S]+\*\*怎么想\*\*[\s\S]+\*\*卷面答案\*\*/);
+    expect(prompts[1]).toContain('逐问');
+    expect(prompts[1]).not.toContain('作答步骤列出骨架');
+    expect(prompts).toHaveLength(3);
+    expect(done).toMatchObject({ type: 'done', node: { content: reliable + '\n\n' + stance } });
+  });
+});
 
 it('一类题一次读完，只有引用但没有方法的段落须定向补讲，已通过的段落原样保留', async () => {
   const hollow = '### 立场比较\n本节很重要，详见材料。[S1:p3] [S2:p6]';
@@ -290,7 +307,7 @@ it('一类题一次读完，只有引用但没有方法的段落须定向补讲�
     expect(prompts[2]).toContain('只修正');
     const done = events.at(-1);
     expect(done).toMatchObject({ type: 'done', node: { content: reliable + '\n\n' + stance, status: 'ready' } });
-    expect(done.node.citations.map((c: any) => c.tag)).toEqual(['S2:p5', 'S1:p2', 'S2:p6', 'S1:p3']);
+    expect(done.node.citations.map((c: any) => c.tag)).toEqual(['S1:p2', 'S2:p5', 'S1:p3', 'S2:p6']);
     const saved = (await store.getBook(book.id))!.chapters[0]!;
     expect(saved.outline!.parts).toHaveLength(1);
     expect(saved.nodes[saved.rootNodeId!]!.content).toBe(done.node.content);
@@ -391,7 +408,7 @@ it('当只有方法依据时可用明确自拟的示范，来源只标在方法�
     chapters: [{ title: '论点举证', methods: [{ name: '寻找旁证', queries: ['独立证据'], sourceRefs: ['S1'] }] }],
   });
   const passage =
-    '### 寻找旁证\n**判断** 单一叙述可能有立场偏差。[S1:L1]\n**作答** 另找独立证据，比对时间与地点。\n**示范** 自拟。以两份独立的账本核对一笔交易的时间。\n**易错** 抄录件并非独立证据。';
+    '### 寻找旁证\n**题目** 自拟。一份旧账写了交易日期，再找到一份抄件，就能证明日期正确吗？\n**怎么想** 抄件会把原账的错误一并抄走。独立证据指不依赖原账、另有人留下的记录。[S1:L1]\n**卷面答案** 不能。抄件依赖原件，需另找独立记录核对交易日期。';
   await exercise([guide, passage], async ({ post, prompts }) => {
     const { book } = await post('/generate-outline', {
       title: '史料分析',
@@ -435,7 +452,7 @@ const conditionPlan = JSON.stringify({
 });
 it('同类题共用讲解，差一个等号的原题仍能在同一考法中对照，不能只选第一例', async () => {
   const one =
-    '### 判断是否保留等号\n**判断** “不小于”含等号，“大于”不含等号。[S3:p10]\n**作答** 条件成立就把右端点向左收窄。\n**示范** 不小于 6 时保留所有等于 6 的位置。[S2:p4]\n**易错** 遇到重复项不立即返回。';
+    '### 判断是否保留等号\n**题目** 查找第一个不小于 6 的数，碰到 6 能跳过吗？[S2:p4]\n**怎么想** 不小于就是可以相等，跳过会漏掉最早出现的 6。[S3:p10]\n**卷面答案** 不小于 6 时保留所有等于 6 的位置。[S2:p4]';
   const both = one.replace('位置。[S2:p4]', '位置。[S2:p4] 改为严格大于 6 时跳过所有等于 6 的位置。[S2:p5]');
   await exercise([conditionPlan, one, both], async ({ store, prompts, post }) => {
     const { book } = await post('/generate-outline', conditions);
@@ -569,7 +586,7 @@ it('标签虽然真实，示范却偷换了整道题的输入，不能靠引用�
     ],
   });
   const wrong =
-    '### 求中位数\n**判断** 排序后取中间位置。\n**作答** 先排好序，再找正中间的那个数。\n**示范** 这道题给出 [7, 8, 9]，中位数是 8。[S1:p2]\n**易错** 不要直接选第一个。';
+    '### 求中位数\n**题目** 给出数组 [7, 8, 9]，求中位数。[S1:p2]\n**怎么想** 中位数是把数据按大小排好后位于正中间的数。三个数已排好序，所以找第二个。\n**卷面答案** 中间位置是第二位，中位数是 8。';
   await exercise([plan, wrong, wrong], async ({ post, prompts }) => {
     const { book } = await post('/generate-outline', {
       title: '统计',
@@ -785,6 +802,109 @@ it.each([
   expect(inv.excluded.map(x => x.label)).toEqual([excluded]);
 });
 
+it('同题两问有不同答案页时，防止漏掉第二问或只引用第一问', async () => {
+  const src = { ...material('Lecture 1', [
+    '<!-- page:1 -->', '## 案例', '已知每小时能加工 2 件。做两小时能做几件？若每小时能加工 3 件呢？',
+    '<!-- page:2 -->', '做两小时能做几件？', '答案：每小时 2 件，共 4 件。',
+    '<!-- page:3 -->', '若每小时能加工 3 件呢？', '答案：每小时 3 件，共 6 件。',
+  ].join('\n')), meta: { docFormat: 'pptx', slideCount: 3, pageCount: 3 } };
+  const plan = JSON.stringify({ chapters:[{title:'加工',methods:[{name:'计算产量', queries:['每小时'], sourceRefs:['S1'], questions:['S1Q1']}]}] });
+  const draft = '### 计算产量\n**题目** 每小时加工 2 件，两小时能产多少件？改为每小时 3 件呢？[S1:p1]\n**怎么想** 两小时是两个一小时，所以把每小时件数加两次。[S1:p2]\n**卷面答案** 第一问共 4 件。';
+  const fixed = draft + '第二问共 6 件。[S1:p3]';
+  await exercise([plan,draft,fixed], async ({ post, prompts }) => {
+    const {book} = await post('/generate-outline', {title:'备考',learningMode:'review',sources:[src]});
+    const done = (await post('/' + book.id + '/chapters/' + book.chapters[0].id + '/generate')).at(-1);
+    expect(prompts[1]).toContain('与本题接续的答案页：[S1:p2] [S1:p3]');
+    expect(prompts[2]).toContain('补上对应的解释与答案页引用');
+    expect(done).toMatchObject({type:'done',node:{content:fixed}});
+  });
+});
+
+it('同页给出答案的无编号题保留为真题，下一页标了不同题号的答案不能串题', async () => {
+  const slides = { ...material('Lecture', [
+    '<!-- page:1 -->', 'Given an ordered list of [2, 4, 6], what is its median?', 'Answer: 4.',
+    '<!-- page:2 -->', '## Question 1', 'For [1, 3, 5], calculate the total.',
+    '<!-- page:3 -->', 'Answer: Question 2. A triangle has three sides.',
+  ].join('\n')), meta: { docFormat: 'pptx' as const, slideCount: 3 } };
+  const inventory = reviewInventory({ title: '计算', sources: [slides] });
+  expect(inventory.entries[0]!.questions.map(q => q.pageNum)).toEqual([1, 2]);
+  await exercise([], async ({ store }) => {
+    const book = await store.createBook({
+      title: '计算', learningMode: 'review', overview: '', sources: [slides],
+      chapters: [{ title: '统计量', summary: '', keyConcepts: [], sourceRefs: ['S1'],
+        review: { scopeSourceIds: [], excluded: [], methods: [
+          { name:'找中位数', queries:['median'], sourceIds:['S1'], scope:[] },
+          { name:'求和', queries:['Question 1'], sourceIds:['S1'], scope:[] },
+        ] } }],
+    });
+    const ch = book.chapters[0]!;
+    const g = await store.groundSources(book, ch.title, 18000, ch.sourceRefs, '', ch.outline?.review);
+    expect(g.evidence![0]).toMatchObject({ examples:['S1:p1'], support:['S1:p1'] });
+    expect(g.evidence![1]).toMatchObject({ examples:['S1:p2'], support:[], answers:[] });
+    expect(g.promptText).not.toContain('triangle');
+  });
+});
+
+it('有完整原理时数字或选项可以单独作为卷面答案，不能误删整道题', async () => {
+  const plan = JSON.stringify({ chapters: [{ title:'求和', methods:[{name:'求和', queries:['Question 1'], sourceRefs:['S1']}] }] });
+  const lesson = '### 求和\n**题目** 计算 1 + 2 的值，只填结果。[S1:p1]\n**怎么想** 加法就是把两份合在一起，从 1 开始再数两次就到 3。\n**卷面答案** 3';
+  await exercise([plan,lesson], async ({ post }) => {
+    const { book } = await post('/generate-outline', { title:'求和', learningMode:'review',
+      sources:[material('试卷','<!-- page:1 -->\n## Question 1\n计算 1 + 2 的值，只填结果。')] });
+    const done = (await post('/' + book.id + '/chapters/' + book.chapters[0].id + '/generate')).at(-1);
+    expect(done).toMatchObject({ type:'done', node:{content:lesson} });
+  });
+});
+
+it('课件没有题号时按情境找回题干和后续各问解答，不用其他试卷里的同名概念顶替原题', async () => {
+  const slides = {
+    ...material('Lecture 1', [
+      '<!-- page:1 -->', '## Scheduling: example',
+      'You have only one afternoon to run an experiment. You have already reserved the lab.',
+      '- You learn that a calibration is required. Should this affect your lab reservation?',
+      '- Suppose instead that the lab closes early. Should you keep the reservation?',
+      '<!-- page:2 -->', '- You learn that a calibration is required. Should this affect your lab reservation?',
+      '  - Answer: Allow an extra hour to calibrate.',
+      '<!-- page:3 -->', 'b. Suppose instead that the lab closes early. Should you keep the reservation?',
+      'Answer: Reschedule for the next morning.',
+      '<!-- page:4 -->', '## Capacity', 'Suppose two machines have 3 and 5 jobs.',
+      '- Assume each job takes one hour. Would you switch a job to the other machine? Why?',
+      '<!-- page:5 -->', 'Answer:', '- This situation is not at capacity. Both machines can finish within four hours.',
+      '<!-- page:6 -->', '## Example 2', 'A bus has a capacity of 40. How many seats are empty?',
+      '<!-- page:7 -->', '## 课堂案例', '某实验只有两份样本，若损坏一份，应该如何调整实验方案？',
+      '<!-- page:8 -->', '参考答案：保留完好的样本，重新取样后再做对照。',
+      '<!-- page:9 -->', '为什么检验很重要？', '1. 明确目标。', '2. 确定步骤。',
+    ].join('\n')), origin: 'lab.pptx', meta: { docFormat: 'pptx' as const, slideCount: 9 },
+  };
+  const sources = [slides, material('样卷', '## Question 8\nWhat is the capacity of a water tank?')];
+  const methods = [
+    { name: '安排时间', queries: ['Scheduling: example', 'calibration', 'already reserved'], sourceIds: ['S1'], scope: [] },
+    { name: '平衡任务', queries: ['Capacity', 'This situation is not at capacity', 'both machines can finish within four hours'], sourceIds: ['S1'], scope: [] },
+    { name: '重新取样', queries: ['两份样本'], sourceIds: ['S1'], scope: [] },
+  ];
+  await exercise([], async ({ store }) => {
+    const book = await store.createBook({ title: '实验复习', learningMode: 'review', overview: '', sources,
+      chapters: [{ title: '实验问题', summary: '', keyConcepts: [], sourceRefs: ['S1'],
+        review: { scopeSourceIds: [], excluded: [], methods } }] });
+    const chapter = book.chapters[0]!;
+    const g = await store.groundSources(book, chapter.title, 18000, chapter.sourceRefs, '', chapter.outline?.review);
+    const [first, second, third] = g.evidence!;
+    expect(first!.examples).toEqual(['S1:p1']);
+    expect(first!.support.sort()).toEqual(['S1:p2', 'S1:p3']);
+    expect(first!.answers).toEqual(['S1:p2', 'S1:p3']);
+    expect(second!.examples).toEqual(['S1:p4']);
+    expect(second!.support).toEqual(['S1:p5']);
+    expect(third!.examples).toEqual(['S1:p7']);
+    expect(third!.support).toEqual(['S1:p8']);
+    expect(g.promptText).not.toMatch(/water tank|seats are empty/);
+    expect(g.promptText).toContain('Reschedule for the next morning');
+  });
+  const inventory = reviewInventory({ title: '实验复习', sources });
+  const questions = inventory.entries[0]!.questions;
+  expect(questions.map(q => q.pageNum)).toEqual([1, 4, 6, 7]);
+  expect(questions[0]!.excerpt).toContain('Should this');
+});
+
 it('讲义带编号步骤和设问仍属于依据，同一合卷可以凭原题号和页码定位', async () => {
   const src = material(
     '考试范围和练习',
@@ -862,7 +982,7 @@ it('切换到深学后明确重生成会换掉旧复习模板，失败却不能�
 it('讲解内的子标题和行内加粗不改变考法分段', async () => {
   const full = reliable
     .replace('先标明', '先**判断**材料性质，再标明')
-    .replace('**易错**', '#### 注意年代\n**易错**');
+    .replace('**卷面答案**', '#### 注意年代\n**卷面答案**');
   await exercise([historyPlan, full + '\n\n' + stance], async ({ post, prompts }) => {
     const { book } = await post('/generate-outline', historyInput);
     const result = (await post('/' + book.id + '/chapters/' + book.chapters[0].id + '/generate')).at(-1);

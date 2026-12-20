@@ -107,7 +107,7 @@ export function QuizConflictPanel({
 
 const labels = {
   clear: '核对未发现明确冲突',
-  corrected: '已局部修正',
+  corrected: '已改写，仍需核对',
   deduction: '仅核对了文内推导',
   conflict: '需要核对',
   uncertain: '依据不足',
@@ -160,7 +160,7 @@ export function LessonChecks({ context, streaming }: { context: QuizPersistenceC
         </span>
       )}
       {notes.map((n, i) => (
-        <div key={i} className={n.status === 'corrected' || n.status === 'deduction' ? '' : 'lesson-check__warn'}>
+        <div key={i} className={n.status === 'deduction' ? '' : 'lesson-check__warn'}>
           {n.name} · {labels[n.status]}
           {n.reason ? '。' + n.reason : ''}
         </div>

@@ -279,10 +279,9 @@ it('只重出指定一题并再次盲解，不改变其他正文、引用和同�
 
 const lesson = [
   '### 平均数',
-  '**判断** 数据可以等权相加。[S1:L1]',
-  '**作答** 先加总，然后除以实际的观测次数。',
-  '**示范** 自拟。三个观测值的总和为 12，12 ÷ 3 = 4。',
-  '**易错** 注意分母要用样本数。',
+  '**题目** 自拟。三次观测值的总和为 12，平均数是多少？',
+  '**怎么想** 平均数表示把总量平均分给每一次观测。三次同等重要，所以把总和分成三份。[S1:L1]',
+  '**卷面答案** 平均数等于总和除以观测次数，12 ÷ 3 = 4。',
 ].join('\n');
 function judgement(p: StreamTextParams, status: string, reason = '已重新计算。') {
   const { items } = JSON.parse(p.messages[0]!.content);
@@ -326,6 +325,24 @@ it.each(['uncertain', 'bad-json', 'outage', 'clear'])('摘录不足或服务失�
       expect(done.node.quality.review[0].status).toBe(
         ['uncertain', 'clear'].includes(status) ? status : 'unverified',
       );
+    },
+    'review',
+  );
+});
+it.each(['删成缺口', '只换措辞'])('补稿%s不能解除原题的核对提示', async kind => {
+  const wrong = lesson.replace('12 ÷ 3 = 4', '平均数应为 6');
+  const edit = kind === '删成缺口'
+    ? '### 平均数\n**材料缺口** 资料里没有说明如何计算平均数，请核对原始材料。'
+    : wrong.replace('应为 6', '所以是 6');
+  await scenario(
+    (p, i) => i === 0 ? wrong : i === 1 ? judgement(p, 'conflict', '总和除以三应为四。') : edit,
+    async ({ post, path, calls }) => {
+      const done = (await post(path + '/generate')).at(-1);
+      expect(calls).toHaveLength(3);
+      expect(done.node.content).toContain('三次观测值');
+      const note = done.node.quality.review[0];
+      expect(note.reason).toContain('总和除以三应为四');
+      if (kind === '删成缺口') expect(note.status).toBe('conflict');
     },
     'review',
   );
@@ -476,7 +493,7 @@ it('合成混合输出同时含复习正文和小测时，额外请求总计最�
     (p, i) => {
       if (i === 0) return draft;
       if (i === 1) return judgement(p, 'conflict', '方法有误');
-      if (i === 2) return draft.replace('等权相加', '在同一尺度上等权相加');
+      if (i === 2) return draft.replace('三次同等重要', '三次采用同一尺度且同等重要');
       return choices(p, [0]);
     },
     async ({ post, path, calls }) => {

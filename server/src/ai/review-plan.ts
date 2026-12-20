@@ -1,5 +1,5 @@
 import { MAX_CHAPTERS_PER_BOOK } from '../source-limits.js';
-import { focusDirectiveInstructions } from './instructions.js';
+import { focusDirectiveInstructions, reviewAudience } from './instructions.js';
 import type {
   Book,
   Chapter,
@@ -19,6 +19,7 @@ import {
 } from './review-materials.js';
 
 export const reviewOutlineRule = [
+  reviewAudience,
   '复习档以解决考试任务为主线。按考场上需要作出的判断、写出的解题步骤或论证组织，章数由考试内容决定，不设最低章数，不按课次、文件数、时间或字数凑篇幅。',
   '同一解法的原题、变式、背景理论合讲。数字、正负号或边界改变可能让方法失效，须分别保留判据与切换条件。只有条件变化导致方法、适用条件或得分步骤实质不同才另列考法。能用一道题串起的步骤不要拆章。',
   '读者明确限定优先，其次是教师给出的考试范围和排除项，再参考原题、样卷、评分细则与讲义。教材只补解题真正需要的理由。没有明确范围时标为据资料归纳，不能声称必考或猜分值。',
@@ -33,7 +34,7 @@ export function buildReviewOutlinePrompt(input: ReviewRequest, inventory: Review
     '只规划，不在标题、摘要和考法名中提前解题。title 只写简短题型。summary 一句话交代作答目标。methods.name 只用一条简短动宾短语（如“用同期记录交叉核对”），不超过24字，不列步骤、数字或材料编号。不要照搬教材目录。把同一方法的相似题并入一项，保留真正不同的判别点。沉默的资料不能当作排除依据。',
     '核对每个 K 编号，放入对应的 methods.scope。明确排除的内容不得变成教学任务。有多个范围条目时允许一章覆盖多个，不要漏项，也不要添加范围之外的章。没有 K 编号则 scope 留空。',
     '每个 methods.queries 写能找回实际证据的原文关键词、题号或判别短语，优先沿用材料原语言。sourceRefs 列实际用来做示范或给依据的资料编号，范围说明单独处理。读者点名的样卷与解题讲义优先，重复件只选一份。不得虚构资料或页码。',
-    '有编号的题目用 questions 记录本项全部相关的 S数字Q数字 题号索引，只能选下面实际列出的编号。若条件、边界、立场或所求发生变化而需要对照，contrast 记录那道对照题。只换数且判据不变时不要重复示范。没有提供题号就留空。不要把编号写进标题或摘要。',
+    '用 questions 记录本项相关的 S数字Q数字 题目索引，包括没有印刷题号的课件情境题，只能选下面实际列出的编号。若条件、边界、立场或所求发生变化而需要对照，contrast 记录那道对照题。只换数且判据不变时不要重复示范。没有提供索引就留空。不要把编号写进标题或摘要。',
     '只输出一个严格合法的 JSON 对象，标题和概要用简体中文。不可照抄示例占位内容。',
     '{"overview":"交代范围依据与应试主线，说明冲突或缺少的材料","chapters":[{"title":"题型与解题任务","summary":"这类题如何判断和得分","sourceRefs":["S1"],"methods":[{"name":"可直接用于作答的具体方法","scope":["K1"],"queries":["原文术语","Question 2"],"questions":["S1Q1","S1Q2"],"contrast":"S1Q2","sourceRefs":["S1"]}]}]}',
   ].join('\n');

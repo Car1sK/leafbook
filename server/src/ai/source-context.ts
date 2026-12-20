@@ -316,7 +316,7 @@ export interface GroundedSourceContext {
   usedFts: boolean;
   excerptChars?: number;
   /** The tags actually sent per task. Scope-only material cannot substantiate a worked example. */
-  evidence?: Array<{examples:string[]; support:string[]; contrasts?:string[]; unreadable?:string}>;
+  evidence?: Array<{examples:string[]; support:string[]; answers?:string[]; contrasts?:string[]; unreadable?:string}>;
 }
 
 function buildCompactSourceToc(number: (s: ContextSource) => number, sources: ContextSource[], budget: number): string {

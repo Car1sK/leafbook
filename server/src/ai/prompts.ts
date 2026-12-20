@@ -4,7 +4,7 @@ import {
   collectMasteredConcepts,
   type GroundedSourceContext,
 } from './source-context.js';
-import { focusDirectiveInstructions } from './instructions.js';
+import { focusDirectiveInstructions, reviewAudience } from './instructions.js';
 import { reviewLesson, type ReviewLesson } from './review-lesson.js';
 import { reviewInventory, type ReviewInventory } from './review-materials.js';
 import { buildReviewOutlinePrompt, compileReviewPlan, reviewOutlineRule } from './review-plan.js';
@@ -49,7 +49,8 @@ export function formatReferenceAnchorsBlock(anchors?: BookReferenceAnchor[]): st
 function learningInstructions(book: Pick<Book, 'learningMode' | 'focusDirective'>): string[] {
   const lines = focusDirectiveInstructions(book);
   if (book.learningMode === 'review') lines.push(
-    '复习档聚焦考场作答。先写什么时候用什么方法、为什么，再列必要步骤、示范和一个易错分界。相同方法不再复述。按需给出符号定义、量纲、适用条件及推导。读者要比较多篇论文时才横向对比方法与结论。',
+    reviewAudience,
+    '复习讲题先用中文还原原题情境、关键条件和每一问，再结合题目解释原理，逐问说明为什么这样解，最后给可直接写到卷面的答案。条件改变时说明做法如何调整。计算题解释符号、单位和量纲。读者要求论文对比时横向对比研究问题、证据和方法。',
     '推导所需的课外前置知识单独放入引用块「> **背景补充（非材料内容）**」，块中不贴引用标签。核心概念用 [[术语]] 标记。',
     '按题号精讲时，先核对本轮摘录内的题号、子题、原始页码和指定的考试范围，依次讲解出现的原题。若提纲与实际题面冲突，以原题为准。摘录未覆盖的内容只能说明本轮暂未取到，不可据此断言原件缺页，也不要把自拟题当作原题。',
     '优先从上传的讲义或样卷选代表题，在正文给出处、完整解题步骤与答案。材料没给标准答案时注明参考解法。自拟示范要标明自拟。只有读者主动要求练习时才另出检测卡。',
@@ -660,7 +661,7 @@ export function buildChapterLecturePrompt(
     '1. 紧扣本章在全书目录中的定位：前序章节内容只需自然承接不重复展开，后续章节内容留出钩子不越界抢讲。',
     mode === 'fast'
       ? '2. 速查档结构：开头 2-3 句先给核心结论/心智模型，随后用精炼要点、对比表和可直接运行的规范代码块（带语言标识，公式用 $...$ 或 $$...$$）直击重点，减少铺垫故事。'
-      : mode === 'review' ? '按题型识别、作答步骤、示范和易错条件组织正文。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，不堆砌长段落墙），用 ### 小标题、贴切的例子、对比表格或规范代码块（带语言标识如 ```gdscript / ```python，数学公式用 $...$ 或 $$...$$）把当前这 1 节真正讲透。',
+      : mode === 'review' ? '讲题按题目、怎么想、卷面答案的顺序展开，先讲懂再给作答。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，不堆砌长段落墙），用 ### 小标题、贴切的例子、对比表格或规范代码块（带语言标识如 ```gdscript / ```python，数学公式用 $...$ 或 $$...$$）把当前这 1 节真正讲透。',
     '3. 可点击核心术语标记：在正文中挑出 3 到 6 个最值得读者继续追问深挖的关键术语，仅在每个术语**第一次出现**时用双中括号包裹，例如 [[香农熵]]、[[马尔可夫性质]]。要求：',
     '   - 每个小节最多标注 2-3 个真正关键的术语，不要把普通词标满屏幕；',
     '   - 切勿在代码块、学习卡片或数学公式内部使用 [[...]]。',
@@ -1031,7 +1032,7 @@ export function buildChapterPartPrompt(params: {
     `1. 严格聚焦本节目标（${part.goal}）：前序已讲过的内容自然承接不重讲，后续待讲小节的内容**绝不越界抢讲**${isLast ? '；本节是本章最后一节，结尾可用 2-3 句做全章收束总结。' : '；本节讲透即可，结尾留出自然过渡，让读者消化后点击「继续下一节」。'}`,
     mode === 'fast'
       ? '2. 速查档节奏：高信息密度，直给核心结论、对比表与可运行代码。'
-      : mode === 'review' ? '按题型识别、作答步骤、示范和易错条件组织正文。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，篇幅通常控制在 700-1300 字），用 ### 小标题、贴切例子、对比表或规范代码块（标明语言，公式用 $...$ 或 $$...$$）把这一个核心目标真正讲透。',
+      : mode === 'review' ? '讲题按题目、怎么想、卷面答案的顺序展开，先讲懂再给作答。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，篇幅通常控制在 700-1300 字），用 ### 小标题、贴切例子、对比表或规范代码块（标明语言，公式用 $...$ 或 $$...$$）把这一个核心目标真正讲透。',
     '3. 可点击核心术语标记：挑出 3 到 6 个本节最值得深挖的关键术语，仅在首次出现时用 [[术语名]] 标注（不要在代码块、学习卡片或数学公式内标注）。',
     `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : isFirst || isLast ? LEARNING_CARDS_GUIDANCE_DEEP : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
     `5. ${CITATION_RULE}`,
@@ -1407,7 +1408,7 @@ export function buildFollowupPrompt(params: {
     chapterExcerpts(params.book, params.chapter, `${params.anchor?.quote ?? ''} ${params.question} ${params.chapter.title}`);
 
   const instructions = [
-    ...(mode === 'review' ? focusDirectiveInstructions(params.book) : learningInstructions(params.book)),
+    ...(mode === 'review' ? [reviewAudience, ...focusDirectiveInstructions(params.book)] : learningInstructions(params.book)),
     mode === 'review'
       ? '这是备考时的临时疑问。定义先用一句话说清含义，再说明在这道题里如何判断。仅在读者要求时展开推导、出练习或讲变式。原题条件缺失要说明缺口，不猜题面。'
       : '你正在陪伴读者精读一本个人知识书本，回答他在阅读过程中原地发起的子对话深挖。',
