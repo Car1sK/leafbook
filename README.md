@@ -84,7 +84,7 @@ npm start
 
 Windows 和 macOS 用户在符合上游[非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)的前提下，可单独安装公开分发的登录组件：
 
-LeafBook 0.3.5 沿用 0.3.4 登录组件。已能正常登录的用户无需重装。
+LeafBook 0.4.0 沿用 0.3.4 登录组件。已能正常登录的用户无需重装。
 
 1. 在设置中选择「ChatGPT 账号登录」，点击「下载组件」前往公开组件仓库 [Car1sK/sign-in-chatgpt-leafbook](https://github.com/Car1sK/sign-in-chatgpt-leafbook)。
 2. 在文件页点击 **Download raw file** 下载 `sign-in-chatgpt-leafbook-0.3.4.sb-login`（请勿使用 `Ctrl+S` 保存网页）。

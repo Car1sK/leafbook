@@ -1,11 +1,15 @@
 # 版本记录 · Changelog
 
-## 尚未发布 · Unreleased
+## 0.4.0 · 2026-12-21
 
 - 新增「伴学」。从粘贴的对话、文本文件或本机 Codex 会话中选择需要理解的片段，按项目保存原话、判断依据和追问。
 - 讲题优先解释影响解法的关键条件。支持交互式坐标图、无刻度示意图和划词「画图讲」，核对时检查标出的交点。
 - 可以在设置中检查 GitHub 正式版，选择官方或第三方镜像下载，按官方摘要验证安装包后手动安装。
 - Learn from selected project conversations, explore interactive diagrams, and check for stable releases with verified installer downloads.
+
+从 0.3.5 或更早版本升级，请先退出旧服务，备份书库并手动安装 0.4.0。应用内更新提醒从本版开始提供。可选的 ChatGPT 登录组件仍为 0.3.4。
+
+Users of 0.3.5 and earlier should quit LeafBook, back up their library and install 0.4.0 manually. Release notices start with this version. The optional ChatGPT sign-in component remains at 0.3.4.
 
 ## 0.3.5 · 2026-12-21
 
