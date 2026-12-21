@@ -1,0 +1,230 @@
+import { CompanionError } from '../shared/companion.js';
+import { createHash } from 'node:crypto';
+import type { Readable } from 'node:stream';
+import { startCodexReader } from './codex-read-process.js';
+
+type Message = { id: string; role: 'user' | 'assistant'; text: string };
+type Conversation = { messages: Message[]; truncated: boolean };
+type Request = (
+  method: 'initialize' | 'thread/turns/list' | 'thread/read',
+  params: object,
+) => Promise<Record<string, unknown> | null>;
+const maxTurns = 30;
+const maxChars = 100_000;
+const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
+const cancelled = '已取消读取 Codex 对话。';
+const protocolError = '无法读取这段 Codex 对话，请核对编号、更新 Codex 或直接粘贴对话。';
+
+class ReadError extends CompanionError {}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Full pages can include tool output and inline images. Limit the wire data
+// before parsing, including partial lines and notifications.
+async function* responses(stdout: Readable) {
+  let remaining = 32 * 1024 * 1024;
+  let partial = '';
+  for await (const chunk of stdout.setEncoding('utf8')) {
+    remaining -= Buffer.byteLength(chunk);
+    if (remaining < 0) throw new ReadError('这段 Codex 对话过大，请直接粘贴需要的部分。');
+    let start = 0;
+    for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+      const line = partial + chunk.slice(start, end);
+      partial = '';
+      start = end + 1;
+      if (!line.trim()) continue;
+      const reply: unknown = JSON.parse(line);
+      if (!record(reply)) throw new ReadError(protocolError);
+      if (typeof reply.method === 'string' && reply.id === undefined) continue;
+      yield reply;
+    }
+    partial += chunk.slice(start);
+  }
+}
+
+// Some older clients wrapped editor context and injected events as user text.
+const injected =
+  /^[ \t]*(?:# AGENTS\.md instructions\b|<(?:environment_context|instructions|subagent_notification|turn_aborted|user_shell_command|app_context|skill|permissions|collaboration_mode|system|developer|tool_response|tool_result)\b)/im;
+
+function inputText(part: unknown) {
+  if (!record(part) || part.type !== 'text' || typeof part.text !== 'string') return '';
+  let text = part.text;
+  if (/^\s*# (?:Context from my IDE setup|Files mentioned by the user):/i.test(text)) {
+    const marker = /^## My request(?: for Codex)?:[ \t]*\r?\n?/im.exec(text);
+    if (!marker) return '';
+    text = text.slice(marker.index + marker[0].length);
+  }
+  const context = injected.exec(text);
+  return context ? text.slice(0, context.index).trimEnd() : text;
+}
+
+function visibleAnswer(item: Record<string, unknown>) {
+  if (item.delivery != null || item.questions != null) return '';
+  if (item.moderation != null) {
+    if (!record(item.moderation)) return '';
+    const { display, moderated } = item.moderation;
+    if (display == null ? moderated : !record(display) || display.mode !== 'show') return '';
+  }
+  if (typeof item.text !== 'string') return '';
+  return item.text.split('<oai-mem-citation>', 1)[0]!.trimEnd();
+}
+
+function turnMessages(threadId: string, turn: unknown): Message[] | undefined {
+  if (!record(turn) || typeof turn.id !== 'string' || !Array.isArray(turn.items)) throw new ReadError(protocolError);
+  if (turn.threadId !== undefined && turn.threadId !== threadId) throw new ReadError(protocolError);
+  if (turn.status === 'inProgress' || turn.status === 'failed' || turn.status === 'interrupted') return;
+  if (turn.status !== 'completed') throw new ReadError(protocolError);
+  if (turn.itemsView !== undefined && turn.itemsView !== 'full') throw new ReadError(protocolError);
+  // Older models did not set phase. Only infer a final answer at the very end
+  // of a completed turn, never from a preamble before a tool or another item.
+  let final = turn.items.at(-1);
+  for (const item of turn.items) {
+    if (item?.type === 'agentMessage' && item.phase === 'final_answer') final = item;
+  }
+  const messages: Message[] = [];
+  for (const item of turn.items) {
+    if (!record(item)) continue;
+    let role: Message['role'];
+    let text: string;
+    if (item.type === 'userMessage' && Array.isArray(item.content)) {
+      role = 'user';
+      text = item.content.map(inputText).filter(Boolean).join('\n');
+    } else if (
+      item === final &&
+      item.type === 'agentMessage' &&
+      (item.phase === 'final_answer' || item.phase == null)
+    ) {
+      role = 'assistant';
+      text = visibleAnswer(item);
+    } else continue;
+    if (!text.trim()) continue;
+    const key = [threadId, turn.id, role, messages.length];
+    const id = createHash('sha256').update(JSON.stringify(key)).digest('hex');
+    messages.push({ id, role, text });
+  }
+  return messages;
+}
+
+async function page(request: Request, threadId: string, cursor: string | null, limit: number) {
+  const result = await request('thread/turns/list', {
+    threadId,
+    cursor,
+    sortDirection: 'desc',
+    itemsView: 'full',
+    limit,
+  });
+  if (!result && cursor === null) {
+    const legacy = await request('thread/read', { threadId, includeTurns: true });
+    const thread = legacy?.thread;
+    if (!record(thread) || thread.id !== threadId || !Array.isArray(thread.turns)) throw new ReadError(protocolError);
+    return { data: thread.turns.reverse(), nextCursor: null };
+  }
+  if (!result || (result.threadId !== undefined && result.threadId !== threadId)) throw new ReadError(protocolError);
+  const { data, nextCursor = null } = result;
+  if (!Array.isArray(data) || (nextCursor !== null && (typeof nextCursor !== 'string' || !nextCursor))) {
+    throw new ReadError(protocolError);
+  }
+  return { data, nextCursor };
+}
+
+async function history(request: Request, threadId: string, after?: string): Promise<Conversation> {
+  const messages: Message[] = [];
+  const finish = (truncated: boolean) => ({ messages: messages.reverse(), truncated });
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  let turns = 0;
+  let remaining = maxChars;
+  do {
+    const { data, nextCursor } = await page(request, threadId, cursor, Math.min(10, maxTurns - turns));
+    if (nextCursor && seen.has(nextCursor)) throw new ReadError(protocolError);
+    for (const turn of data) {
+      const items = turnMessages(threadId, turn);
+      if (!items) continue;
+      if (turns === maxTurns) return finish(true);
+      turns++;
+      for (const message of items.reverse()) {
+        if (message.text.length > remaining) {
+          let start = message.text.length - remaining;
+          if (/[\uDC00-\uDFFF]/.test(message.text[start] ?? '')) start++;
+          if (start < message.text.length) messages.push({ ...message, text: message.text.slice(start) });
+          return finish(true);
+        }
+        messages.push(message);
+        // Keep one boundary message for local context. It starts unchecked.
+        if (message.id === after) return finish(false);
+        remaining -= message.text.length;
+      }
+    }
+    cursor = nextCursor;
+    if (cursor) seen.add(cursor);
+    if (turns === maxTurns || !remaining || seen.size === 32) return finish(Boolean(cursor));
+  } while (cursor);
+  return finish(false);
+}
+
+export async function readCodexConversation(
+  threadId: string,
+  signal?: AbortSignal,
+  after?: string,
+): Promise<Conversation> {
+  if (typeof threadId !== 'string' || !uuid.test(threadId)) {
+    throw new CompanionError('请填写有效的 Codex 对话编号，或直接粘贴对话。');
+  }
+  if (signal?.aborted) throw new CompanionError(cancelled);
+  threadId = threadId.toLowerCase();
+  const child = startCodexReader();
+  const replies = responses(child.stdout);
+  const stop = () => child.stdout.destroy();
+  child.on('error', stop);
+  child.once('close', stop);
+  child.stdin.on('error', stop);
+  signal?.addEventListener('abort', stop, { once: true });
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    stop();
+  }, 15_000);
+  let id = 0;
+  const request: Request = async (method, params) => {
+    if (child.stdout.destroyed) throw new ReadError(protocolError);
+    child.stdin.write(JSON.stringify({ method, params, id: ++id }) + '\n');
+    const { value } = await replies.next();
+    if (!value || value.id !== id || 'method' in value) throw new ReadError(protocolError);
+    // Only JSON-RPC "method not found" permits the older full read.
+    if (
+      method === 'thread/turns/list' &&
+      !('result' in value) &&
+      record(value.error) &&
+      value.error.code === -32601
+    ) {
+      return null;
+    }
+    if (!record(value.result) || value.error) throw new ReadError(protocolError);
+    return value.result;
+  };
+  try {
+    await request('initialize', {
+      clientInfo: { name: 'leafbook', version: '1' },
+      capabilities: { explicitGatewayOauth: true },
+    });
+    child.stdin.write('{"method":"initialized"}\n');
+    return await history(request, threadId, after);
+  } catch (error) {
+    if (signal?.aborted) throw new CompanionError(cancelled);
+    if (timedOut) throw new CompanionError('读取 Codex 对话超时，请重试或直接粘贴对话。');
+    if (error instanceof ReadError) throw error;
+    throw new CompanionError(protocolError);
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    clearTimeout(timeout);
+    child.stdin.destroy();
+    child.stdout.destroy();
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      throw new CompanionError('无法关闭本次 Codex 读取进程，请直接粘贴对话。');
+    }
+  }
+}

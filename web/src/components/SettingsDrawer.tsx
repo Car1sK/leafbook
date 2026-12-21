@@ -6,6 +6,7 @@ import {
   CHATGPT_LIMIT_MESSAGE, DEFAULT_API_BASE_URL, DEFAULT_API_MODEL, emptyModelListMessage,
   hasModelConfig, LOCAL_OLLAMA_URL, localOllamaBaseUrl, normalizeBaseUrl, tryNormalizeBaseUrl,
 } from '../../../server/src/shared/model-connection';
+import { UpdatePanel, type useAppUpdates } from './Updates';
 import { SearchSettings } from './SearchSettings';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import {
@@ -18,6 +19,7 @@ import {
 } from '../types';
 
 interface SettingsDrawerProps {
+  updates?: ReturnType<typeof useAppUpdates>;
   open: boolean;
   settings: PublicSettingsResponse | null;
   theme: ThemeId;
@@ -36,6 +38,7 @@ const API_PRESETS = [
 const SHARING_NOTICE_KEY = 'study-book:chatgpt-sharing-notice';
 
 export function SettingsDrawer({
+  updates,
   open,
   settings,
   theme,
@@ -479,11 +482,13 @@ export function SettingsDrawer({
       <div className="drawer" role="dialog" aria-label="AI 连接与外观设置" aria-busy={apiWriting}>
         <fieldset disabled={apiWriting} style={{ display: 'contents' }}>
         <div className="drawer__head">
-          <h2>连接与外观</h2>
+          <h2>设置</h2>
           <button type="button" className="icon-btn" onClick={closeDrawer} aria-label="关闭设置">
             <X size={17} />
           </button>
         </div>
+
+        {updates && <UpdatePanel updates={updates} />}
 
         <div className="drawer-section">
           <h3>模型连接</h3>

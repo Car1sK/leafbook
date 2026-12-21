@@ -5,6 +5,7 @@ import { BookshelfView } from './components/BookshelfView';
 import { BookWorkspace } from './components/BookWorkspace';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { ReviewSessionModal } from './components/ReviewSessionModal';
+import { UpdateNotice, useAppUpdates } from './components/Updates';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { api } from './lib/api';
 import { CHATGPT_LIMIT_MESSAGE, hasModelConfig, needsLocalModel } from '../../server/src/shared/model-connection';
@@ -111,6 +112,7 @@ export function App() {
   const toast = notice?.message;
   const toastRef = useRef<HTMLDivElement>(null);
   const conn = getConnectionStatus(settings);
+  const updates = useAppUpdates();
   const usageLink = toast?.includes(CHATGPT_LIMIT_MESSAGE) && settings?.chatgpt.usageUrl;
   const showSettingsAction = toast && !conn.connected && /连接模型|密钥|API Key|账号登录|模型服务|配置模型/.test(toast);
   const toastDuration = usageLink ? 10000 : showSettingsAction ? 8000 : 3800;
@@ -386,6 +388,8 @@ export function App() {
 
           <span className="topbar__divider" aria-hidden="true" />
 
+          <UpdateNotice updates={updates} onOpen={openSettings} />
+
           {/* Quiet AI Settings & Connection Indicator (icon + status badge when healthy; expands warning text when unconfigured) */}
           <button
             type="button"
@@ -424,6 +428,8 @@ export function App() {
         />
       ) : (
         <BookshelfView
+          companionReady={updates.supported===true}
+          settingsOpen={settingsOpen}
           books={books}
           loading={booksLoading}
           settings={settings}
@@ -454,6 +460,7 @@ export function App() {
       />
 
       <SettingsDrawer
+        updates={updates}
         open={settingsOpen}
         settings={settings}
         theme={theme}

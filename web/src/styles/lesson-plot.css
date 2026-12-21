@@ -1,0 +1,169 @@
+.study-card.lesson-plot {
+  min-width: 0;
+  padding: 14px;
+  font: 14px/1.55 var(--font-sans);
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.lesson-plot [data-series='0'] {
+  --line-color: var(--accent);
+}
+.lesson-plot [data-series='1'] {
+  --line-color: var(--inline-code-color);
+}
+.lesson-plot [data-series='2'] {
+  --line-color: #7650ad;
+}
+.lesson-plot [data-series='3'] {
+  --line-color: #1666bc;
+}
+html[data-theme='swiss'] .lesson-plot [data-series='3'] {
+  --line-color: #07716c;
+}
+html[data-theme='obsidian'] .lesson-plot [data-series='2'] {
+  --line-color: #e49fe4;
+}
+html[data-theme='obsidian'] .lesson-plot [data-series='3'] {
+  --line-color: var(--warn);
+}
+
+.lesson-plot figcaption,
+.lesson-plot__legend,
+.lesson-plot__marks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.lesson-plot figcaption {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.lesson-plot figcaption strong {
+  font-size: 16px;
+}
+.lesson-plot__legend {
+  gap: 4px;
+}
+.lesson-plot__legend button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: 13px;
+  background: transparent;
+  border: 1px solid var(--border-hairline);
+  border-radius: min(16px, var(--radius-pill));
+  cursor: pointer;
+}
+.lesson-plot__legend button:hover,
+.lesson-plot__legend button[aria-pressed='true'] {
+  border-color: var(--line-color);
+  background: var(--bg-subtle);
+}
+.lesson-plot__legend button span {
+  flex: none;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-color);
+}
+.lesson-plot__note {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 0 0 10px;
+}
+.lesson-plot__x,
+.lesson-plot__y {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.lesson-plot__x {
+  text-align: right;
+}
+.lesson-plot svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lesson-plot__grid line {
+  stroke: var(--border-hairline);
+}
+.lesson-plot__grid text {
+  font: 12px var(--font-mono);
+  fill: var(--text-secondary);
+}
+.lesson-plot__axes,
+.lesson-plot__projection {
+  stroke: var(--text-secondary);
+  stroke-width: 1.25;
+  fill: none;
+}
+.lesson-plot__line {
+  cursor: pointer;
+}
+.lesson-plot__line polyline {
+  stroke: var(--line-color);
+}
+.lesson-plot__line circle {
+  fill: var(--line-color);
+}
+.lesson-plot__mark {
+  fill: var(--text-primary);
+  stroke: var(--bg-card);
+  stroke-width: 2;
+}
+.lesson-plot__leader {
+  stroke: var(--text-secondary);
+}
+.lesson-plot__badge circle {
+  fill: var(--bg-card);
+  stroke: var(--text-primary);
+}
+.lesson-plot__badge text {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--text-primary);
+}
+.lesson-plot__marks {
+  margin-top: 8px;
+}
+.lesson-plot__number {
+  display: inline-block;
+  margin-right: 5px;
+  width: 19px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 17px;
+  border: 1px solid;
+  border-radius: 50%;
+}
+.lesson-plot details {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+.lesson-plot summary {
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+.lesson-plot table {
+  table-layout: fixed;
+}
+.lesson-plot caption {
+  margin: 10px 0 6px;
+  font-weight: 600;
+}
+.lesson-plot table th {
+  white-space: normal;
+}
+.lesson-plot pre {
+  white-space: pre-wrap;
+  margin-top: 8px;
+}

@@ -1,5 +1,12 @@
 # 版本记录 · Changelog
 
+## 尚未发布 · Unreleased
+
+- 新增「伴学」。从粘贴的对话、文本文件或本机 Codex 会话中选择需要理解的片段，按项目保存原话、判断依据和追问。
+- 讲题优先解释影响解法的关键条件。支持交互式坐标图、无刻度示意图和划词「画图讲」，核对时检查标出的交点。
+- 可以在设置中检查 GitHub 正式版，选择官方或第三方镜像下载，按官方摘要验证安装包后手动安装。
+- Learn from selected project conversations, explore interactive diagrams, and check for stable releases with verified installer downloads.
+
 ## 0.3.5 · 2026-12-21
 
 - 修复修改复习提纲后，中文要点找不到英文题目、反复生成相同「材料缺口」的问题。重新生成时可从本章关联资料找回题目和解答，保留旧版。

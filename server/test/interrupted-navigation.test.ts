@@ -30,7 +30,7 @@ browserTest('中断的小节保留重试入口，同时可继续下一节，直�
     }
   };
   api.getBook=async()=>({book:structuredClone(book)});
-  api.streamAskFollowup=async(_,__,id,opts)=>{window.asked=[id,opts.role,opts.anchor.quote];};
+  api.streamAskFollowup=async(_,__,id,opts)=>{window.asked=[id,opts.role,opts.anchor.quote];window.askText=opts.question;};
   function Demo(){
     const [current,change]=React.useState(structuredClone(book));
     return <div className="app-shell"><BookWorkspace book={current} theme="folio" layoutMode="read"
@@ -60,8 +60,9 @@ browserTest('中断的小节保留重试入口，同时可继续下一节，直�
     sel.setBaseAndExtent(el.firstChild!,1,el.firstChild!,2);
     document.body.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));
   });
-  await page.getByRole('button',{name:'这是什么',exact:true}).click();
+  await page.getByRole('button',{name:'画图讲',exact:true}).click();
   expect(await page.evaluate('window.asked')).toEqual(['n2','leaf','留']);
+  expect(await page.evaluate('window.askText')).toContain('图');
   const bar=page.getByRole('region',{name:'继续本节或创建分支'});
   expect(await bar.innerText()).toContain('继续生成第 3 节');
   await bar.getByRole('button',{name:/继续生成第 3 节/}).click();

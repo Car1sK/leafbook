@@ -4,6 +4,7 @@ import {
   collectMasteredConcepts,
   type GroundedSourceContext,
 } from './source-context.js';
+import { diagnoseAttempt, keyStep, visualGuide, visualHint } from './teaching.js';
 import { focusDirectiveInstructions, reviewAudience } from './instructions.js';
 import { reviewLesson, type ReviewLesson } from './review-lesson.js';
 import { reviewInventory, type ReviewInventory } from './review-materials.js';
@@ -46,8 +47,8 @@ export function formatReferenceAnchorsBlock(anchors?: BookReferenceAnchor[]): st
   ].join('\n');
 }
 
-function learningInstructions(book: Pick<Book, 'learningMode' | 'focusDirective'>): string[] {
-  const lines = focusDirectiveInstructions(book);
+function learningInstructions(book: Pick<Book, 'learningMode' | 'focusDirective'>, target: string): string[] {
+  const lines = [...focusDirectiveInstructions(book), keyStep, visualGuide(book.focusDirective), visualHint(target, book.focusDirective)];
   if (book.learningMode === 'review') lines.push(
     reviewAudience,
     '复习讲题先用中文还原原题情境、关键条件和每一问，再结合题目解释原理，逐问说明为什么这样解，最后给可直接写到卷面的答案。条件改变时说明做法如何调整。计算题解释符号、单位和量纲。读者要求论文对比时横向对比研究问题、证据和方法。',
@@ -558,25 +559,24 @@ const CARD_MATH_RULE = String.raw`互动卡内数学式用 $...$ 或 $$...$$，�
 
 const LEARNING_CARDS_SYNTAX = [
   CARD_MATH_RULE,
-  '  a) 逻辑示意图 / 流程图：必须用 ```mermaid 代码块绘制简明 flowchart / sequenceDiagram / stateDiagram-v2（节点文字若含括号、冒号、引号或特殊符号必须用英文半角双引号 "" 包裹，切勿用中文全角引号“”，如 A["调用 points_for(3, true)"]；**严禁用 ```text 字符画代替流程图**）。',
-  '  b) 随堂小测卡：用 ```quiz 代码块输出严格 JSON：{"question":"简明题干（支持 $公式$）","options":["选项1","选项2","选项3"],"answerLetter":"A","answerText":"选项1","hint":"可选提示","explanation":"说明为什么选 A"}。只有一个正确答案，字母和对应的选项原文必须一致，不使用数字下标。',
-  '  c) 点击揭晓思考卡：用 ```reveal 代码块输出严格 JSON：{"title":"先自己想 10 秒：...","prompt":"可选补充情境或短句","answer":"简洁揭晓与原因"}，适合“猜输出/找错/先想再看”环节。',
+  '  a) 随堂小测卡：用 ```quiz 代码块输出严格 JSON：{"question":"简明题干（支持 $公式$）","options":["选项1","选项2","选项3"],"answerLetter":"A","answerText":"选项1","hint":"可选提示","explanation":"说明为什么选 A"}。只有一个正确答案，字母和对应的选项原文必须一致，不使用数字下标。',
+  '  b) 点击揭晓思考卡：用 ```reveal 代码块输出严格 JSON：{"title":"先自己想 10 秒：...","prompt":"可选补充情境或短句","answer":"简洁揭晓与原因"}，适合“猜输出/找错/先想再看”环节。',
 ].join('\n');
 
 const REVIEW_CARD_SYNTAX = CARD_MATH_RULE + '互动卡使用 JSON。quiz 含 question、options、answerLetter（正确选项字母 A 开始）、answerText（对应选项原文）、explanation（完整解题步骤且结论一致），仅一个正确选项，不使用数字下标；reveal 含 title、prompt、answer（完整解题步骤）。';
 
 const LEARNING_CARDS_GUIDANCE_DEEP = [
-  '内置互动学习卡片（深学档要求：在核心机制讲完后的关键转折处，自然嵌入 1 张高质量 ```quiz 或 ```reveal 自测卡检验理解；若流程结构复杂可再配 1 张 ```mermaid 图，总计不超过 2 张）：',
+  '内置互动学习卡片（深学档要求：在核心机制讲完后的关键转折处，自然嵌入 1 张高质量 ```quiz 或 ```reveal 自测卡检验理解；有必要的图解按上文选择，不重复出卡）：',
   LEARNING_CARDS_SYNTAX,
 ].join('\n');
 
 const LEARNING_CARDS_GUIDANCE_FAST = [
-  '可选卡片（速查档原则：以高密度干货为主，仅在复杂状态/流程一眼说不清或读者主动要求画图/卡片时使用原生卡片语法，不要用 ```text 字符画）：',
+  '速查档无需额外练习。读者要求自测时用以下卡片语法。',
   LEARNING_CARDS_SYNTAX,
 ].join('\n');
 
 const LEARNING_CARDS_GUIDANCE_ON_DEMAND = [
-  '内置互动学习卡片（按需使用，最多 1-2 张；**凡读者明确要求用流程图、示意图或卡片讲解时必须使用下列原生代码块，禁止用 ```text 字符画代替**）：',
+  '读者要求图解时按前述格式画图。另需自测时按需使用以下卡片。',
   LEARNING_CARDS_SYNTAX,
 ].join('\n');
 
@@ -643,7 +643,7 @@ export function buildChapterLecturePrompt(
     : undefined;
 
   const instructions = [
-    ...learningInstructions(book),
+    ...learningInstructions(book, chapter.title + ' ' + chapter.summary),
     mode === 'fast'
       ? '你是一位极其干练的技术手册与知识速查作者，追求高信息密度、零废话、直奔核心结论与可执行示例。'
       : '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
@@ -928,7 +928,7 @@ export function buildLegacyContinueMainlinePrompt(params: {
   const profileLines = formatLearnerProfileLines(book, undefined, params.learnerProfile);
 
   const instructions = [
-    ...learningInstructions(book),
+    ...learningInstructions(book, chapter.title + ' ' + chapter.summary),
     '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
     '读者正在阅读一个此前已讲过前几段的章节，现在点击了「继续生成下一节」，希望你沿着本章既定教学目标自动规划剩余主线并直接开讲下一节。',
     '请分两步、在同一次回复中完成（简体中文 Markdown）：',
@@ -1025,7 +1025,7 @@ export function buildChapterPartPrompt(params: {
   });
 
   const instructions = [
-    ...learningInstructions(book),
+    ...learningInstructions(book, part.title + ' ' + part.goal),
     '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
     `你正在按既定的章内分段提纲，撰写第 ${part.index} / ${totalParts} 节《${part.title}》的正文（简体中文 Markdown）。`,
     '写作规范：',
@@ -1262,7 +1262,7 @@ export function buildTrunkContinuationPrompt(params: {
   const profileLines = formatLearnerProfileLines(params.book, undefined, params.learnerProfile);
 
   const instructions = [
-    ...learningInstructions(params.book),
+    ...learningInstructions(params.book, params.question),
     '你正在陪伴读者系统学习一本个人知识书本，现在顺着本章主讲继续往下推进主干讲解。',
     '写作规范（简体中文 Markdown）：',
     '1. 自然承接前面已讲过的主干内容，直接回应读者新的主线提问或继续讲解要求，绝不把前面的内容重讲一遍，也不要写寒暄客套话。',
@@ -1368,7 +1368,8 @@ export function buildFollowupPrompt(params: {
 
   if (isDivergent && mode !== 'review') {
     const instructions = [
-      ...learningInstructions(params.book),
+      ...focusDirectiveInstructions(params.book),
+      diagnoseAttempt, visualGuide([params.book.focusDirective, params.question].join(' ')),
       '你正在陪伴读者进行一次「发散对话」（横向联想与跨界延伸探索）。',
       '写作规范（简体中文 Markdown）：',
       '1. **跳出原章节的狭小语境**：把读者选中的触发词当作火种，直接围绕他的联想或跨界问题展开思考，允许跨学科类比、反向追问、历史渊源或不同技术栈的横向对比，绝不要生硬把话题强行拉回原章节课文。',
@@ -1408,7 +1409,10 @@ export function buildFollowupPrompt(params: {
     chapterExcerpts(params.book, params.chapter, `${params.anchor?.quote ?? ''} ${params.question} ${params.chapter.title}`);
 
   const instructions = [
-    ...(mode === 'review' ? [reviewAudience, ...focusDirectiveInstructions(params.book)] : learningInstructions(params.book)),
+    ...(mode === 'review' ? [reviewAudience, ...focusDirectiveInstructions(params.book)] : focusDirectiveInstructions(params.book)),
+    diagnoseAttempt,
+    visualGuide([params.book.focusDirective, params.question].join(' ')),
+    visualHint(params.anchor?.quote ?? '', [params.book.focusDirective, params.question].join(' ')),
     mode === 'review'
       ? '这是备考时的临时疑问。定义先用一句话说清含义，再说明在这道题里如何判断。仅在读者要求时展开推导、出练习或讲变式。原题条件缺失要说明缺口，不猜题面。'
       : '你正在陪伴读者精读一本个人知识书本，回答他在阅读过程中原地发起的子对话深挖。',

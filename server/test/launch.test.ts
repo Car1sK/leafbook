@@ -103,7 +103,7 @@ it('仅显式开启开发端口时允许 Vite 保留原主机转发读写', asyn
   } finally { vi.unstubAllEnvs(); }
 }, 20_000);
 
-it.each([undefined, 2])('已占用书库的旧服务不支持保留 PPTX 原件，启动时不能复用（协议 %s）', async protocol => {
+it.each([undefined, 2, 3])('不复用缺少当前伴学和更新接口的旧服务（协议 %s）', async protocol => {
   const service=localServer((_req,res)=>{
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({ok:true, app:'study-book', instanceId:'legacy', protocol}));

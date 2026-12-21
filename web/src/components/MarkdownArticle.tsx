@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -13,9 +13,11 @@ import {
   type QuoteMatchGroup,
 } from '../lib/remark-study';
 import { getCachedHighlight, highlightCodeToHtml } from '../lib/shiki';
+import { codeFence, containerPrefix, type CodeFence } from '../lib/markdown-math';
 import { mathOptions } from '../lib/cardMath';
 import type { AnchorQuote, KnowledgeNode, NodeCitation } from '../types';
 import { LessonChecks } from './AnswerChecks';
+import { LessonPlot } from './LessonPlot';
 import { MermaidCard, QuizCard, RevealCard, type QuizPersistenceContext } from './StudyBlocks';
 
 interface MarkdownArticleProps {
@@ -165,7 +167,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
   onCitationClick,
 }: MarkdownChunkProps) {
   const latestRef = useRef({
-    deferCodeHighlight, deferQuiz,
+    deferCodeHighlight, deferQuiz, contentLength: content.length,
     quoteGroups,
     citationByTag,
     quizContext,
@@ -175,7 +177,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
     onCitationClick,
   });
   latestRef.current = {
-    deferCodeHighlight, deferQuiz,
+    deferCodeHighlight, deferQuiz, contentLength: content.length,
     quoteGroups,
     citationByTag,
     quizContext,
@@ -333,14 +335,18 @@ const MarkdownChunk = memo(function MarkdownChunk({
         </a>
       ),
 
-      pre: ({ node: _node, children }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => {
+      pre: ({ node, children }: React.HTMLAttributes<HTMLPreElement> & ExtraProps) => {
         const child = React.Children.only(children);
         if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(child)) {
           const className = child.props.className ?? '';
           const match = className.match(/language-([\w+-]+)/);
           const lang = (match?.[1] ?? '').toLowerCase();
           const rawCode = collectPlainText(child.props.children).replace(/\n$/, '');
-          const defer = latestRef.current.deferCodeHighlight;
+          // 同一段内可以有多块代码，只有末尾补上的围栏仍在生成。
+          const defer = latestRef.current.deferCodeHighlight && node?.position?.end.offset === latestRef.current.contentLength;
+          if (/(?:^|\s)language-plot(?:\s|$)/i.test(className)) {
+            return <LessonPlot raw={rawCode} deferRender={defer} />;
+          }
           if (lang === 'mermaid' || lang === 'mmd') {
             return <MermaidCard codeText={rawCode} deferRender={defer} />;
           }
@@ -437,10 +443,12 @@ export const MarkdownArticle = memo(
     const nodeById = useMemo(() => new Map(childNodes.map((n) => [n.id, n])), [childNodes]);
 
     const { blocks, tailHasOpenFence } = useMemo(() => {
-      const rawFences = markdown.match(/```/g);
-      const hasOpenFence = Boolean(isStreaming && rawFences && rawFences.length % 2 === 1);
+      let fence: CodeFence | undefined;
+      if (isStreaming) {
+        for (const line of markdown.split('\n')) fence = codeFence(line, containerPrefix(line), fence);
+      }
       const cleaned = sanitizeStreamingMarkdown(markdown, isStreaming);
-      return { blocks: splitMarkdownIntoBlocks(cleaned), tailHasOpenFence: hasOpenFence };
+      return { blocks: splitMarkdownIntoBlocks(cleaned), tailHasOpenFence: Boolean(fence) };
     }, [markdown, isStreaming]);
 
     useEffect(() => {
@@ -472,7 +480,7 @@ export const MarkdownArticle = memo(
         range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
           ? (range.commonAncestorContainer as Element)
           : range.commonAncestorContainer.parentElement;
-      if (ancestorEl?.closest('button, input, textarea, .study-card--diagram')) return;
+      if (ancestorEl?.closest('button, input, textarea, .study-card--diagram, .lesson-plot')) return;
 
       const blockEl = ancestorEl?.closest('p, li, blockquote, td') ?? body;
       const blockText = blockEl.textContent ?? '';

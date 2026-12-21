@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { Companion } from './Companion';
 import {
   BookMarked,
   BookOpen,
@@ -70,6 +71,8 @@ interface ReviewBannerInfo {
 }
 
 interface BookshelfViewProps {
+  settingsOpen?: boolean;
+  companionReady?: boolean;
   books: BookSummary[];
   loading: boolean;
   settings: PublicSettingsResponse | null;
@@ -99,6 +102,8 @@ function formatUpdatedAt(iso: string): string {
 }
 
 export function BookshelfView({
+  companionReady=true,
+  settingsOpen,
   books,
   loading,
   settings,
@@ -113,6 +118,8 @@ export function BookshelfView({
   const [background, setBackground] = useState('');
   const [goal, setGoal] = useState('');
   const [focusDirective, setFocusDirective] = useState('');
+  const [wantsCompanion, setCompanion] = useState(()=>window.location.hash==='#/companion');
+  const companion = wantsCompanion && companionReady;
   const [learningMode, setLearningMode] = useState<LearningMode>('deep');
   const [showExtra, setShowExtra] = useState(false);
   const [fileFilter, setFileFilter] = useState('');
@@ -238,7 +245,12 @@ export function BookshelfView({
   }
 
   function handleSelectLearningMode(nextMode: LearningMode) {
-    if (nextMode === learningMode || generating || parsingFile) return;
+    if (generating || parsingFile) return;
+    if(companion){
+      setCompanion(false);
+      if(window.location.hash==='#/companion')window.history.replaceState(null,'','#/');
+    }
+    if (nextMode === learningMode) return;
     setLearningMode(nextMode);
     if (nextMode === 'review') {
       setAutoDiscover(false);
@@ -643,16 +655,16 @@ export function BookshelfView({
         )}
 
         {/* Create New Book Panel */}
-        <section className="create-panel" aria-label="新建学习书本">
+        <section className="create-panel" aria-label={companion?'边做边学':'新建学习书本'}>
           <div className="create-panel__head">
             <div className="create-panel__heading">
-              <h1>{modeTitle}</h1>
-              <p className="create-panel__sub">{modeSub}</p>
+              <h1>{companion?'边做边学':modeTitle}</h1>
+              <p className="create-panel__sub">{companion?'从项目对话里找出值得弄懂的一步，帮你判断方案、定位问题或验收结果。':modeSub}</p>
             </div>
             <div className="mode-pill-group mode-pill-group--shelf" role="group" aria-label="默认学习档位">
               <button
                 type="button"
-                className={learningMode === 'deep' ? 'is-active' : ''}
+                className={!companion && learningMode === 'deep' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('deep')}
                 title="深学：按章节分步讲透，支持随堂小测与长期复习"
               >
@@ -660,7 +672,7 @@ export function BookshelfView({
               </button>
               <button
                 type="button"
-                className={learningMode === 'review' ? 'is-active' : ''}
+                className={!companion && learningMode === 'review' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('review')}
                 title="复习：紧扣上传的考纲、讲义与样卷备考，不加入长期复习"
               >
@@ -668,15 +680,22 @@ export function BookshelfView({
               </button>
               <button
                 type="button"
-                className={learningMode === 'fast' ? 'is-active' : ''}
+                className={!companion && learningMode === 'fast' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('fast')}
                 title="速查：直给核心结论、对比表与代码示例，适合快速查阅"
               >
                 速查
               </button>
+              {companionReady && <button type="button" className={companion?'is-active':''} aria-pressed={companion}
+                disabled={generating || parsingFile || discovering || diagLoading}
+                onClick={()=>{ setCompanion(true);window.history.replaceState(null,'','#/companion'); }}
+                title="从与 AI 的真实对话中学习怎样做判断">
+                伴学
+              </button>}
             </div>
           </div>
 
+          {companion ? <Companion connected={ready} settingsOpen={settingsOpen} onSettings={onOpenSettings}/> : <>
           <form onSubmit={(e) => void handleGenerateOutline(e)}>
             <input
               ref={fileInputRef}
@@ -1160,6 +1179,7 @@ export function BookshelfView({
               )}
             </div>
           )}
+          </>}
         </section>
 
         {/* Bookshelf Grid */}

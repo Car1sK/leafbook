@@ -1,0 +1,121 @@
+import { CompanionError } from '../shared/companion.js';
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { CompanionEntry, CompanionPoint, CompanionProject, CompanionState } from '../shared/companion.js';
+
+function project(row: Record<string, unknown>): CompanionProject {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    updatedAt: String(row.updated_at),
+    links: JSON.parse(String(row.links)),
+  };
+}
+function entry(row: Record<string, unknown>): CompanionEntry {
+  return {
+    id: String(row.id),
+    createdAt: String(row.created_at),
+    state: row.state as CompanionState,
+    insight: row.insight ? JSON.parse(String(row.insight)) : null,
+    discussion: JSON.parse(String(row.discussion)),
+  };
+}
+
+// Companion data has a separate lifecycle. It is never a book source, a quiz,
+// a cross-book concept or part of a single book's export.
+export class Companions {
+  constructor(private db: DatabaseSync) {}
+  list() {
+    return this.db.prepare('SELECT * FROM companion_projects ORDER BY updated_at DESC').all().map(project);
+  }
+  find(id: string) {
+    const found = this.db.prepare('SELECT * FROM companion_projects WHERE id=?').get(id);
+    if (!found) throw new CompanionError('找不到伴学项目，请刷新列表。');
+    return project(found);
+  }
+  entries(id: string) {
+    return this.db
+      .prepare('SELECT * FROM companion_entries WHERE project_id=? AND insight IS NOT NULL ORDER BY created_at DESC')
+      .all(id)
+      .map(entry);
+  }
+  prior(id: string, hash: string) {
+    const row = this.db.prepare('SELECT * FROM companion_entries WHERE project_id=? AND fingerprint=?').get(id, hash);
+    return row && entry(row);
+  }
+  save(
+    id: string | undefined,
+    title: string,
+    hash: string,
+    point: CompanionPoint | null,
+    link?: CompanionProject['links'][number],
+    after?: string,
+  ) {
+    // Check existence again after the model call, so deletion wins over a late reply.
+    const now = new Date().toISOString();
+    const value: CompanionProject = id
+      ? this.find(id)
+      : {
+          id: randomUUID(),
+          title: title || point?.title || '伴学项目 ' + now.slice(0, 10),
+          links: [],
+          updatedAt: now,
+        };
+    const old = id && this.prior(id, hash);
+    if (link && value.links.find((l) => l.threadId === link.threadId)?.lastMessage === after) {
+      value.links = [link, ...value.links.filter((l) => l.threadId !== link.threadId)];
+    }
+    value.updatedAt = now;
+    const item: CompanionEntry = old || {
+      id: randomUUID(),
+      createdAt: now,
+      insight: point,
+      state: 'open',
+      discussion: [],
+    };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO companion_projects(id,title,links,updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET links=excluded.links, updated_at=excluded.updated_at`,
+        )
+        .run(value.id, value.title, JSON.stringify(value.links), now);
+      if (!old)
+        this.db
+          .prepare('INSERT INTO companion_entries(id,project_id,created_at,fingerprint,insight) VALUES (?,?,?,?,?)')
+          .run(item.id, value.id, now, hash, point ? JSON.stringify(point) : null);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { project: value, entry: item, reused: !!old };
+  }
+  getEntry(id: string, itemId: string) {
+    const row = this.db.prepare('SELECT * FROM companion_entries WHERE project_id=? AND id=?').get(id, itemId);
+    if (!row || !row.insight) throw new CompanionError('找不到这条伴学记录。');
+    return entry(row);
+  }
+  setState(id: string, itemId: string, state: CompanionState) {
+    this.db.prepare('UPDATE companion_entries SET state=? WHERE project_id=? AND id=?').run(state, id, itemId);
+    return this.getEntry(id, itemId);
+  }
+  append(id: string, itemId: string, question: string, answer: string) {
+    const current = this.getEntry(id, itemId);
+    current.discussion.push({ question, answer });
+    this.db
+      .prepare('UPDATE companion_entries SET discussion=? WHERE project_id=? AND id=?')
+      .run(JSON.stringify(current.discussion), id, itemId);
+    return current;
+  }
+  unlink(id: string, threadId: string) {
+    const p = this.find(id);
+    p.links = p.links.filter((link) => link.threadId !== threadId);
+    this.db.prepare('UPDATE companion_projects SET links=? WHERE id=?').run(JSON.stringify(p.links), id);
+    return p;
+  }
+  delete(id: string) {
+    this.db.prepare('DELETE FROM companion_projects WHERE id=?').run(id);
+  }
+}

@@ -6,7 +6,9 @@ import {
 } from './source-context.js';
 import { normalized, reviewMethodKey as titleKey } from './review-materials.js';
 import { ProviderRequestError } from './provider.js';
+import { keyStep, visualGuide, visualHint } from './teaching.js';
 import { reviewAudience } from './instructions.js';
+import { inspectDiagrams } from './lesson-diagrams.js';
 import { checkLesson } from './lesson-check.js';
 import type { QualitySession } from './quality.js';
 import { arithmeticConflicts, reviewHints } from '../shared/quality-rules.js';
@@ -47,6 +49,9 @@ export function reviewLesson(
   const instructions = [
     reviewAudience,
     ...rules,
+    keyStep,
+    visualGuide(book.focusDirective),
+    '图解放在“怎么想”里。题目只交代条件和所问，卷面答案保留必要的作图动作，不再贴一次图。',
     '用简体中文直接带读者做题。本章一次讲完，每项以清单中完全相同的 ### 标题开始。用一道代表题讲透一种方法，同法换数不重复。不要写导语、提纲、总结、术语表或另加练习。',
     '每项依次写下面三部分，粗体标签各占一行。多问要按原题编号逐问对应，分行写，分清互相独立的假设与连续步骤。不要让读者从答案反猜题目。',
     '**题目** 用日常中文还原一道能独立阅读的题。先讲发生了什么、已有条件和限制，再问清每一小问求什么、要解释什么。保留关键数字、单位、不可逆条件和决定答案的外语关键词。题干旁标明原题出处。不先剧透答案，不把标题、题号或解题套路当成题目。',
@@ -71,6 +76,8 @@ export function reviewLesson(
         ...tasks.map(t =>
           [
             '### ' + t.name,
+            visualHint([t.name, ...t.scope].join(' '), book.focusDirective) ||
+              visualHint(grounded.citations.filter(c => t.examples.includes(c.tag)).map(c => c.snippet).join(' '), book.focusDirective),
             t.scope.length ? '要覆盖：' + t.scope.join('、') : '',
             '题目位置：' + quoteTags(t.examples) + '。解法依据：' + quoteTags(t.support),
             t.answers?.length ? '与本题接续的答案页：' + quoteTags(t.answers) + '。逐问解释，分别引用对应答案页。' : '',
@@ -220,13 +227,14 @@ export async function checkReviewLesson(
       return [];
     }
     const body = original.get(key);
-    const reason = audit(task, body, review.hasSources, prompt.availableCitations);
+    const { prose, issues: plotIssues } = inspectDiagrams(body ?? '');
+    const reason = audit(task, prose, review.hasSources, prompt.availableCitations);
     if (reason || !body) {
       issues.set(task, { reason: reason ?? '缺少讲解', structural: true });
       return [];
     }
     if (/^\*\*材料缺口[：:]?\*\*/m.test(body)) return [];
-    const arithmetic = arithmeticConflicts(body);
+    const arithmetic = [...arithmeticConflicts(prose), ...plotIssues];
     if (arithmetic.length) issues.set(task, { reason: arithmetic.join('。'), structural: false });
     return [
       {
@@ -234,7 +242,7 @@ export async function checkReviewLesson(
         id: 't' + (i + 1),
         name: task.name,
         body,
-        hints: [...arithmetic, ...reviewHints(body, prompt.evidence)],
+        hints: [...arithmetic, ...reviewHints(prose, prompt.evidence)],
       },
     ];
   });
@@ -292,12 +300,14 @@ export async function checkReviewLesson(
   for (const [task, issue] of issues) {
     const key = titleKey(task.name);
     const replacement = replacements.get(key);
-    const failed = audit(task, replacement, review.hasSources, prompt.availableCitations);
+    const {prose,issues: plotIssues} = inspectDiagrams(replacement ?? '');
+    const failed = audit(task, prose, review.hasSources, prompt.availableCitations);
     if (
       !replacement ||
       failed ||
       /^\*\*材料缺口[：:]?\*\*/m.test(replacement) ||
-      arithmeticConflicts(replacement).length ||
+      plotIssues.length ||
+      arithmeticConflicts(prose).length ||
       normalized(replacement) === normalized(original.get(key) ?? '')
     ) {
       if (issue.structural) {

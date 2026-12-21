@@ -6,6 +6,9 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { atomicWriteJson, readJsonFile } from './storage/atomic-fs.js';
+import { LOCAL_PROTOCOL } from './shared/protocol.js';
+
+export { LOCAL_PROTOCOL };
 
 // Hold a write reservation on a separate, empty file. Never unlink it: competing
 // processes must lock the same file even after a crash or through a directory alias.
@@ -42,8 +45,6 @@ export async function listenLocal(explicitPort?: number) {
   }
 }
 
-// Increment only when a running service can no longer serve the current UI safely.
-export const LOCAL_PROTOCOL = 3;
 class IncompatibleOwner extends Error {}
 
 interface Endpoint {

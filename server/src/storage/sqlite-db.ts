@@ -93,6 +93,16 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
       value TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS companion_projects (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, links TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS companion_entries (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES companion_projects(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL, fingerprint TEXT NOT NULL, insight TEXT, state TEXT NOT NULL DEFAULT 'open',
+      discussion TEXT NOT NULL DEFAULT '[]', UNIQUE(project_id, fingerprint)
+    );
+    CREATE INDEX IF NOT EXISTS idx_companion_recent ON companion_entries(project_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS books (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -294,6 +304,6 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
       INSERT OR IGNORE INTO unused_originals (format,digest) VALUES (OLD.format,OLD.digest);
     END;
   `);
-  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '10')`).run();
+  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '11')`).run();
   return db;
 }

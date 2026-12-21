@@ -16,10 +16,13 @@
   - **Side concept leaves:** highlighting text or asking ad-hoc questions creates concept leaves in the right-hand knowledge tree, supporting multi-turn follow-ups, nested sub-branches, single-turn regeneration, and answer version history. Side threads stay inside their leaf instead of interrupting the chapter or dumping back into the main text; when generating the next trunk section, LeafBook only takes a light reference to up to five unmastered question titles and mastered concept names from the previous section to tune examples and avoid repetition.
 - **Local sources and citations** · Each book supports up to 300 PDF, PPTX, Markdown, web, or code sources. Click an inline citation such as `S2 · p.2` to open the cited PDF page or PowerPoint slide in the sidebar. For older imports, select the original file there to enable previews.
 - **Independent quiz verification:** newly generated quizzes are solved independently before grading; when the answer key and explanation conflict, grading pauses automatically so you can inspect the source, confirm the answer manually, or regenerate that single question while preserving previous versions and attempts.
-- **Three study modes**
+- **Four ways to learn**
   - **Deep Study:** plans a chapter outline and unfolds section by section with side Q&A, recall checks, and spaced repetition.
   - **Exam Review** · Groups problems by how to solve them. Each lesson assumes no prior knowledge, explains the problem and why the method works, then shows what to write on the exam. Track coverage in the sidebar. Long-term review pauses during exam prep.
   - **Quick Lookup:** answers focused questions in one pass, with on-demand source and derivation checks.
+  - **Learn by Doing** · Paste a project discussion, import a text file or preview a local Codex thread by ID. Select the messages for the model to analyze. Each insight links a decision to the relevant quote and suggests a concrete check. Project history stays separate from books.
+- **Visual explanations** · Lessons can include interactive line plots, qualitative sketches, comparison tables and flowcharts. Select a passage and choose **画图讲** to ask for a diagram.
+- **Release notices** · The app periodically checks GitHub for stable releases. Turn this off in Settings. Choose GitHub or the optional third-party mirror gh-proxy.com to download an installer. LeafBook checks the size and SHA-256 provided by GitHub before offering the file for manual installation.
 - **Math, isolated diagrams & clean themes:** LaTeX rendering across lessons, quizzes, and review cards; structural diagrams rendered in an isolated sandbox; three built-in appearances (**Warm Light**, **Dark**, and **Pure White**).
 
 See the [exam review design](specs/exam-review.md) and [answer verification notes](specs/answer-quality.md) (in Chinese) for implementation details.

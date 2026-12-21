@@ -89,7 +89,7 @@ it('手动核对保留简答和纠错语境，不要求四段或完整解题，�
   expect(send).toHaveBeenCalledTimes(1);
   const { instructions } = send.mock.calls[0]![0];
   expect(instructions).toContain('简短答疑');
-  expect(instructions).toContain('不要求四段模板或完整解题');
+  expect(instructions).toContain('不要求固定模板或完整解题');
   expect(instructions).toContain('明确否定');
 });
 

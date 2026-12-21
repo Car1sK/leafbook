@@ -1,0 +1,87 @@
+.update-badge,
+.app-updates__row,
+.app-updates__actions,
+.app-updates__file,
+.app-updates__auto {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.update-badge {
+  flex-shrink: 0;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+.update-badge:hover {
+  background: var(--accent-soft-hover);
+}
+.app-updates {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  border-block: 1px solid var(--border-hairline);
+  padding: 10px 0;
+}
+.app-updates__row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.app-updates__body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.app-updates small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.app-updates__summary {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: 160px;
+  padding: 10px 12px;
+  margin: 0;
+  background: var(--bg-canvas);
+  border-radius: var(--radius-sm);
+}
+.app-updates__file {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.app-updates__file select {
+  padding: 4px;
+  color: var(--text-primary);
+  background: var(--bg-reader);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.app-updates__actions button {
+  padding: 7px 14px;
+}
+.app-updates__auto input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.updates-error {
+  color: var(--danger);
+}
+@media (max-width: 850px) {
+  .update-badge {
+    height: 32px;
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .update-badge span {
+    display: none;
+  }
+}

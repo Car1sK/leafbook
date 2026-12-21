@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { mountCompanion } from './http/companion.js';
+import { mountUpdates } from './http/updates.js';
 import { conceptPreview, conceptSelection, forGeneration, withConcepts } from './ai/generation-privacy.js';
 import { LOCAL_PROTOCOL } from './launch.js';
 import { mountComponentInstall } from './http/component-install.js';
@@ -39,7 +42,6 @@ import { previewLocalPath, protectCredentialDirectory, readLocalFileForSource } 
 import { AIProviderManager, loginUnavailable, ProviderRequestError } from './ai/provider.js';
 import { qualitySession, newQuizChecks } from './ai/quality.js';
 import { checkReviewLesson, localReviewGaps, ReviewDraftError, type ReviewLesson } from './ai/review-lesson.js';
-import { isDeepStrictEqual } from 'node:util';
 import { needsReviewLookup, recoverReviewGuide } from './ai/review-recovery.js';
 import { reviewInventory } from './ai/review-materials.js';
 import { buildReviewOutlinePrompt, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
@@ -480,6 +482,7 @@ export function createApp(options: CreateAppOptions): Express {
   const allowlist = buildLoopbackAllowlist(options.port, options.extraAllowedPorts);
   app.use(localResponseHeaders);
   app.use('/api', createLocalApiGuard(allowlist));
+  mountUpdates(app);
   mountComponentInstall(app, aiProvider, sendHttpError);
   mountBookBackup(app, bookStore, sendHttpError);
   mountSourceUploads(app, bookStore, sendHttpError);
@@ -488,6 +491,7 @@ export function createApp(options: CreateAppOptions): Express {
     if (aiProvider.loginAvailable === false) return sendHttpError(res, loginUnavailable());
     next();
   });
+  mountCompanion(app, options);
   mountSourceSearch(app, options, sendHttpError);
   mountQuality(app, options, sendHttpError);
 

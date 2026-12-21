@@ -2,6 +2,7 @@ import type { Express, Response } from 'express';
 import { z } from 'zod';
 import type { CreateAppOptions } from '../app.js';
 import { forGeneration } from '../ai/generation-privacy.js';
+import { inspectDiagrams } from '../ai/lesson-diagrams.js';
 import { checkLesson } from '../ai/lesson-check.js';
 import { currentQuiz, newQuizId, quizzesIn, type QuizRef } from '../ai/quiz-blocks.js';
 import { checkNewQuizzes, qualitySession, type QualitySession } from '../ai/quality.js';
@@ -118,9 +119,10 @@ export function mountQuality(
           for (const [from, to] of [...blocks].reverse()) text = text.slice(0, from) + '\n' + text.slice(to);
           if (!text.trim()) throw new Error('这段内容只有小测，答案核对结果请在题目中查看。');
           const source = evidence(answer.citations);
-          const arithmetic = arithmeticConflicts(text);
+          const {prose,issues} = inspectDiagrams(text);
+          const arithmetic = [...arithmeticConflicts(prose), ...issues];
           const [result] = await checkLesson(
-            [{ id: 'check', name: node.title, body: text, hints: [...arithmetic, ...reviewHints(text, source)] }],
+            [{ id: 'check', name: node.title, body: text, hints: [...arithmetic, ...reviewHints(prose, source)] }],
             source,
             session.send,
             session.signal,

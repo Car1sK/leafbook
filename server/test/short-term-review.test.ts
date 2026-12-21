@@ -170,7 +170,7 @@ it('升级上一版书库时保留旧题的正文、作答快照和复习卡，�
   store.database.exec("ALTER TABLE nodes DROP COLUMN quality_json; UPDATE schema_meta SET value='8' WHERE key='schema_version'");
   store.close();
   store = new BookStore(dir);
-  expect(store.database.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()?.value).toBe('10');
+  expect(store.database.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()?.value).toBe('11');
   const migrated = (await store.exportBackup(quiz.bookId))!;
   expect(migrated.chapters).toEqual(saved.chapters);
   expect(migrated.quizAttempts).toEqual(saved.quizAttempts);

@@ -15,6 +15,7 @@ import { buildChunksForSource } from '../ai/source-chunks.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { getNodeRole } from '../ai/prompts.js';
+import { exportLessonPlots } from '../ai/lesson-diagrams.js';
 import { currentQuiz, changedQuiz, exportQuizzes, type QuizEdit } from '../ai/quiz-blocks.js';
 import { adaptationSnapshot, outlineSnapshot, verifiedDeletion, type DeleteConfirmation } from '../outline-snapshot.js';
 import type {
@@ -149,7 +150,7 @@ function recoverInterruptedBookInPlace(book: Book): boolean {
 }
 
 function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality): string {
-  return exportQuizzes(markdown, quality?.quizzes).replace(/```(reveal|think)\s*\n([\s\S]*?)```/gi, (full, _kind: string, rawBody: string) => {
+  return exportLessonPlots(exportQuizzes(markdown, quality?.quizzes)).replace(/```(reveal|think)\s*\n([\s\S]*?)```/gi, (full, _kind: string, rawBody: string) => {
     try {
       const parsed = JSON.parse(rawBody.trim()) as Record<string, unknown>;
       const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';

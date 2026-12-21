@@ -1788,7 +1788,8 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
   min-width: 0;
 }
 .ask-popover__row input:focus { border-color: var(--accent); }
-.ask-popover__presets { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.ask-popover__presets { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
+.ask-popover__presets .preset-chip { padding-inline: 7px; }
 .preset-chip {
   border: 1px solid var(--border-hairline);
   background: var(--bg-subtle);
