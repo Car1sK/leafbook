@@ -69,7 +69,10 @@ export async function sendInstaller(
       'Content-Type': 'application/octet-stream',
       'Content-Length': String(asset.size),
     });
-    await pipeline(file.createReadStream({ start: 0, autoClose: false }), res, { signal });
+    // The client finishes at Content-Length. Stop at that same byte instead of
+    // waiting for a second asynchronous EOF read before releasing the download slot.
+    const verified = file.createReadStream({ start: 0, end: asset.size - 1, autoClose: false });
+    await pipeline(verified, res, { signal });
   } finally {
     await file.close();
     await unlink(path);

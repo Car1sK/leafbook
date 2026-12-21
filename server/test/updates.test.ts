@@ -501,6 +501,22 @@ it('耗时下载可观察已接收字节；验证通过后连续切换下载源�
   expect((await send('download', mirror)).body).toEqual(bytes);
 });
 
+it('跨多个读取块的安装包收到最后一个字节后可立即换源，不必等待额外的文件读取', async () => {
+  const { send, check, upstream, state } = await setup();
+  const payload = Buffer.alloc(128 * 1024, 7);
+  payload[payload.length - 1] = 9;
+  const digest = 'sha256:' + createHash('sha256').update(payload).digest('hex');
+  upstream.mockResolvedValueOnce(Response.json({ ...release, assets: [{ ...asset, size: payload.length, digest }] }));
+  await check();
+  expect((await state()).assets[0]?.size).toBe(payload.length);
+  for (const source of [download, mirror, download]) {
+    upstream.mockResolvedValueOnce(new Response(payload));
+    const response = await send('download', source);
+    expect(response.status).toBe(200);
+    expect(response.body.equals(payload)).toBe(true);
+  }
+});
+
 it('持续有进度的慢速下载不会被空闲超时误杀，停住的响应会放弃', async () => {
   const { send, check, upstream } = await setup({ downloadIdleMs: 250 });
   await check();
