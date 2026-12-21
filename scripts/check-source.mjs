@@ -115,7 +115,8 @@ assert.ok(read('.github/ISSUE_TEMPLATE/bug_report.yml').includes('placeholder: '
 const { componentInfo: release } = await import('../server/src/ai/account-install.ts');
 const { componentInfo: built } = await import('../server/dist/ai/account-install.js');
 assert.deepEqual(built, release, '登录组件资料已变化，请重新构建。');
-assert.equal(release.filename, 'sign-in-chatgpt-leafbook-' + main.version + '.sb-login', '请同步更新登录组件版本。');
+assert.match(main.chatgptComponentVersion, /^\d+\.\d+\.\d+$/);
+assert.equal(release.filename, 'sign-in-chatgpt-leafbook-' + main.chatgptComponentVersion + '.sb-login', '请同步更新登录组件版本。');
 const base = 'https://github.com/' + release.repository + '/tree/';
 const notes = read('THIRD_PARTY_NOTICES.md');
 const links = [...notes.matchAll(/\]\((https:\/\/[^)\s]+)\)/g)].map(m => m[1]).filter(url => url.startsWith(base));

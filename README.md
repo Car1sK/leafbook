@@ -43,7 +43,7 @@
 | Ubuntu、Debian | `amd64.deb` 或 `arm64.deb` | 从应用菜单打开 LeafBook |
 | Fedora 等 RPM 发行版 | `x86_64.rpm` 或 `aarch64.rpm` | 从应用菜单打开 LeafBook |
 
-启动后会在默认浏览器打开本机书架。Windows 和 Linux 使用期间请保留终端窗口。安装版的书库在用户目录，使用旧书库前请先看[迁移说明](docs/guide.md#更新与换电脑)。0.3.4 的 Windows 安装包未做发布者签名，macOS 安装包未经开发者签名和 Apple 公证。系统可能提示或阻止运行，也可按下文从源码启动。
+启动后会在默认浏览器打开本机书架。Windows 和 Linux 使用期间请保留终端窗口。安装版的书库在用户目录，使用旧书库前请先看[迁移说明](docs/guide.md#更新与换电脑)。本版 Windows 安装包未做发布者签名，macOS 安装包未经开发者签名和 Apple 公证。系统可能提示或阻止运行，也可按下文从源码启动。
 
 ### 从源码启动
 
@@ -80,6 +80,8 @@ npm start
 ### 可选的 ChatGPT 账号登录
 
 Windows 和 macOS 用户在符合上游[非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)的前提下，可单独安装公开分发的登录组件：
+
+LeafBook 0.3.5 沿用 0.3.4 登录组件。已能正常登录的用户无需重装。
 
 1. 在设置中选择「ChatGPT 账号登录」，点击「下载组件」前往公开组件仓库 [Car1sK/sign-in-chatgpt-leafbook](https://github.com/Car1sK/sign-in-chatgpt-leafbook)。
 2. 在文件页点击 **Download raw file** 下载 `sign-in-chatgpt-leafbook-0.3.4.sb-login`（请勿使用 `Ctrl+S` 保存网页）。

@@ -1,6 +1,6 @@
 # 版本记录 · Changelog
 
-## 尚未发布 · Unreleased
+## 0.3.5 · 2026-12-21
 
 - 修复修改复习提纲后，中文要点找不到英文题目、反复生成相同「材料缺口」的问题。重新生成时可从本章关联资料找回题目和解答，保留旧版。
 - Exam Review can recover original-language questions and solutions after outline edits. Retrying an unmatched chapter keeps the previous answer without adding another identical gap notice.
@@ -10,6 +10,9 @@
 
 - 导入 PPTX 后可在「原文与源码」侧栏查看幻灯片、按引用跳转、缩放和下载原件。旧课件可直接补选原件，保留已有引用和笔记。
 - View PPTX slides from inline citations, zoom in, and download the local original. Reattach files to older imports from the sidebar without losing citations or notes.
+
+- LeafBook 0.3.5 继续使用独立的 ChatGPT 登录组件 0.3.4。已安装且能正常登录的用户无需重装组件。
+- LeafBook 0.3.5 keeps the optional ChatGPT sign-in component at 0.3.4. Existing working installations need no component update.
 
 ## 0.3.4 · 2026-12-16
 

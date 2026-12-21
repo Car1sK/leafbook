@@ -131,9 +131,9 @@ it('安装前无需组件仓库权限就能获得上游固定版本的许可链�
   expect(componentInfo.licenseUrl).toMatch(/^https:\/\/github\.com\/openai\/sign-in-with-chatgpt-devkit\/blob\/[0-9a-f]{40}\/LICENSE$/);
 });
 
-it('声明、下载地址与当前版本绑定', async () => {
+it('声明、下载地址与主程序指定的兼容组件版本绑定', async () => {
   const atRoot = (file: string) => readFile(new URL('../../' + file, import.meta.url), 'utf8');
-  const { version } = JSON.parse(await atRoot('package.json'));
+  const { chatgptComponentVersion: version } = JSON.parse(await atRoot('package.json'));
   expect(componentInfo.filename).toBe('sign-in-chatgpt-leafbook-' + version + '.sb-login');
   const notices = await atRoot('THIRD_PARTY_NOTICES.md');
   const releases = [...notices.matchAll(/\]\((https:\/\/github\.com\/[^)]+\/tree\/[a-f0-9]{40})\)/g)]

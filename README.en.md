@@ -84,7 +84,7 @@ Use **测试连接** to verify the setup, then click **保存并启用**. When u
 On Windows and macOS, for eligible use under the upstream [noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE), you can install the separately distributed sign-in component:
 
 1. In settings, choose **ChatGPT 账号登录** and click **下载组件** to open the public component repository [Car1sK/sign-in-chatgpt-leafbook](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
-2. On the file page, click **Download raw file** to save `sign-in-chatgpt-leafbook-0.3.4.sb-login` (do not save the web page with `Ctrl+S`).
+2. LeafBook 0.3.5 uses the 0.3.4 component. If sign-in already works, skip this installation. Otherwise, click **Download raw file** to save `sign-in-chatgpt-leafbook-0.3.4.sb-login` (do not save the web page with `Ctrl+S`).
 3. Return to settings and click **选择文件并安装**. Once local checksum verification passes, switch to ChatGPT and authorize in your browser.
 
 For a source checkout, you can also run `npm run enable:chatgpt` (or `npm run enable:chatgpt -- <path>`) and restart the app, or `npm run disable:chatgpt` to disable it without removing saved accounts or books.
