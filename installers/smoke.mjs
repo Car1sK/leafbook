@@ -56,7 +56,9 @@ async function launch(previous) {
     assert.match(await (await get('/')).text(), /<title>LeafBook<\/title>/);
     const {chatgpt} = await json('/api/settings');
     assert.equal(chatgpt.available, false);
-    assert.equal(chatgpt.installer.filename, 'sign-in-chatgpt-leafbook-' + manifest.version + '.sb-login');
+    const installed = JSON.parse(readFileSync(join(root, 'app', 'server', 'package.json'), 'utf8'));
+    assert.equal(installed.version, manifest.version);
+    assert.equal(chatgpt.installer.filename, 'sign-in-chatgpt-leafbook-' + manifest.chatgptComponentVersion + '.sb-login');
     assert.equal(chatgpt.installer.state, previous && process.platform !== 'linux' ? 'invalid' : 'absent');
     const { books } = await json('/api/books');
     assert.equal(books.length, 1);
