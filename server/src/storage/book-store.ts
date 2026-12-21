@@ -89,6 +89,17 @@ function sourceBindings(
   return resolved === undefined ? {} : { sourceRefs: resolved };
 }
 
+function refreshReviewOutline(book: Book, chapter: Chapter) {
+  const draft: Chapter = { ...chapter, rootNodeId: undefined, outline: undefined };
+  prepareReviewChapter(book, draft);
+  if (!chapter.rootNodeId) chapter.outline = draft.outline;
+  else if (chapter.outline?.review && draft.outline) {
+    chapter.outline = { ...draft.outline, parts: chapter.outline.parts.map(part => ({
+      ...part, title: chapter.title, goal: chapter.summary,
+    })) };
+  }
+}
+
 function retainReviewSources(guide: ReviewGuide, refs: string[]) {
   const allowed = new Set(refs);
   guide.scopeSourceIds = guide.scopeSourceIds.filter(id => allowed.has(id));
@@ -1377,14 +1388,7 @@ export class BookStore {
               const changedBinding = !isDeepStrictEqual(prev.sourceRefs,next.sourceRefs);
               const changedContent = prev.title!==next.title || prev.summary!==next.summary ||
                 !isDeepStrictEqual(prev.keyConcepts,next.keyConcepts);
-              if (changedContent) {
-                const draft: Chapter = { ...next, rootNodeId: undefined, outline: undefined };
-                prepareReviewChapter(current,draft);
-                if(!next.rootNodeId) next.outline=draft.outline;
-                else if(next.outline?.review && draft.outline) {
-                  next.outline={...draft.outline,parts:next.outline.parts.map(part=>({...part,title:next.title,goal:next.summary}))};
-                }
-              }
+              if (changedContent) refreshReviewOutline(current, next);
               if (changedBinding && next.outline?.review) {
                 next.outline.review.restricted=true;
                 retainReviewSources(next.outline.review,next.sourceRefs??[]);
@@ -1930,7 +1934,7 @@ export class BookStore {
           const extra = resolveSourceRefsToIds(upd.sourceRefs, current.sources, false) ?? [];
           if (extra.length) ch.sourceRefs = [...new Set([...existing, ...extra])];
         }
-        const replan = current.learningMode === 'review' && !ch.rootNodeId &&
+        const replan = current.learningMode === 'review' && (!ch.rootNodeId || ch.outline?.review) &&
           (upd.title?.trim() && upd.title.trim()!==ch.title ||
            upd.summary?.trim() && upd.summary.trim()!==ch.summary ||
            upd.keyConcepts && !isDeepStrictEqual(upd.keyConcepts,ch.keyConcepts));
@@ -1938,10 +1942,7 @@ export class BookStore {
           if (upd.title?.trim()) ch.title = upd.title.trim();
           if (upd.summary?.trim()) ch.summary = upd.summary.trim();
           if (upd.keyConcepts) ch.keyConcepts = upd.keyConcepts.map((k) => k.trim()).filter(Boolean).slice(0, 6);
-        }
-        if(replan) {
-          if(ch.outline?.review)delete ch.outline;
-          prepareReviewChapter(current,ch);
+          if (replan) refreshReviewOutline(current, ch);
         }
         ch.updatedAt = now;
       }

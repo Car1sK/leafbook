@@ -856,6 +856,89 @@ it('有完整原理时数字或选项可以单独作为卷面答案，不能误�
   });
 });
 
+it('改成中文提纲后从关联英文资料恢复题目与解答，保留原版且下次复用已核验的计划', async () => {
+  const lookup = JSON.stringify({methods:[{name:'比较不同路段的用时',sourceRefs:['S2','S3'],
+    queries:['average speed','Problem 1'],questions:['S2Q1','S3Q1'],contrast:null},
+    {name:'同一道题换算时间',sourceRefs:['S2'],queries:['time'],questions:['S2Q1']}]});
+  const text = '### 比较不同路段的用时\n**题目** 走 6 千米用了两小时，平均速度是多少？[S2:p2]\n**怎么想** 平均速度是平均每小时走多远。把这段路平均分成两份。[S3:p3]\n**卷面答案** 每小时走 3 千米。';
+  await exercise([JSON.stringify({methods:[]}), lookup, text, text], async ({store,post,prompts}) => {
+    const book = await store.createBook({title:'复习',overview:'',learningMode:'review',
+      sources:[material('未关联的讲义','do not submit unrelated notes'),
+        material('卷一','<!-- page:1 -->\n## Question Bank\n'+'𝑄'.repeat(80)+'\n<!-- page:2 -->\n## Problem 1\nGiven 6 km in 2 hours, calculate the average speed.'),
+        material('卷二','<!-- page:1 -->\n## Worked Solutions\n<!-- page:3 -->\n## Problem 1\nDivide distance by time: 3 km/h.')],
+      chapters:[{title:'应用题',summary:'读题',keyConcepts:['单位'],sourceRefs:['S2','S3']}]});
+    const c = book.chapters[0]!;
+    const base = '/' + book.id + '/chapters/' + c.id;
+    const old = (await post(base+'/generate')).at(-1);
+    expect(old.node.content).toContain('材料缺口');
+    await store.updateOutline(book.id,{baseOutline:outlineSnapshot((await store.getBook(book.id))!),chapters:[{id:c.id,title:'平均速度',summary:'学会计算速度',keyConcepts:['路程','时间'],sourceRefs:c.sourceRefs}]});
+    const done = (await post(base+'/parts/part_1/generate',{regenerate:true})).at(-1);
+    expect(done).toMatchObject({type:'done',node:{version:2,content:text}});
+    expect(prompts[1]).toContain('学会计算速度');
+    expect(prompts[1]).toContain('𝑄');
+    expect(prompts[1]).not.toMatch(/\p{Cs}/u);
+    expect(prompts.join('')).not.toContain('unrelated notes');
+    expect(prompts[2]).toContain('题目位置：[S2:p2]。解法依据：[S3:p3]');
+    expect(prompts[2]).toContain('与本题接续的答案页：[S3:p3]');
+    expect(done.outline.review.methods).toHaveLength(1);
+    expect(done.outline.review.methods[0].name).toBe('比较不同路段的用时');
+    expect((await post(base+'/generate',{regenerate:true})).at(-1).node.version).toBe(3);
+    expect(prompts).toHaveLength(4);
+    const restored = await store.restoreBackup(await store.exportBackup(book.id));
+    expect(restored.chapters[0]!.outline?.review?.methods[0]?.name).toBe('比较不同路段的用时');
+  });
+});
+
+it('无相关材料时重试不能增加重复缺口版本或改写提纲',async()=>{
+  await exercise(['{"methods":[]}', '{"methods":[]}'],async({store,post})=>{
+    const b=await store.createBook({title:'复习',overview:'',learningMode:'review',
+      sources:[material('Reading','The chapter is about political history.')],
+      chapters:[{title:'统计计算',summary:'求平均数',keyConcepts:['平均数'],sourceRefs:['S1']}]});
+    const url='/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate';
+    const first=(await post(url)).at(-1);
+    expect(first.node.content).toContain('材料缺口');
+    const next=(await post(url,{regenerate:true})).at(-1);
+    expect(next.type).toBe('error');
+    expect(next.node.versionCount).toBeUndefined();
+    expect(next.node.content).toBe(first.node.content);
+    expect(next.outline).toEqual(first.outline);
+    const updated=await store.adaptOutlineNonDestructive(b.id,{updates:[{id:b.chapters[0]!.id,title:'材料分析',keyConcepts:['历史文献']}]});
+    const chapter=updated.chapters[0]!;
+    expect(chapter.outline?.review?.methods[0]?.name).toBe('材料分析');
+    expect(chapter.outline?.parts[0]?.nodeId).toBe(first.node.id);
+    expect(chapter.nodes[first.node.id]?.content).toBe(first.node.content);
+  });
+});
+
+it('合卷中题目之后的答案标题不改变原题身份，明确取消关联时不搜索全书',async()=>{
+  await exercise([],async({store})=>{
+    const book=await store.createBook({title:'复习',overview:'',learningMode:'review',
+      sources:[material('试卷','<!-- page:1 -->\n## Question 1\n已知路程 6 千米，用时 2 小时，求平均速度。\n## 参考答案\n6÷2=3。')],
+      chapters:[{title:'速度',summary:'',keyConcepts:['平均速度']}]});
+    const guide={scopeSourceIds:[],excluded:[],methods:[{name:'速度',queries:['平均速度'],scope:[],sourceIds:[]}]};
+    const g=await store.groundSources(book,'速度',18000,undefined,'',guide);
+    expect(g.evidence![0]!.examples).toEqual(['S1:p1']);
+    const empty=await store.groundSources(book,'速度',18000,[],'',{...guide,restricted:true});
+    expect(empty.citations).toEqual([]);
+  });
+});
+
+it('找到片段但模型确认只有标题时，保留旧版本和可重试的提纲', async () => {
+  const lookup = JSON.stringify({methods:[{name:'计算速率',queries:['average speed'],sourceRefs:['S1']}]});
+  const gap = '### 计算速率\n**材料缺口** 仅有平均速度的标题与编号，未提供计算所需的路程与时间。';
+  await exercise(['{"methods":[]}',lookup,gap],async({store,post})=>{
+    const b=await store.createBook({title:'复习',overview:'',learningMode:'review',
+      sources:[material('Lecture','Topic list: average speed, page 30.')],
+      chapters:[{title:'速度',summary:'求速度',keyConcepts:['速度'],sourceRefs:['S1']}]});
+    const url='/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate';
+    const first=(await post(url)).at(-1);
+    const next=(await post(url,{regenerate:true})).at(-1);
+    expect(next.type).toBe('error');
+    expect(next.node.versionCount).toBeUndefined();
+    expect(next.outline).toEqual(first.outline);
+  });
+});
+
 it('课件没有题号时按情境找回题干和后续各问解答，不用其他试卷里的同名概念顶替原题', async () => {
   const slides = {
     ...material('Lecture 1', [

@@ -157,6 +157,7 @@ export class SourceLibrary {
     const sql =
       'SELECT text, page_num, line_start, line_end, heading, chunk_index FROM source_chunks WHERE book_id=? AND source_id=? AND ';
     const neighbor = this.db.prepare(sql + 'chunk_index=?');
+    const opening = this.db.prepare('SELECT substr(text,1,300) AS intro FROM source_chunks WHERE book_id=? AND source_id=? AND chunk_index=0');
     const atLine = this.db.prepare(sql + 'line_start<=? AND line_end>=? ORDER BY chunk_index');
     const onPage = this.db.prepare(sql + 'page_num=? ORDER BY chunk_index');
     const location = (row: Record<string, unknown>) => ({
@@ -170,6 +171,7 @@ export class SourceLibrary {
     return {
       search,
       read: id => this.read(bookId, 'full', id)[0],
+      opening: id => String(opening.get(bookId, id)?.intro ?? ''),
       locate: (q, doc) => {
         if (!q.lineStart && !q.pageNum) return;
         const chunks = q.lineStart

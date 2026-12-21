@@ -6,11 +6,12 @@ import {
   type ExternalSourceChunkHit as Hit,
   type GroundedSourceContext,
 } from './source-context.js';
-import { answerLead, answerMarker, caseQuestions, containsQuestion, materialRole, normalized } from './review-materials.js';
+import { answerLead, answerMarker, caseQuestions, containsQuestion, isSolutionBook, materialRole, normalized } from './review-materials.js';
 
 export type ReviewIndex = {
   search: (query: string, ids?: string[]) => Promise<Hit[]>;
   read: (id: string) => BookSource | undefined;
+  opening: (id: string) => string;
   next: (hit: Hit) => Hit | undefined;
   locate: (question: ReviewQuestion, doc: BookSource) => Hit | undefined;
 };
@@ -90,7 +91,7 @@ export async function groundReview(
 ): Promise<GroundedSourceContext> {
   const positions = new Map(sources.map((s, i) => [s.id, i + 1]));
   const scope = new Set(guide.scopeSourceIds);
-  const allowed = new Set(refs?.length ? refs : sources.map(s => s.id));
+  const allowed = new Set(refs?.length || guide.restricted ? refs : sources.map(s => s.id));
   const methods = guide.methods.map(m => ({
     terms: termsFor(m),
     ids: new Set(m.sourceIds),
@@ -143,6 +144,7 @@ export async function groundReview(
   const docs = sources;
   const bound = docs.filter(s => allowed.has(s.id));
   const read = new Set<string>();
+  const solutions = new Map<string, boolean>();
   let room = Math.max(36_000, budget * 3);
   // Short worksheets need the actual text even when the paper and the exam use different languages.
   const priority = (s: BookSource) =>
@@ -191,11 +193,15 @@ export async function groundReview(
 
   const hits = [...pool.values()];
   const cases = caseQuestions(hits);
+  for (const id of new Set(hits.map(hit => hit.sourceId))) {
+    solutions.set(id, isSolutionBook(index.opening(id)));
+  }
   const all = hits
     .map(hit => {
       const text = normalized(hit.text);
       const role = materialRole(hit.sourceTitle);
-      const key = keyText.test(hit.sourceTitle + ' ' + text) || answerMarker.test(hit.text);
+      const solution = solutions.get(hit.sourceId);
+      const key = solution || keyText.test(hit.sourceTitle + ' ' + text) || answerMarker.test(hit.text);
       const anchored = methods.map(m =>
         m.questions.filter(
           q =>
@@ -206,8 +212,8 @@ export async function groundReview(
             containsQuestion(text, q.label),
         ),
       );
-      const example = anchored.some(a => a.length) || sampleText.test(hit.text) ||
-        cases.has(hit) || (!key && role === '题目');
+      const example = !solution && (anchored.some(a => a.length) ||
+        sampleText.test(hit.text) || cases.has(hit) || (!key && role === '题目'));
       const support = key || !example;
       const needsBody = headerOnly.test(hit.text.trim());
       const tail = example && (needsBody || /[：:（(=+，,]$/.test(hit.text.trim())) ? index.next(hit) : undefined;
@@ -221,6 +227,10 @@ export async function groundReview(
       const strength = methods.map((m, i) => {
         if (needsBody && !next) return 0;
         if (anchored[i]!.length) return 25;
+        if (guide.restricted && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
+        if (solution && m.questions.some(q => q.sourceId === hit.sourceId)) return 0;
+        if (solution && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
+        if (example && !key && m.questions.some(q => solutions.get(q.sourceId) === false && q.pageNum)) return 0;
         if (questionHeading.test(hit.text.trim()) && !key && m.questions.some(q => q.sourceId === hit.sourceId))
           return 0;
         const signals = m.terms.map(t => signal(text, t));
@@ -245,6 +255,7 @@ export async function groundReview(
         hit,
         example,
         support,
+        solution,
         strength,
         anchored,
         objectives: guide.methods.map(m =>
@@ -308,12 +319,14 @@ export async function groundReview(
         if (!w) continue;
         const newTask = !ev.support.length && !ev.examples.length;
         const neededContrast = !ev.contrasts.length && c.anchored[i]!.some(q => q.contrast);
-        const neededPrimary = !ev.primary && c.anchored[i]!.some(q => !q.contrast);
+        const neededPrimary = c.example && !ev.primary && c.anchored[i]!.some(q => !q.contrast);
+        const neededAnswer = c.solution && !ev.answers.length && c.anchored[i]!.length > 0;
         const fills =
           (c.example && !ev.examples.length ? 1 : 0) +
           (c.support && !ev.support.length ? 1 : 0) +
           Number(neededContrast) +
-          Number(neededPrimary);
+          Number(neededPrimary) +
+          Number(neededAnswer);
         const newRoles = c.roles.filter(role => !filled[i]!.has(role)).length;
         const newObjectives = c.objectives[i]!.filter(t => !objectives[i]!.has(t)).length;
         value += w * (fills + (newTask ? 3 : 0) + newRoles * 0.32 + newObjectives);
@@ -341,8 +354,9 @@ export async function groundReview(
     for (const [i, w] of best.strength.entries()) {
       if (!w) continue;
       if (best.example) evidence[i]!.examples.push(...tags);
-      if (best.anchored[i]!.some(q => q.contrast)) evidence[i]!.contrasts.push(tag);
-      if (best.anchored[i]!.some(q => !q.contrast)) evidence[i]!.primary = true;
+      if (best.solution && best.anchored[i]!.length) evidence[i]!.answers.push(...tags);
+      if (best.example && best.anchored[i]!.some(q => q.contrast)) evidence[i]!.contrasts.push(tag);
+      if (best.example && best.anchored[i]!.some(q => !q.contrast)) evidence[i]!.primary = true;
       if (best.support) evidence[i]!.support.push(...tags);
       for (const role of best.roles) filled[i]!.add(role);
       for (const goal of best.objectives[i]!) objectives[i]!.add(goal);

@@ -37,6 +37,13 @@ const question =
 // A rhetorical heading and a numbered list of instructions are not a problem.
 export const answerMarker = /^[ \t>#*•-]*(?:参考答案|答案|解析|解答|answers?|solutions?)\s*(?:[：:]|$)/im;
 
+export function isSolutionBook(opening: string) {
+  const heading = opening.search(/^[ \t]*#{0,4}[ \t]*(?:worked solutions|answer key|参考答案|试题解析)[ \t]*$/im);
+  if (heading < 0) return false;
+  const before = opening.slice(0, heading);
+  return !/[?？]/.test(before) && !before.split('\n').some(line => question.test(line.trim()));
+}
+
 export function answerLead(text: string) {
   return normalized(text.split(answerMarker, 1)[0]!.replace(/^\s*(?:[-•]|[a-z][.)])\s*/i, ''));
 }

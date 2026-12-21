@@ -2,6 +2,9 @@
 
 ## 尚未发布 · Unreleased
 
+- 修复修改复习提纲后，中文要点找不到英文题目、反复生成相同「材料缺口」的问题。重新生成时可从本章关联资料找回题目和解答，保留旧版。
+- Exam Review can recover original-language questions and solutions after outline edits. Retrying an unmatched chapter keeps the previous answer without adding another identical gap notice.
+
 - 复习档按零基础讲题。先读懂题目、理解原理，再逐问看卷面答案。改进课件中无编号例题和后续答案页的匹配。已生成的讲解保持原样。
 - Exam Review now walks beginners through the question and reasoning before giving an exam-ready answer. It pairs unnumbered slide problems with their solution pages and preserves existing lessons.
 

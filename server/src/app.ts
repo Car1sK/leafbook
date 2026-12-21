@@ -39,6 +39,8 @@ import { previewLocalPath, protectCredentialDirectory, readLocalFileForSource } 
 import { AIProviderManager, loginUnavailable, ProviderRequestError } from './ai/provider.js';
 import { qualitySession, newQuizChecks } from './ai/quality.js';
 import { checkReviewLesson, localReviewGaps, ReviewDraftError, type ReviewLesson } from './ai/review-lesson.js';
+import { isDeepStrictEqual } from 'node:util';
+import { needsReviewLookup, recoverReviewGuide } from './ai/review-recovery.js';
 import { reviewInventory } from './ai/review-materials.js';
 import { buildReviewOutlinePrompt, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
 import { streamTextWithContinuation } from './ai/continuation.js';
@@ -1240,7 +1242,7 @@ export function createApp(options: CreateAppOptions): Express {
       // lecture on successful regeneration. A cancelled rewrite must keep its old guide.
       const changeFormat = isRootLecture && !job.resume && initialChapter.outline?.review &&
         !requestsCompactReview(book,initialChapter);
-      const prompt:GenerationPrompt = await Promise.race([
+      let prompt:GenerationPrompt = await Promise.race([
         changeFormat ? chapterPrompt(book,{...initialChapter,outline:undefined},false) : buildPrompt(book, job),
         cancelled,
       ]);
@@ -1320,6 +1322,27 @@ export function createApp(options: CreateAppOptions): Express {
 
       timeout.refresh();
       const provider = forGeneration(aiProvider, bookStore.reviewEngine, bookId, concepts);
+      const lookup = qualitySession(provider, signal, () => timeout.refresh(), 1);
+      let recovered: ChapterOutline['review'];
+      const retryMissing = rewriting && /^\*\*材料缺口[：:]?\*\*/m.test(original.content) &&
+        initialChapter.outline?.review?.restricted && !initialChapter.outline.review.methods.some(m => m.scope.length);
+      if (isRootLecture && !job.resume && prompt.review && (retryMissing ||
+          (localReviewGaps(prompt.review) && needsReviewLookup(initialChapter)))) {
+        const planning = await bookStore.getBookForPlanning(bookId);
+        if (!planning) throw new Error('书本已移除。');
+        const guide = await recoverReviewGuide({ ...book, sources: planning.sources }, initialChapter, lookup.send);
+        if (guide) {
+          const revised = { ...initialChapter, outline: { ...initialChapter.outline!, review: guide } };
+          const candidate: GenerationPrompt = await chapterPrompt(book, revised, true);
+          if (candidate.review && !localReviewGaps(candidate.review)) {
+            prompt = candidate;
+            available = candidate.availableCitations;
+            recovered = guide;
+          }
+        }
+        signal.throwIfAborted();
+        timeout.refresh();
+      }
       const gap = prompt.review && localReviewGaps(prompt.review);
       if (gap) splitter.push(gap);
       const result = gap
@@ -1353,6 +1376,14 @@ export function createApp(options: CreateAppOptions): Express {
         answerText = checked.text;
         if (checked.notes.length) quality.review = checked.notes;
       }
+      // A matching passage may still lack the actual question. Do not replace
+      // a saved lecture or cache a failed mapping when every task lacks evidence.
+      if (prompt.review && (gap || !/^\s*\*\*题目[：:]?\*\*/m.test(answerText))) {
+        recovered = undefined;
+        if (rewriting && original.content.trim()) {
+          throw new ProviderRequestError('review_incomplete', '没有找到与当前提纲匹配的题目或依据。请核对本章关联资料与题号。', true);
+        }
+      }
       const { sanitizedMarkdown, verifiedCitations } = verifyAndSanitizeNodeCitations(answerText, [
         ...available,
         ...(seed ? (original.citations ?? []) : []),
@@ -1366,10 +1397,17 @@ export function createApp(options: CreateAppOptions): Express {
         () => writeSse(res, { type: 'checking', kind: 'quiz', nodeId, turnId }));
       if (quizzes.length) quality.quizzes = quizzes;
       signal.throwIfAborted();
-      const usage = session.usage(result.usage);
+      const usage = session.usage(lookup.usage(result.usage));
       const saved = await bookStore.finishGeneration(bookId, chapterId, nodeId, token, (chapter, node) => {
         signal.throwIfAborted();
         const now = new Date().toISOString();
+        if (recovered) {
+          if (!chapter.outline || !isDeepStrictEqual(chapter.outline, initialChapter.outline) ||
+              !isDeepStrictEqual(chapter.sourceRefs, initialChapter.sourceRefs)) {
+            throw new Error('本章提纲或资料已变化，请刷新后重新生成。');
+          }
+          chapter.outline.review = recovered;
+        }
         if (prompt.replaceOutline || capturedOutline) {
           // 重写期间可能已按旧提纲生成了后续节，不能把它们从主线摘掉。
           if (hasLaterParts(chapter)) throw new Error('本章已有新的后续小节，请按当前提纲重试。');
