@@ -1,60 +1,95 @@
 # LeafBook
 
-[下载安装包](https://github.com/Car1sK/leafbook/releases) · [English](README.en.md) · [使用说明](docs/guide.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+**把你的资料，变成一本可以追问的书。**
 
-**本地优先的分支式 AI 学习书本**——按章节推进主线、在接缝随时分叉、划词追问归入右侧知识树，正文引文直达 PDF 原页或 PPTX 幻灯片。
+LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按章节学习。读到不懂的一句，把问题放在旁支里慢慢问，弄明白了再回到原来的段落。
 
-*界面为简体中文；首次启动内置离线示例，无需配置密钥即可体验。*
+[**下载**](#下载安装) · [先试一道题](#先试一道题) · [使用指南](docs/guide.md) · [English](README.en.md)
 
-![打开 PDF 原页核对题目、处理存疑小测、再回到知识树查看旁支追问](docs/media/study-book.gif)
+![在二分查找章节打开「相等时往哪找？」旁支，读完追问，返回原章节](docs/media/side-question.gif)
 
-## 核心特性
+*示例中的讲解和追问可离线阅读。提新问题或生成新课需要[配置模型](#模型配置)。*
 
-- **分支式对话与知识树**
-  - **主线章节**：按目录和小节顺序展开讲解，保持清晰的阅读位置，不因中途追问打乱主线。
-  - **接缝分叉**：可在任意小节接缝处点击「从此分叉」拉出平行主线，按不同思路继续推演，原主线完整保留。
-  - **旁支概念叶**：划词或随时提问会自动归入右侧知识树的旁支叶，支持叶内多轮追问、继续下钻子分支以及单轮重新生成与历史版本切换。旁支问答独立留在概念叶中，不打断正文阅读，也不会把整段长讨论塞回主线；续讲下一节主线时，仅轻度参考上一节尚未标“已掌握”的疑问标题（最多 5 条）及已掌握的概念名，以调整举例角度并避免重复。
-- **本地资料与原件对照**　每本书最多可添加 300 份 PDF、PPTX、Markdown、网页或代码讲义。点击正文引文（如 `S2 · p.2`）即可在侧栏查看对应的 PDF 原页或 PPTX 幻灯片。旧课件可在侧栏补选原件。导入后能核对缺失页和可检索页。相邻同源引文会合并，点开可选具体页。课件图表可在本机后台识字，选中的文字会随学习请求交给指定模型。
-- **小测独立求解与分歧拦截**：新生成的小测先独立求解核对，题干答案与解析存在分歧时自动标为「答案存疑，暂不判分」并展示冲突，支持对照原页「手动确认答案」或单题「重出此题」，历史版本与作答记录完整保留。
-- **跨语言讲题**　可以用中文问外语课件，并指定卷面答案的语言。系统先在本机找原文和图表。必要时，生成或追问会额外向当前模型请求一次问题或考点的跨语改写，使用在线模型会消耗额度。改写只用于查找，点击引文回看原页。[检索与核对说明](docs/guide.md#资料检索与核对)
-- **四个学习入口**
-  - **深学**：按章规划提纲并逐节展开，结合旁支追问、复述检验与间隔复习，适合系统学习新主题。
-  - **复习**　按考纲、样卷与讲义归纳题型。默认从零基础讲起，先读懂原题，再看每一步为什么这样做，最后给出卷面答案。左栏可对照考点，备考期间暂停长期复习排期。
-  - **速查**：针对具体问题一次讲清，按需手动触发「核对出处与推导」。
-  - **伴学**　粘贴项目对话、导入文本或按会话 ID 预览本机 Codex 的问答。自己选择要分析的片段，结合原话学会权衡方案、理解原理或核实验收依据。记录单独保存在项目里。
-- **讲题与图解**　从会改变解法的条件讲起。选中文字点「画图讲」，或看正文里的坐标图、无刻度示意图、对照表和流程图。[讲题方法与提示词](docs/teaching.md)。
-- **版本更新**　在应用内查看 GitHub 正式版提醒，选官方或第三方镜像下载，核对文件后手动安装。可在设置里关闭自动检查。[下载和更新说明](docs/guide.md#检查更新)。
-- **公式、隔离图解与简洁外观**：正文、小测与复习卡原生渲染 LaTeX 数学公式；结构示意图在隔离环境中绘制；内置**暖白 / 深色 / 纯白**三套外观。
+## 先试一道题
 
-选材与核对实现细节见[复习选材设计](specs/exam-review.md)与[小测与讲解核对](specs/answer-quality.md)。
+给定数组 `[1, 3, 4, 4, 9]`，下标从 0 开始。第一个**严格大于 4** 的数在哪个下标？
 
-## 界面预览
+**A**　2　　　 **B**　4　　　 **C**　9
 
-| [暖白 · 原页对照](docs/media/folio.png) | [深色 · 知识树与存疑小测](docs/media/obsidian.png) | [纯白 · 旁支多轮追问](docs/media/swiss.png) |
-|---|---|---|
-| ![暖白外观：左侧考点与章节，中间对照二分边界，右侧并排显示 PDF 原题第 2 页](docs/media/folio.png) | ![深色外观：存疑小测暂停判分并展开分歧，右侧显示本章知识树与 4 片概念叶](docs/media/obsidian.png) | ![纯白外观：概念叶内多轮追问、回答版本切换与子分支入口](docs/media/swiss.png) |
+<details>
+<summary><strong>想好再展开 · 为什么 2、4、9 都像是答案？</strong></summary>
+
+正确选项是 **B，返回下标 4**。下标 2 和 3 上的两个 4 都不满足条件。第一个更大的数是 9，题目要的是它的位置。
+
+只改一个条件，答案就变了。如果问的是「第一个**不小于** 4 的数」，遇到相等就得保留，答案是下标 **2**。
+
+[对照英文原题第 2 页](examples/bounds/practice.pdf) · [看看旁支里的下一问](docs/media/swiss.png)
+
+</details>
+
+**如果答案和解析对不上呢？** 示例小测故意设置了一处冲突。LeafBook 显示分歧、暂停判分。你可以点 `S2 · p.2` 打开原题，手动确认答案，再回看旧版。新生成的小测也会独立求解核对，仍可能漏错。
+
+![示例题暂停判分，展开后可对照答案和原解析](docs/media/quiz-conflict.png)
+
+[查看原页对照](docs/media/folio.png) · [观看完整示例](docs/media/study-book.gif)
+
+## 按自己的思路学
+
+- **一个概念没听懂**　选中文字提问，在知识树里继续问、另开子问题。想换一种解法，就在小节之间点「从此分叉」，原来的学习路线仍然保留。[了解分支与追问](docs/guide.md#阅读和追问)
+- **要准备一门考试**　把考纲、样卷和讲义放进「复习」，按题型逐步讲解。可以用中文问英文课件，按考试要求指定作答语言，点击引文核对 PDF 原页或 PPTX 幻灯片。
+- **要系统学一门课**　用「深学」逐节推进，结合图解、复述和间隔复习。只有一个疑问，用「速查」直接问。
+- **想看懂一段项目讨论**　用「伴学」选取对话中的几句话，结合原话理解方案的取舍。[了解伴学](docs/guide.md#边做边学)
+
+<details>
+<summary>查看三种阅读外观</summary>
+
+**暖白 · 对照讲义原页**
+
+![暖白主题下正文与 PDF 原题并排](docs/media/folio.png)
+
+**深色 · 核对小测分歧**
+
+![深色主题下的小测与知识树](docs/media/obsidian.png)
+
+**纯白 · 阅读旁支追问**
+
+![纯白主题下的多轮旁支问答](docs/media/swiss.png)
+
+</details>
 
 ## 快速开始
 
 ### 下载安装
 
-在 [Releases](https://github.com/Car1sK/leafbook/releases) 中展开 **Assets**，选择适合本机的安装包。安装版自带运行环境，首次打开即可离线阅读示例书。
+[LeafBook 0.5.0](https://github.com/Car1sK/leafbook/releases/tag/v0.5.0) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
 
-| 系统 | 下载文件 | 启动 |
-|---|---|---|
-| Windows 64 位 | `Windows-x64-Setup.exe` | 安装后在开始菜单打开 LeafBook |
-| macOS（Apple 芯片和 Intel） | `macOS-universal.pkg` | 在「应用程序」打开 LeafBook |
-| Ubuntu、Debian | `amd64.deb` 或 `arm64.deb` | 从应用菜单打开 LeafBook |
-| Fedora 等 RPM 发行版 | `x86_64.rpm` 或 `aarch64.rpm` | 从应用菜单打开 LeafBook |
+- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
+- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-macOS-universal.pkg) · 从「应用程序」打开。
+- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-arm64.deb)
+- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-aarch64.rpm)
 
-启动后会在默认浏览器打开本机书架。Windows 和 Linux 使用期间请保留终端窗口。安装版的书库在用户目录，使用旧书库前请先看[迁移说明](docs/guide.md#更新与换电脑)。本版 Windows 安装包未做发布者签名，macOS 安装包未经开发者签名和 Apple 公证。系统可能提示或阻止运行，也可按下文从源码启动。
+Windows 包未做发布者签名，macOS 包未经开发者签名和 Apple 公证。系统阻止安装时可[从源码启动](#从源码启动)。Linux 支持离线阅读和本机 Ollama，暂不支持加密保存 API 密钥或账号登录。
+
+启动后，默认浏览器会打开本机书架。Windows 和 Linux 用户请保留终端窗口。升级或换电脑前先退出应用，[备份整个书库](docs/guide.md#更新与换电脑)。
+
+### 免密钥体验内置示例
+
+1. 打开《数据结构期中复习（示例）》的「二分边界」。已有书库可点「打开示例书」。
+2. 在右侧「知识树」点「相等时往哪找？」，读完已有追问，点「返回章节」。
+3. 点正文的 `S2 · p.2` 核对第 2 页。展开「查看分歧与原解析」，点「手动确认答案」选 B，点「确认选 B」，再切回上一版。
+
+### 模型配置
+
+在右上角设置中选择「本地 Ollama」并选取已下载的模型，或在 Windows、macOS 上填写 OpenAI 兼容服务的地址、密钥和模型名。先「测试连接」，再「保存并启用」。在线测试、生成和核对可能消耗服务额度。
+
+[模型设置](docs/guide.md#选择模型通道) · [资料检索与核对](docs/guide.md#资料检索与核对)
 
 ### 从源码启动
 
-需要 [Node.js 24](https://nodejs.org/)（自带 npm）。克隆本仓库或点击 **Code → Download ZIP** 解压至可写目录。
+<details>
+<summary>Node.js 24 · 首次构建与本地检索模型</summary>
 
-- **Windows**：双击解压目录中的 `start.cmd`，首次启动会自动安装依赖、构建并打开应用（网络中断后再次双击可续装）。
-- **macOS / Linux（或 Windows 命令行）**：在项目根目录运行：
+安装 [Node.js 24](https://nodejs.org/) 和 npm。克隆仓库或解压源码到可写目录。Windows 可双击 `start.cmd` 自动安装、构建与启动。也可在仓库根目录执行：
 
 ```sh
 npm ci --no-audit --no-fund
@@ -62,49 +97,24 @@ npm run build
 npm start
 ```
 
-0.5.0 安装包包含本地语义检索模型。源码用户可在首次构建后运行一次 `npm run prepare:semantic`，下载并核对约 135 MB 的模型文件，重启后生效。下载困难时可显式选择第三方镜像 `npm run prepare:semantic -- --mirror`。未准备模型时仍可按关键词和标题检索。详见[资料检索与核对](docs/guide.md#资料检索与核对)。
+以后运行 `npm start`，打开 [本机书架](http://127.0.0.1:4310) 或终端给出的地址。安装包内含本地语义检索模型。源码版可在首次构建后运行 `npm run prepare:semantic` 下载并校验约 135 MB 的模型，重启生效。可选第三方镜像 `npm run prepare:semantic -- --mirror`。不下载也能按关键词和标题检索。
 
-首次构建完成后，后续启动只需执行 `npm start`，在浏览器打开 [http://127.0.0.1:4310](http://127.0.0.1:4310)（端口被占用时使用终端输出的地址）。
-
-> Windows 与 macOS 支持全部功能；Linux 支持离线阅读与免密本机 Ollama，暂不支持持久化保存加密 API Key 及账号登录。版本升级与迁移前请先退出应用并备份整个 `data` 目录，详见[更新与换电脑](docs/guide.md#更新与换电脑)。
-
-### 免密钥体验内置示例
-
-1. 首次启动后，书架默认包含《数据结构期中复习（示例）》，随书附带 [S1 期中范围说明](examples/bounds/scope.pdf) 与 [S2 二分查找例题](examples/bounds/practice.pdf) 两份 PDF 原件。（已有书库可通过「打开示例书」添加。）
-2. 打开第一章「二分边界」，点击正文中的 `S2 · p.2` 在右侧直接核对原题第 2 页。
-3. 展开小测中的「查看分歧与原解析」，使用「手动确认答案」选择 B 并切回上一版查看原题；切换右侧「知识树」，点开「相等时往哪找？」查看旁支多轮追问。
-
-### 模型配置
-
-在右上角设置中选择模型通道：
-
-- **OpenAI 兼容接口（API Key）**：填写基础地址（如 `https://api.openai.com/v1`，也兼容直接粘贴 `/chat/completions` 完整地址）、API Key 与模型名，支持「拉取模型列表」点选。
-- **本机 Ollama（免密钥）**：启动本机 Ollama 后选择「本地 Ollama」预设并选取已下载模型；模型推理本身不出本机。
-
-建议先点击「测试连接」，通过后再点击「保存并启用」。使用在线模型或搜索服务时，测试连接、生成与核对都会消耗对应服务额度。
+</details>
 
 ### 可选的 ChatGPT 账号登录
 
-Windows 和 macOS 用户在符合上游[非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)的前提下，可单独安装公开分发的登录组件：
-
-LeafBook 0.5.0 沿用 0.3.4 登录组件。已能正常登录的用户无需重装。
-
-1. 在设置中选择「ChatGPT 账号登录」，点击「下载组件」前往公开组件仓库 [Car1sK/sign-in-chatgpt-leafbook](https://github.com/Car1sK/sign-in-chatgpt-leafbook)。
-2. 在文件页点击 **Download raw file** 下载 `sign-in-chatgpt-leafbook-0.3.4.sb-login`（请勿使用 `Ctrl+S` 保存网页）。
-3. 返回设置点击「选择文件并安装」，本地校验通过后即可切换至 ChatGPT 完成授权。
-
-使用源码版时，也可在项目根目录运行 `npm run enable:chatgpt` 并重启应用。停用与详细说明见[使用说明 · 可选的 ChatGPT 登录](docs/guide.md#可选的-chatgpt-登录)。
+Windows 和 macOS 用户可按[独立组件说明](docs/guide.md#可选的-chatgpt-登录)安装，仅限符合许可的非商业用途。浏览示例或连接本机 Ollama 均不需要该组件。
 
 ## 数据与隐私
 
-- **本地存储**（[不同系统的书库位置](docs/guide.md#数据位置)）中的书本、笔记、知识树与全文索引保存在 `data/study-book.db`，上传的 PDF 和 PPTX 原件分别去重保存在 `data/pdf-originals/` 和 `data/pptx-originals/`，原文件不会发送给模型。单书最多 300 份个人资料（单份 PDF/PPTX 上限 30 MiB、PDF 最多 3,000 页，文本/Markdown 上限 10 MiB；纯扫描件需先做 OCR）。
-- **在线模型外发范围**：使用在线模型时，长资料按相关片段检索发送，但书内较短资料或勾选代码在单次预算内可能**整份**附带，生成目录时也会发送各份资料摘要。其他书的划词与错题不会自动带出（仅在旁支提问时手动「引用其他书」选取概念名才会附带）。
-- **本机 Ollama 与联网检索独立**：选择本机 Ollama 时，模型推理本身不出本机；「自动匹配公开资料」与「为本章补充公开资料」默认关闭且相互独立，手动开启或点击后仍会按需用书名（单章补充含章名）联网查询公开资料。外部图片默认不加载，需逐张点击加载。
-- **凭据保护**：API Key 与搜索密钥通过 Windows DPAPI 或 macOS 钥匙串加密保存，并绑定对应服务地址，切换接口地址不会误发旧密钥。
-- **导出与核对说明**：单书 JSON 导出包含提取原文与笔记（不含 PDF 或 PPTX 原件），导出时自动清理本机路径与临时授权参数；**导出单书 JSON 或分享笔记前，请自行核对正文、笔记与提取原文中是否包含不愿外传的个人内容**。完整备份请退出应用后复制整个 `data` 目录。模型核对仍可能漏错，复杂公式与关键结论请以原页为准。
+- 书本、笔记、索引和原件保存在[本机书库](docs/guide.md#数据位置)。PDF 和 PPTX 原文件不会发给模型。分享导出文件前请检查其中的提取文本和笔记。
+- 使用在线模型时，会发送相关文本（可能含图表识别文字），生成目录时还会发送资料摘要。**较短资料或选中的代码可能整份发送**。跨书提问仅附带本次手选的概念名，不会附带另一本书的划词、题目或作答。
+- 本机 Ollama 在你的电脑上推理。公开资料检索默认关闭，主动启用或补充资料时会用书名或书名与章名联网查询。[查看联网范围](docs/guide.md#为本章补充资料)
 
-## 开源许可与相关文档
+## 反馈与贡献
 
-- LeafBook 主程序与内置示例基于 [MIT 许可](LICENSE)开源；第三方依赖、字体与解码器许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
-- 可选的 [ChatGPT 登录组件](https://github.com/Car1sK/sign-in-chatgpt-leafbook)在独立公开仓库维护，适用上游[非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)；克隆或构建主程序不会安装该组件。
-- [使用说明](docs/guide.md) · [路线图](ROADMAP.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+[讲题与图解](docs/teaching.md) · [复习选材设计](specs/exam-review.md) · [小测与讲解核对](specs/answer-quality.md)
+
+[报告问题或建议](https://github.com/Car1sK/leafbook/issues/new/choose) · [私下报告安全问题](SECURITY.md#私下报告) · [参与贡献](CONTRIBUTING.md) · [路线图](ROADMAP.md) · [版本记录](CHANGELOG.md)
+
+主程序与内置示例采用 [MIT 许可](LICENSE)。[第三方声明](THIRD_PARTY_NOTICES.md) · 可选的 [ChatGPT 登录组件](https://github.com/Car1sK/sign-in-chatgpt-leafbook) 单独分发，适用[上游非商业许可](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE)，不会随主程序构建安装。
