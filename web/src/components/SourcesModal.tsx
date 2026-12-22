@@ -17,8 +17,9 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
+import { pageWarnings, SourcePageStatus } from './SourcePageStatus';
 import { uploadedDocumentFormat } from '../../../server/src/shared/document-format';
-import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, sourceMatches, unassignedSources, uploadFormat, useSourceBatch, useSourceDocument } from '../lib/sourceFiles';
+import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, sourceMatches, unassignedSources, uploadFormat, useSourceBatch, useSourceDocument, useSourceIndex } from '../lib/sourceFiles';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import type { Book, BookSource, LocalFilePreviewItem } from '../types';
 
@@ -90,9 +91,11 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
   const [onlyUnassigned, setOnlyUnassigned] = useState(false);
   const [filter, setFilter] = useState('');
   const sources = book.sources ?? [];
+  const progress = useSourceIndex(book,open);
   const expanded = open ? sources.find(s => s.id === expandedId) : undefined;
   const [showText, setShowText] = useState(false);
-  const preview = useSourceDocument(book.id, expanded && hasOriginal(expanded) && !showText ? undefined : expanded);
+  const preview = useSourceDocument(book.id, expanded && hasOriginal(expanded) && !showText ? undefined : expanded,
+    undefined, expanded && (progress?.get(expanded.id)?.pageCheck?.figures ?? expanded.pageCheck?.figures));
   const remaining = MAX_SOURCES_PER_BOOK - sources.filter(s => !s.provenance || s.provenance === 'user').length;
   const unassigned = new Set(open ? unassignedSources(book).map(s => s.id) : []);
   const matches = sources.map((source, index) => ({source, index})).filter(({source, index}) =>
@@ -144,15 +147,18 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
     if (!files.length || busy) return;
     setBusy(true);
     setFilter('');
+    setOnlyUnassigned(false);
     setError(null);
     let imported = 0;
+    let warnings = 0;
     try {
       const problem = await batch.process(files, remaining, f => f.name, async file => {
         const result = await api.uploadBookFile(book.id, file, uploadFormat(file));
         onAdded(result);
+        if (pageWarnings(result.source).length) warnings++;
         imported++;
       });
-      if (imported) onToast(`已导入 ${imported} 份资料。`);
+      if (imported) onToast(`已导入 ${imported} 份资料。` + (warnings ? `请核对其中 ${warnings} 份的提示页码。` : ''));
       if (problem) setError(problem);
     } finally { setBusy(false); }
   }
@@ -242,7 +248,8 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
       onAdded(res);
       setUrlInput('');
       setUrlTitle('');
-      onToast(`已抓取「${res.source.title}」（${formatCharCount(res.source.charCount)}）。`);
+      onToast(`已抓取「${res.source.title}」（${formatCharCount(res.source.charCount)}）。` +
+        (pageWarnings(res.source).length ? '请核对提示页码。' : ''));
     } catch (err) {
       setError(err instanceof Error ? err.message : '抓取网页失败。');
     } finally {
@@ -528,7 +535,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                         <span className="source-item__title">{src.title}</span>
                       </button>
                       <div className="source-item__meta">
-                        <span>{metaText}</span>
+                        {!src.pageCheck && <span>{metaText}</span>}
                         {src.kind === 'local-file' && (
                           <button
                             type="button"
@@ -555,6 +562,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                       </div>
                     </div>
                     {src.origin && <div className="source-item__origin">{src.origin}</div>}
+                    <SourcePageStatus source={src} status={progress?.get(src.id)} />
                     {isOpen && format && !hasOriginal(src) && (
                       <AttachOriginal bookId={book.id} source={src} onAttached={onOriginalAttached} onToast={onToast} />
                     )}

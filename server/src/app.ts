@@ -41,7 +41,11 @@ import { referenceAnchorSchema } from './ai/reference-anchors.js';
 import { previewLocalPath, protectCredentialDirectory, readLocalFileForSource } from './ai/local-files.js';
 import { AIProviderManager, loginUnavailable, ProviderRequestError } from './ai/provider.js';
 import { qualitySession, newQuizChecks } from './ai/quality.js';
-import { checkReviewLesson, localReviewGaps, ReviewDraftError, type ReviewLesson } from './ai/review-lesson.js';
+import { createSearchRewrite, type SearchRewrite } from './ai/search-rewrite.js';
+import { checkReviewLesson, localReviewGaps, markPendingSources, ReviewDraftError, type ReviewLesson } from './ai/review-lesson.js';
+import { improvesCoverage, rememberQuestions, reviewNeeds, supplementReview, type MissingEvidence } from './ai/review-coverage.js';
+import { requestsQuestionsOnly } from './ai/review-paper.js';
+import { coverProblems, partQuery } from './ai/numbered-recall.js';
 import { needsReviewLookup, recoverReviewGuide } from './ai/review-recovery.js';
 import { reviewInventory } from './ai/review-materials.js';
 import { buildReviewOutlinePrompt, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
@@ -436,7 +440,7 @@ export function createApp(options: CreateAppOptions): Express {
     book: Book,
     queryText: string,
     chapter?: Chapter,
-    usage: { maxChars?: number; lesson?: boolean; question?: string } = {},
+    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string } = {},
   ): Promise<{ book: Book; grounded: GroundedSourceContext }> {
     let activeBook = book;
     if (book.sources?.some(s => s.kind === 'local-file' && s.origin)) {
@@ -450,8 +454,11 @@ export function createApp(options: CreateAppOptions): Express {
       budget,
       chapter?.sourceRefs,
       chapter?.summary,
-      usage.lesson ? chapter?.outline?.review : undefined,
+      usage.lesson || usage.question !== undefined ? chapter?.outline?.review : undefined,
       usage.question,
+      chapter,
+      usage.lesson && chapter && needsReviewLookup(chapter) ? undefined : usage.rewrite,
+      usage.topic,
     );
     return { book: activeBook, grounded };
   }
@@ -1093,17 +1100,18 @@ export function createApp(options: CreateAppOptions): Express {
     availableCitations: NodeCitation[];
     evidence: string;
     review?: ReviewLesson;
+    problemNumbers?: number[];
     planOutline?: boolean;
     replaceOutline?: boolean;
     retrofitPrefixNodes?: Array<{ id: string; title: string }>;
   };
 
-  async function chapterPrompt(book: Book, chapter: Chapter, keep: boolean) {
-    const { book: active, grounded } = await prepareGroundedSourcesForBook(
+  async function chapterPrompt(book: Book, chapter: Chapter, keep: boolean, supplement?: GroundedSourceContext, rewrite?: SearchRewrite): Promise<GenerationPrompt> {
+    const { book: active, grounded } = supplement ? {book,grounded:supplement} : await prepareGroundedSourcesForBook(
       book,
-      [chapter.title, chapter.summary, ...chapter.keyConcepts].join(' '),
+      partQuery(chapter, keep && book.learningMode==='review' ? chapter.outline?.parts[0] : undefined),
       chapter,
-      { lesson: keep },
+      { lesson: keep, rewrite, topic: keep ? chapter.outline?.parts[0]?.title : chapter.title },
     );
     const learnerProfile = bookStore.reviewEngine.getBookProfile(book.id);
     const prompt =
@@ -1118,7 +1126,7 @@ export function createApp(options: CreateAppOptions): Express {
             learnerProfile,
           })
         : buildChapterLecturePrompt(active, chapter, { groundedSources: grounded, learnerProfile });
-    return { ...prompt, planOutline: active.learningMode !== 'fast' && !keep, replaceOutline: !keep };
+    return { ...prompt, problemNumbers: grounded.problemNumbers, planOutline: active.learningMode !== 'fast' && !keep, replaceOutline: !keep };
   }
 
   async function runNodeStream<T extends { node: KnowledgeNode; chapter: Chapter; alreadyReady?: boolean; turnId?: string; resume?: boolean }>(
@@ -1126,7 +1134,7 @@ export function createApp(options: CreateAppOptions): Express {
     bookId: string,
     chapterId: string,
     prepare: (chapter: Chapter, book: Book) => T,
-    buildPrompt: (book: Book, job: T) => Promise<GenerationPrompt>,
+    buildPrompt: (book: Book, job: T, rewrite: SearchRewrite) => Promise<GenerationPrompt>,
     concepts?: z.infer<typeof conceptSelection>,
   ): Promise<void> {
     const token = randomUUID();
@@ -1246,8 +1254,34 @@ export function createApp(options: CreateAppOptions): Express {
       // lecture on successful regeneration. A cancelled rewrite must keep its old guide.
       const changeFormat = isRootLecture && !job.resume && initialChapter.outline?.review &&
         !requestsCompactReview(book,initialChapter);
+      const provider = forGeneration(aiProvider, bookStore.reviewEngine, bookId, concepts);
+      const translation = createSearchRewrite(provider, signal, () => timeout.refresh());
+      const lookup = qualitySession(provider, signal, () => timeout.refresh(), 1);
+      let rechecked = false;
+      const locateMaterials = async (needs?: MissingEvidence[]) => {
+        rechecked = true;
+        const planning = await bookStore.getBookForPlanning(bookId);
+        if (!planning) throw new Error('书本已移除。');
+        return recoverReviewGuide({ ...book, sources: planning.sources }, initialChapter, lookup.send, {
+          needs,
+          preview: (id, budget) => bookStore.reviewPreview(bookId, id, budget),
+          related: (queries, ids) => bookStore.semanticHits(book, queries, ids),
+          pageContains: (source, page, label) => bookStore.hasReviewPassage(bookId, source, page, label),
+        });
+      };
+      // An existing gap can be the starting point of a branch. Resolve the
+      // missing anchors for this request only, leaving the parent intact.
+      const root = initialChapter.rootNodeId && initialChapter.nodes[initialChapter.rootNodeId];
+      const hasGap = (text: string) => /^\*\*材料缺口[：:]?\*\*/m.test(text);
+      let promptJob = job;
+      if (!isRootLecture && !job.resume && book.learningMode === 'review' &&
+          (turnId || initialNode.question) && root && hasGap(root.content) && needsReviewLookup(initialChapter)) {
+        const review = await Promise.race([locateMaterials(), cancelled]);
+        if (review) promptJob = { ...job, chapter: { ...initialChapter, outline: { ...initialChapter.outline!, review } } };
+      }
       let prompt:GenerationPrompt = await Promise.race([
-        changeFormat ? chapterPrompt(book,{...initialChapter,outline:undefined},false) : buildPrompt(book, job),
+        changeFormat ? chapterPrompt(book,{...initialChapter,outline:undefined},false,undefined,translation.rewrite)
+          : buildPrompt(book, promptJob, rechecked ? async () => [] : translation.rewrite),
         cancelled,
       ]);
       signal.throwIfAborted();
@@ -1302,6 +1336,7 @@ export function createApp(options: CreateAppOptions): Express {
                 : []),
             ];
           } else {
+            if (book.learningMode==='review') coverProblems(parsedOutline,prompt.problemNumbers);
             if (parsedOutline.parts[0]) {
               parsedOutline.parts[0].nodeId = nodeId;
             }
@@ -1325,28 +1360,43 @@ export function createApp(options: CreateAppOptions): Express {
       }
 
       timeout.refresh();
-      const provider = forGeneration(aiProvider, bookStore.reviewEngine, bookId, concepts);
-      const lookup = qualitySession(provider, signal, () => timeout.refresh(), 1);
       let recovered: ChapterOutline['review'];
-      const retryMissing = rewriting && /^\*\*材料缺口[：:]?\*\*/m.test(original.content) &&
+      const retryMissing = rewriting && hasGap(original.content) &&
         initialChapter.outline?.review?.restricted && !initialChapter.outline.review.methods.some(m => m.scope.length);
-      if (isRootLecture && !job.resume && prompt.review && (retryMissing ||
-          (localReviewGaps(prompt.review) && needsReviewLookup(initialChapter)))) {
-        const planning = await bookStore.getBookForPlanning(bookId);
-        if (!planning) throw new Error('书本已移除。');
-        const guide = await recoverReviewGuide({ ...book, sources: planning.sources }, initialChapter, lookup.send);
+      const currentGuide = initialChapter.outline?.review;
+      if (isRootLecture && !job.resume && prompt.review && currentGuide) {
+        const general = needsReviewLookup(initialChapter) && (!!prompt.review.paper || retryMissing || !!localReviewGaps(prompt.review));
+        const needs = reviewNeeds(book, initialChapter, currentGuide, prompt.review, prompt.evidence);
+        let guide: ChapterOutline['review'];
+        if (general || needs.length) {
+          try {
+            guide = await Promise.race([locateMaterials(general ? undefined : needs), cancelled]);
+          } catch (error) {
+            // An optional lookup failure cannot discard material we already have.
+            signal.throwIfAborted();
+            if (localReviewGaps(prompt.review)) throw error;
+          }
+        }
         if (guide) {
           const revised = { ...initialChapter, outline: { ...initialChapter.outline!, review: guide } };
-          const candidate: GenerationPrompt = await chapterPrompt(book, revised, true);
-          if (candidate.review && !localReviewGaps(candidate.review)) {
+          const extra = general ? undefined : await supplementReview(
+            { ...prompt, review: prompt.review }, needs, guide, chapterSourceBudget(book),
+            (partial,room) => bookStore.groundSources(book,initialChapter.title,room,
+              initialChapter.sourceRefs,initialChapter.summary,partial),
+          );
+          const candidate = general || extra ? await chapterPrompt(book,revised,true,extra) : undefined;
+          if (candidate?.review && !localReviewGaps(candidate.review) &&
+              (general || improvesCoverage(prompt.review, candidate.review))) {
             prompt = candidate;
             available = candidate.availableCitations;
-            recovered = guide;
+            recovered = general ? guide : rememberQuestions(guide, candidate.review, available);
           }
         }
         signal.throwIfAborted();
         timeout.refresh();
       }
+      if (prompt.review && currentGuide && prompt.review.tasks.some(t=>!t.examples.length && !t.support.length))
+        markPendingSources(prompt.review, recovered ?? currentGuide, initialChapter.sourceRefs, bookStore.sourceIndex(bookId));
       const gap = prompt.review && localReviewGaps(prompt.review);
       if (gap) splitter.push(gap);
       const result = gap
@@ -1401,7 +1451,7 @@ export function createApp(options: CreateAppOptions): Express {
         () => writeSse(res, { type: 'checking', kind: 'quiz', nodeId, turnId }));
       if (quizzes.length) quality.quizzes = quizzes;
       signal.throwIfAborted();
-      const usage = session.usage(lookup.usage(result.usage));
+      const usage = session.usage(lookup.usage(translation.usage(result.usage)));
       const saved = await bookStore.finishGeneration(bookId, chapterId, nodeId, token, (chapter, node) => {
         signal.throwIfAborted();
         const now = new Date().toISOString();
@@ -1410,7 +1460,9 @@ export function createApp(options: CreateAppOptions): Express {
               !isDeepStrictEqual(chapter.sourceRefs, initialChapter.sourceRefs)) {
             throw new Error('本章提纲或资料已变化，请刷新后重新生成。');
           }
-          chapter.outline.review = recovered;
+          // A book-wide lookup is temporary. Persisting its file IDs on an
+          // unbound chapter would narrow later searches and invalidate backups.
+          if (chapter.sourceRefs?.length) chapter.outline.review = recovered;
         }
         if (prompt.replaceOutline || capturedOutline) {
           // 重写期间可能已按旧提纲生成了后续节，不能把它们从主线摘掉。
@@ -1421,6 +1473,9 @@ export function createApp(options: CreateAppOptions): Express {
             if (canRetitle(node)) node.title = chapter.title;
           }
           applyOutlineLinksInChapter(chapter);
+        } else if (!turnId && node.outlinePartId && isDeepStrictEqual(initialChapter.sourceRefs,chapter.sourceRefs) &&
+          isDeepStrictEqual(initialChapter.outline,chapter.outline) && bookStore.repairNumberedPlan(book,chapter)) {
+          capturedOutline=chapter.outline;
         }
         const answer = getAnswer(node, turnId);
         answer.content = sanitizedMarkdown;
@@ -1453,8 +1508,17 @@ export function createApp(options: CreateAppOptions): Express {
       const formatted = formatStreamError(error);
       if (error instanceof ReviewDraftError) partialContent=error.partial;
       const appended = !(error instanceof ReviewDraftError) && !!seed && !!partialContent.slice(seed.length).trim();
+      // When a revision contains usable review work, archive the previous
+      // version and keep the new draft visible. A gap alone is not a revision.
+      const keepReview = rewriting && isRootLecture && !!initialChapter.outline?.review &&
+        !job.resume && !signal.aborted && partialContent.trim() !== original.content.trim() &&
+        (error instanceof ReviewDraftError || ['stream_interrupted','output_truncated','invalid_stream'].includes(formatted.code)) &&
+        (requestsQuestionsOnly(book,initialChapter)
+          ? error instanceof ReviewDraftError && /^\s*\*\*题目[：:]?\*\*\s*\S/m.test(partialContent)
+          : /^\s*\*\*题目[：:]?\*\*[\s\S]+?^\s*\*\*怎么想[：:]?\*\*\s*\S/m.test(partialContent));
+      const saveRevision = appended || keepReview;
       const saved = await bookStore.finishGeneration(bookId, chapterId, nodeId, token, (chapter, node) => {
-        if (!rewriting || appended) {
+        if (!rewriting || saveRevision) {
           if (partialContent && !hasLaterParts(chapter)) applyOutlineLinksInChapter(chapter);
           const answer = getAnswer(node,turnId);
           const partial = verifyAndSanitizeNodeCitations(partialContent, [...available, ...(seed ? original.citations ?? [] : [])]);
@@ -1470,7 +1534,7 @@ export function createApp(options: CreateAppOptions): Express {
           }
         }
         return terminalState(chapter, node);
-      }, initialNode.status, appended ? { turnId } : undefined);
+      }, initialNode.status, saveRevision ? { turnId } : undefined);
       if (!saved || res.destroyed) return;
       if (!res.headersSent) {
         sendHttpError(res, error);
@@ -1481,7 +1545,9 @@ export function createApp(options: CreateAppOptions): Express {
         ? '生成中断，请重试。' : formatted.message;
       writeSse(res, {
         type: 'error', nodeId, turnId, ...formatted, ...saved,
-        message: rewriting && !appended ? `已保留原稿。${reason}` : formatted.message,
+        message: keepReview && error instanceof ReviewDraftError
+          ? '已保存本次讲解。「' + error.methodName + '」仍待核对，旧版可在标题下切换。'
+          : rewriting && !saveRevision ? `已保留原稿。${reason}` : formatted.message,
         ...(!rewriting && partialContent ? { partialContent } : {}),
       });
     } finally {
@@ -1525,7 +1591,7 @@ export function createApp(options: CreateAppOptions): Express {
         const keepExistingOutline = Boolean(chapter.outline?.parts.length && (chapter.outline.review || !regenerate || hasLaterParts(chapter)));
         const node = existingRoot ?? createRoot(chapter, keepExistingOutline);
         return { alreadyReady: isReady(node, regenerate), keepExistingOutline, node, chapter };
-      }, (book,result)=>chapterPrompt(book,result.chapter,result.keepExistingOutline));
+      }, (book,result,rewrite)=>chapterPrompt(book,result.chapter,result.keepExistingOutline,undefined,rewrite));
     } catch (error) {
       if (!res.headersSent) sendHttpError(res, error);
       else if (!res.writableEnded) res.end();
@@ -1607,7 +1673,7 @@ export function createApp(options: CreateAppOptions): Express {
         chapter.updatedAt = now;
 
         return { targetIdx, node: newNode, chapter };
-      }, async (book, result) => {
+      }, async (book, result, rewrite) => {
         const outline = result.chapter.outline!;
         const targetPart = outline.parts[result.targetIdx]!;
         const priorPartNodes: KnowledgeNode[] = [];
@@ -1623,8 +1689,9 @@ export function createApp(options: CreateAppOptions): Express {
         );
         const { book: groundedBook, grounded } = await prepareGroundedSourcesForBook(
           book,
-          `${result.chapter.title} ${targetPart.title} ${targetPart.goal}`,
-          result.chapter, {lesson:true},
+          book.learningMode==='review' ? partQuery(result.chapter, targetPart)
+            : `${result.chapter.title} ${targetPart.title} ${targetPart.goal}`,
+          result.chapter, {lesson:true,rewrite,topic:targetPart.title},
         );
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
         const prompt = buildChapterPartPrompt({
@@ -1691,7 +1758,7 @@ export function createApp(options: CreateAppOptions): Express {
           chapter,
           existingTrail,
         };
-      }, async (book, result) => {
+      }, async (book, result, rewrite) => {
         const questionSignals = collectUnmasteredQuestionSignals(
           result.chapter,
           result.existingTrail.map((n) => n.id),
@@ -1700,6 +1767,7 @@ export function createApp(options: CreateAppOptions): Express {
           book,
           `${result.chapter.title} ${result.chapter.summary} ${result.chapter.keyConcepts.join(' ')}`,
           result.chapter,
+          { rewrite, topic: result.chapter.title },
         );
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
         const prompt = buildLegacyContinueMainlinePrompt({
@@ -1753,7 +1821,7 @@ export function createApp(options: CreateAppOptions): Express {
         parent.updatedAt = now;
         chapter.updatedAt = now;
         return { node, chapter };
-      }, async (book, result) => {
+      }, async (book, result, rewrite) => {
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
         const queryForSources =
           effectiveRole === 'trunk'
@@ -1762,7 +1830,7 @@ export function createApp(options: CreateAppOptions): Express {
         const { book: groundedBook, grounded } =
           body.branchStyle === 'divergent' && book.learningMode !== 'review'
             ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
-            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter,{question:body.question});
+            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter,{question:body.question,rewrite});
 
         const prompt =
           effectiveRole === 'trunk'
@@ -1836,11 +1904,11 @@ export function createApp(options: CreateAppOptions): Express {
         if (!retry) (node.turns ??= []).push(turn);
         return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume };
       },
-      async (book, job) => {
+      async (book, job, rewrite) => {
         const { book: active, grounded } = await prepareGroundedSourcesForBook(
           book,
           [job.question, job.node.anchor?.quote, job.node.title, job.chapter.title].filter(Boolean).join(' '),
-          job.chapter,{question:job.question},
+          job.chapter,{question:job.question,rewrite},
         );
         return buildFollowupPrompt({
           book: active,
@@ -1900,23 +1968,24 @@ export function createApp(options: CreateAppOptions): Express {
         if (!node) throw new Error('找不到对应的知识节点。');
         if (chapter.rootNodeId===nodeId && !node.content.trim()) prepareReviewChapter(book, chapter);
         return { isRoot: chapter.rootNodeId === nodeId || node.parentId === null, node, chapter, ...retryOptions.parse(req.body) };
-      }, async (book, result) => {
+      }, async (book, result, rewrite) => {
         const nodeRole = getNodeRole(result.node);
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
-        const retryQuery = result.isRoot
-          ? `${result.chapter.title} ${result.chapter.summary} ${result.chapter.keyConcepts.join(' ')}`
-          : `${result.node.anchor?.quote ?? ''} ${result.node.question ?? result.node.title} ${result.chapter.title}`;
-        const { book: groundedBook, grounded } =
-          result.node.branchStyle === 'divergent' && book.learningMode !== 'review'
-            ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
-            : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
-              result.isRoot ? {lesson:true} : {question:result.node.question});
-
         const retryOutline = result.chapter.outline;
         const retryPartIdx =
           result.node.outlinePartId && retryOutline
             ? retryOutline.parts.findIndex((p) => p.id === result.node.outlinePartId)
             : -1;
+        const retryPart = retryOutline?.parts[retryPartIdx];
+        const retryQuery = retryPart && book.learningMode==='review' ? partQuery(result.chapter,retryPart)
+          : result.isRoot ? partQuery(result.chapter)
+          : `${result.node.anchor?.quote ?? ''} ${result.node.question ?? result.node.title} ${result.chapter.title}`;
+        const { book: groundedBook, grounded } =
+          result.node.branchStyle === 'divergent' && book.learningMode !== 'review'
+            ? { book, grounded: { promptText: '', citations: [], usedFts: false } as GroundedSourceContext }
+            : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
+              result.isRoot || retryPart ? {lesson:true,rewrite,topic:retryPart?.title} : {question:result.node.question,rewrite});
+
         const retryPriorPartNodes: KnowledgeNode[] = [];
         if (retryPartIdx > 0 && retryOutline) {
           for (let i = 0; i < retryPartIdx; i += 1) {
@@ -1972,7 +2041,7 @@ export function createApp(options: CreateAppOptions): Express {
           retryPartIdx < 0 &&
           (!retryOutline || retryOutline.parts.length === 0) &&
           groundedBook.learningMode !== 'fast';
-        return { ...prompt, planOutline: shouldParseInlineOutline };
+        return { ...prompt, problemNumbers: grounded.problemNumbers, planOutline: shouldParseInlineOutline };
       });
     } catch (error) {
       if (!res.headersSent) sendHttpError(res, error);

@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { emptySlideText } from '../shared/page-text.js';
 import { elements, invalid, parseXml, presentationSlides, relationships, type Xml } from '../shared/pptx-parts.js';
 import { crc32, inflateRawSync } from 'node:zlib';
 import type { BookSourceMeta } from '../types.js';
@@ -10,7 +11,7 @@ import { PPTX_EXPANDED_BYTES as MAX_BYTES } from '../source-limits.js';
 const MAX_XML_BYTES = 8 * 1024 * 1024;
 const tooLarge = () => new Error('PPTX 解压后的内容超过 50 MiB 上限，请压缩媒体或拆分课件后上传。');
 
-function openArchive(buffer: Buffer) {
+export function openArchive(buffer: Buffer) {
   if (buffer.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))) {
     throw new Error('检测到旧版 .ppt 二进制格式，暂不支持直接解析；请在 PowerPoint 或 WPS 中「另存为 .pptx」或导出 PDF 后上传。');
   }
@@ -40,7 +41,7 @@ function openArchive(buffer: Buffer) {
     offset = next;
   }
   if (offset !== end) throw invalid();
-  function read(name: string) {
+  function bytesForPart(name: string) {
     const entry = entries.get(name);
     if (!entry) throw invalid();
     if (entry.size > MAX_XML_BYTES) throw new Error('课件中单个 XML 文件超过 8 MiB，请简化复杂页面或拆分课件后上传。');
@@ -55,9 +56,10 @@ function openArchive(buffer: Buffer) {
       decoded = entry.method === 0 ? bytes : inflateRawSync(bytes, { maxOutputLength: Math.max(1, entry.size) });
     } catch { throw invalid(); }
     if (decoded.length !== entry.size || crc32(decoded) !== entry.crc) throw invalid();
-    return parseXml(decoded.toString('utf8'));
+    return decoded;
   }
-  return { entries, read };
+  function read(name: string) { return parseXml(bytesForPart(name).toString('utf8')); }
+  return { entries, read, bytesForPart };
 }
 
 function baselineText(text: string, baseline: number): string {
@@ -136,7 +138,7 @@ export function parsePptx(buffer: Buffer, title: string) {
     }
     const body = [text, notes && '> **讲师备注**\n' + notes.split('\n').map(line => '> ' + line).join('\n')].filter(Boolean).join('\n\n');
     if (body) hasText = true;
-    const page = '<!-- page:' + (i + 1) + ' -->\n' + (body || '（本页主要为图片或公式截图，未提取到可选中文字）');
+    const page = '<!-- page:' + (i + 1) + ' -->\n' + (body || emptySlideText);
     length += page.length;
     if (length > MAX_SOURCE_CHARS) throw new Error('课件文字超过单份 200 万字上限，请分成多份课件后上传。');
     pages.push(page);

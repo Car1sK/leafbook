@@ -69,6 +69,7 @@ export interface BookSourceMeta {
 }
 
 export interface BookSource {
+  pageCheck?: import('../../server/src/types').SourcePageCheck;
   originalPdfBytes?: number;
   originalPptxBytes?: number;
   id: string;
@@ -103,7 +104,7 @@ export interface DiscoverSourcesResponse {
   notice?: string;
 }
 
-export type SourceDocument = BookSource & { content: string };
+export type SourceDocument = BookSource & { content: string; figures?: import('../../server/src/types').PageFigure[] };
 export interface SourceDraft { id: string; sourceIds: string[] }
 
 export interface NodeCitation {

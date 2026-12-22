@@ -29,6 +29,38 @@
   padding: 1px;
 }
 .draft-source-chip { min-width: 0; max-width: 100%; }
+.draft-source-entry { min-width: 0; max-width: 100%; }
+.source-page-status {
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.source-page-status summary { cursor: pointer; user-select: none; }
+.source-page-status summary span { margin-left: 8px; font-weight: 600; color: var(--accent); }
+.source-page-status[open] summary { margin-bottom: 4px; }
+.source-page-status__warning { color: var(--warn); }
+.source-item .source-page-status { padding-left: 21px; }
+.source-inspector > .source-page-status {
+  flex-shrink: 0;
+  max-height: 25%;
+  overflow-y: auto;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.source-inspector__figure { margin-top: 6px; min-width: 0; max-width: 100%; }
+.source-inspector__figure summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.source-inspector__figure pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  max-width: 100%;
+  overflow: auto;
+  font: 12px/1.6 var(--font-mono);
+  white-space: pre;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
 .draft-source-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .draft-source-chip button { flex-shrink: 0; padding: 3px; }
 .source-filter.text-input, .source-picker .text-input { font-size: 13px; min-width: 0; padding: 6px 9px; }

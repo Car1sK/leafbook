@@ -1,6 +1,6 @@
 {
   "name": "study-book",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "chatgptComponentVersion": "0.3.4",
   "private": true,
   "type": "module",
@@ -13,6 +13,8 @@
   ],
   "scripts": {
     "enable:chatgpt": "node scripts/select-login.mjs enable",
+    "prepare:semantic": "node scripts/semantic-model.mjs",
+    "check:semantic": "node scripts/check-semantic.mjs",
     "build:server": "npm run build -w @study-book/server",
     "build:web": "npm run build -w @study-book/web",
     "build": "npm run build --workspaces && node scripts/runtime.mjs mark",

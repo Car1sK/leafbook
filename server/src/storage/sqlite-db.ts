@@ -1,37 +1,16 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-
-const CJK_RUN_RE = /[\u4e00-\u9fff\u3400-\u4dbf]+/g;
+import { compactTerms, searchTerms } from '../shared/search-terms.js';
 
 /**
  * Produces FTS5-friendly text supporting BOTH English/symbol word tokens (`unicode61`)
- * and 2-character Chinese terms (which `unicode61` alone does not segment and `trigram` misses).
+ * and two-character Han and kana terms that unicode61 alone does not segment.
  */
 export function buildFtsIndexText(raw: string): string {
   const clean = raw.replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  const bigrams: string[] = [];
-  const seen = new Set<string>();
-  CJK_RUN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = CJK_RUN_RE.exec(clean)) !== null) {
-    const run = match[0];
-    if (run.length === 1) {
-      if (!seen.has(run)) {
-        seen.add(run);
-        bigrams.push(run);
-      }
-      continue;
-    }
-    for (let i = 0; i < run.length - 1; i += 1) {
-      const bg = run.slice(i, i + 2);
-      if (!seen.has(bg)) {
-        seen.add(bg);
-        bigrams.push(bg);
-      }
-    }
-  }
+  const bigrams = [...new Set(compactTerms(clean))];
   return bigrams.length > 0 ? `${clean} ${bigrams.join(' ')}` : clean;
 }
 
@@ -40,41 +19,39 @@ export function buildFtsIndexText(raw: string): string {
  * on punctuation, quotes, operators, or mixed CJK + English identifiers).
  */
 export function buildFtsMatchQuery(rawQuery: string, operator: 'AND' | 'OR' = 'OR'): string | null {
-  const trimmed = rawQuery.trim();
-  if (!trimmed) return null;
-
-  const terms: string[] = [];
-  const seen = new Set<string>();
-  const pushTerm = (t: string) => {
-    const norm = t.trim().toLowerCase();
-    if (!norm || seen.has(norm)) return;
-    seen.add(norm);
-    terms.push(norm);
-  };
-
-  // ASCII / code tokens (length >= 2)
-  const asciiMatches = trimmed.match(/[a-zA-Z0-9_]{2,}/g) ?? [];
-  for (const token of asciiMatches) {
-    pushTerm(token);
+  const terms = new Set<string>();
+  for (const term of searchTerms(rawQuery, operator)) {
+    terms.add(term);
+    if (terms.size === 16) break;
   }
-
-  // CJK 2-grams (or single char if query is a single CJK char)
-  CJK_RUN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = CJK_RUN_RE.exec(trimmed)) !== null) {
-    const run = match[0];
-    if (run.length === 1) {
-      pushTerm(run);
-    } else {
-      for (let i = 0; i < run.length - 1; i += 1) {
-        pushTerm(run.slice(i, i + 2));
-      }
-    }
-  }
-
-  if (terms.length === 0) return null;
-  const escaped = terms.slice(0, 16).map((t) => `"${t.replace(/"/g, '""')}"`);
+  if (!terms.size) return null;
+  const escaped = [...terms].map((t) => `"${t.replace(/"/g, '""')}"`);
   return escaped.join(` ${operator} `);
+}
+
+// Existing FTS rows already contain the text and Han terms. Append only
+// kana pairs to those derived rows, preserving page-check rowids and vectors.
+function addKanaTerms(db: DatabaseSync) {
+  if (db.prepare("SELECT 1 FROM schema_meta WHERE key='kana_terms_v1'").get()) return;
+  db.function('with_kana_terms', value => {
+    if (typeof value!=='string') return value;
+    const pairs = [...new Set(compactTerms(value,true))];
+    return pairs.length ? value + ' ' + pairs.join(' ') : value;
+  });
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      UPDATE source_chunks_fts SET title=with_kana_terms(title), heading=with_kana_terms(heading), text=with_kana_terms(text)
+      WHERE title GLOB '*[ぁ-ヿ]*' OR heading GLOB '*[ぁ-ヿ]*' OR text GLOB '*[ぁ-ヿ]*';
+      UPDATE nodes_fts SET title=with_kana_terms(title), question=with_kana_terms(question), content=with_kana_terms(content)
+      WHERE title GLOB '*[ぁ-ヿ]*' OR question GLOB '*[ぁ-ヿ]*' OR content GLOB '*[ぁ-ヿ]*';
+      INSERT INTO schema_meta(key,value) VALUES ('kana_terms_v1','1');
+    `);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function openStudyBookDatabase(dbPath: string): DatabaseSync {
@@ -283,6 +260,9 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
   ensureColumn('chapters', 'source_refs_json', 'TEXT');
   ensureColumn('books', 'diagnostic_json', 'TEXT');
   ensureColumn('books', 'reference_anchors_json', 'TEXT');
+  // e5_v1 denotes the pinned multilingual E5 model and pooling convention.
+  ensureColumn('source_chunks', 'e5_v1', 'BLOB');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_unembedded ON source_chunks(book_id,source_id,chunk_index) WHERE e5_v1 IS NULL');
   ensureColumn('sources', 'provenance', "TEXT NOT NULL DEFAULT 'user'");
   ensureColumn('chapters', 'archived', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('chapters', 'outline_json', 'TEXT');
@@ -305,5 +285,6 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
     END;
   `);
   db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '11')`).run();
+  addKanaTerms(db);
   return db;
 }

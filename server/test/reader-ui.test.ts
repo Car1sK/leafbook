@@ -130,5 +130,7 @@ browserTest(
     await page.getByRole('heading', { name: '判断偏差' }).waitFor();
     expect(await page.locator('.reader-scroll').innerText()).not.toContain('提纲已全部讲完');
     expect(await page.locator('.reader-scroll').innerText()).toContain('材料缺口');
+    expect(await page.locator('.chapter-complete-card').innerText()).toContain('本轮未定位到足够的原文');
+    expect(await page.locator('.chapter-complete-card').innerText()).not.toContain('补充缺失资料后');
   },
 );

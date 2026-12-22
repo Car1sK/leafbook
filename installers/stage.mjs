@@ -62,7 +62,12 @@ function copyDependencies() {
   for (const dir of tree) {
     const pkg = read(dir + '/package.json');
     assert.equal(pkg.version, packages[dir].version, 'Stale ' + dir);
-    copy(dir, join(app, dir));
+    if (dir.endsWith('/onnxruntime-web')) {
+      // Only the Node CPU build and its single-threaded WASM runtime are used.
+      for (const file of ['package.json','dist/ort.node.min.mjs','dist/ort-wasm-simd-threaded.mjs','dist/ort-wasm-simd-threaded.wasm']) {
+        copy(join(dir,file),join(app,dir,file));
+      }
+    } else copy(dir, join(app, dir));
   }
   console.log('Bundled server packages:', tree.size);
 }
@@ -108,6 +113,7 @@ run(process.execPath, ['scripts/check-source.mjs', '--default', '--distribution'
 assert(!existsSync(target), 'Please start from an empty dist/payload directory.');
 mkdirSync(join(root, 'dist', 'out'), { recursive: true });
 copy('installers/art', join(root, 'dist', 'art'));
+run(process.execPath, ['scripts/semantic-model.mjs']);
 copy('server/dist', join(app, 'server', 'dist'));
 writeFileSync(join(app, 'server', 'package.json'), JSON.stringify({ type: 'module', version, private: true }));
 copy('web/dist', join(app, 'web', 'dist'));
@@ -115,6 +121,7 @@ for (const name of ['scope.pdf', 'practice.pdf', 'study-book.json']) {
   copy('examples/bounds/' + name, join(app, 'examples', 'bounds', name));
 }
 copyDependencies();
+run(process.execPath, ['scripts/check-semantic.mjs', join(app,'server','dist')]);
 for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'web/licenses/remark-math.txt']) {
   copy(name, join(target, name));
 }

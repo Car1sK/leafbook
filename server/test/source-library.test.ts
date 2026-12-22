@@ -13,6 +13,23 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'study-library-'));
   store = new BookStore(directory);
 });
+it('升级后修复旧版过长书目段的检索，原文和引用行号不变，重启不重复写入', async () => {
+  const content = ['<!-- page:1 -->','A lesson','<!-- ref-section:start -->','## References','onlybib',
+    '<!-- page:2 -->','## CHAPTER 7','recallableword','<!-- ref-section:end -->'].join('\n');
+  const b = await store.createBook({title:'测试',overview:'',chapters:[{title:'课',summary:'',keyConcepts:[]}],
+    sources:[{kind:'file',title:'Book',content}]});
+  store.database.exec("DELETE FROM schema_meta WHERE key='chapter_reference_boundary_v1'; DELETE FROM source_chunks WHERE page_num=2; DELETE FROM source_chunks_fts WHERE text LIKE '%recallableword%'");
+  store.close();
+  store = new BookStore(directory);
+  const hits = await store.searchSourceChunks(b.id,'recallableword');
+  expect(hits).toMatchObject([{pageNum:2,lineStart:7}]);
+  expect(await store.searchSourceChunks(b.id,'onlybib')).toHaveLength(0);
+  expect((await store.getBookSource(b.id,b.sources![0]!.id))?.content).toBe(content);
+  store.close();
+  store = new BookStore(directory);
+  expect(await store.searchSourceChunks(b.id,'recallableword')).toEqual(hits);
+});
+
 afterEach(async () => {
   store.close();
   await rm(directory, { recursive: true, force: true });
@@ -126,6 +143,21 @@ it('正文、标题同等命中时优先标题，限定章节后只返回绑定�
   expect((await store.searchSourceChunks(book.id, 'traction', 8, [body!.id])).map(h => h.sourceId)).toEqual([body!.id]);
 });
 
+it('每页加上标题和出处后超预算时，短文件的末页也能检索到', async () => {
+  const content = Array.from({length:87},(_,i) => '<!-- page:'+(i+1)+' -->\n## Introductory material for the lesson\n' +
+    (i===86 ? 'lastpageanchor' : 'Course outline. '.repeat(8))).join('\n');
+  expect(content.length).toBeLessThan(18_000);
+  const book = await store.createBook({title:'材料',overview:'',chapters:[{title:'课',summary:'',keyConcepts:[]}],
+    sources:[{title:'A long course title printed above every individual excerpt',kind:'file',content}]});
+  const view = (await store.getBook(book.id,'summary'))!;
+  for (const input of [book,view]) {
+    const result = await store.groundSources(input,'lastpageanchor',18_000,[book.sources![0]!.id]);
+    expect(result.citations.map(c=>c.pageNum)).toContain(87);
+    expect(result.promptText).toContain('lastpageanchor');
+    expect(result.promptText.length).toBeLessThanOrEqual(18000);
+  }
+});
+
 it('无法直接命中时逐份补读已绑定的多个片段，保留原位置，也不让开头几份一直占满', async () => {
   const docs = Array.from({length: 40}, (_, i) => ({
     title:'材料' + (i+1), kind:'text' as const, content: Array.from({length: 30}, (_, n) =>
@@ -136,6 +168,7 @@ it('无法直接命中时逐份补读已绑定的多个片段，保留原位置�
   const selected = await store.groundSources(book, 'nomatchterm', 10_000, [last.id]);
   expect(selected.promptText.length).toBeLessThanOrEqual(10_000);
   expect(selected.promptText).toContain('第40份 第8段');
+  expect(selected.promptText).toContain('第40份 第30段');
   expect(selected.citations.length).toBeGreaterThan(2);
   expect(selected.citations.every(c => c.sourceId === last.id)).toBe(true);
   const all = await store.groundSources(book, 'nomatchterm', 10_000);

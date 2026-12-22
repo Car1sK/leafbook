@@ -112,6 +112,10 @@ for (const path of files) {
 assert.ok(existsSync(join(root, 'server/dist/ai/account.js')), '请先在项目根目录运行 npm ci 和 npm run build。');
 assert.ok(read('.github/ISSUE_TEMPLATE/bug_report.yml').includes('placeholder: ' + main.version + ','),
   '请同步更新问题反馈模板中的示例版本。');
+for (const lang of ['eng','chi_sim']) {
+  const target = 'server/dist/ocr/'+lang+'.traineddata.gz';
+  assert.ok(existsSync(join(root,target)), '缺少本机图表识别数据，请重新构建。');
+}
 const { componentInfo: release } = await import('../server/src/ai/account-install.ts');
 const { componentInfo: built } = await import('../server/dist/ai/account-install.js');
 assert.deepEqual(built, release, '登录组件资料已变化，请重新构建。');

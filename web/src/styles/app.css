@@ -3001,6 +3001,7 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
   padding: 0 6px;
   margin: 0 2px;
   height: 20px;
+  max-width: calc(100% - 4px);
   vertical-align: 1px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
@@ -3009,13 +3010,54 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.25;
   cursor: pointer;
   transition: background 140ms, border-color 140ms, transform 100ms;
 }
 .citation-pill:hover {
   border-color: var(--accent);
   transform: translateY(-0.5px);
+}
+.citation-pill > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.citation-pill svg { flex-shrink: 0; }
+.citation-pill[aria-expanded="true"] {
+  background: var(--accent-soft-hover);
+  border-color: var(--accent);
+}
+.citation-pages {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+  width: max-content;
+  max-width: min(250px, 100vw - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+}
+.citation-pages button {
+  min-width: 44px;
+  min-height: 36px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 13px var(--font-mono);
+  cursor: pointer;
+}
+.citation-pages button:hover,
+.citation-pages button:focus-visible {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 .citation-footer {
   margin-top: 16px;
@@ -3036,6 +3078,8 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
 }
 .citation-footer__list {
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
@@ -4500,10 +4544,6 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
   background: var(--accent-soft);
   color: var(--accent);
   border-color: var(--accent);
-}
-.draft-source-chip__meta {
-  font-size: 11px;
-  color: var(--text-muted);
 }
 .draft-source-chip__badge {
   font-size: 10.5px;

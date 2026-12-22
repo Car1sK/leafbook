@@ -1,4 +1,5 @@
 import { documentFormat } from '../shared/document-format.js';
+import { numberedLine } from './exercise-markers.js';
 import { sourceLabel, withoutReferences } from './source-text.js';
 import type { BookSource, BookSourceMeta, SourceDocFormat } from '../types.js';
 
@@ -65,7 +66,10 @@ export function buildSourceSkeleton(source: SkeletonSource): { summary: string; 
       continue;
     }
     const heading = /^#{1,6}\s+(.+)/.exec(line)?.[1];
-    if ((exercise.test(line) || (exerciseCollection && /^\s*(?:#{1,6}\s+)?\d+[.、)）]/.test(line))) && examples.length < 4) examples.push((paged ? 'p.' + page + ' ' : '') + line.slice(0, 160));
+    if (examples.length < 4 && (numberedLine.test(line) || exercise.test(line) ||
+      (exerciseCollection && /^\s*(?:#{1,6}\s+)?\d+[.、)）]/.test(line)))) {
+      examples.push((paged ? 'p.' + page + ' ' : '') + line.slice(0, 160));
+    }
     if (slides) {
       hasPage = true;
       if (/^>\s*\*\*讲师备注/.test(line)) {

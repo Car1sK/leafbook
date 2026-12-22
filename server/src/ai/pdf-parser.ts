@@ -1,7 +1,7 @@
 import type { BookSourceMeta, SourceDocument } from '../types.js';
 import type { PDFPageProxy } from 'unpdf/pdfjs';
 import { parseDocument, type ParseJob } from './document-parser.js';
-import { cleanPagedText, MAX_SOURCE_CHARS } from './source-text.js';
+import { appendixPattern, cleanPagedText, MAX_SOURCE_CHARS, referenceHeading, resumesAfterReferences } from './source-text.js';
 import { sourceMetaWithSkeleton } from './source-skeleton.js';
 import { PdfMathLimitError, placePdfMath, type PdfItem as TextItem } from './pdf-math.js';
 
@@ -86,7 +86,7 @@ function readPage(items: TextItem[], { width }: PageSize): Line[] {
 }
 
 const headingPattern = /^(?:(?:Abstract|Introduction|Background|Data and Methods?|Methodology|Methods?|Results?|Discussion|Conclusions?|Summary|Bibliography|References)\b|摘要|引言|绪论|方法|结果|讨论|结论|小结|参考文献|\d+(?:\.\d+){0,2}\s+[A-Za-z\u4e00-\u9fff]|第[一二三四五六七八九十\d]+[章节篇讲])/i;
-const appendixPattern = /^(?:#{1,3}\s*)?(?:\d+(?:\.\d+)*\.?\s+)?(?:(?:Appendix(?:es)?|Appendices|Supplementary Materials?|Supporting Information)\b|附录|补充材料)/i;
+
 const questionEdgePattern = /^(?:(?:Question|Problem|Exercise|Example|Part|Task|Q)\s*#?\d+|[（(]?\d+[.、)）:：]|第\s*[一二三四五六七八九十\d]+\s*[题问]|例\s*\d+|例题|习题|思考题|已知|求|计算|设|证明|(?:Find|Solve|Given|Let|Calculate|Compute|Determine|Prove|Show)\b)/i;
 const formulaPattern = /[?？=<>+*/^_≤≥≈±×÷∑∫√−]|\d\s*-\s*\d|\p{No}|\p{Script=Greek}|\b[a-z]\d*\b|[a-z]\(/iu;
 const pageNumberPattern = /^(?:(?:page|p\.)\s*\d+(?:\s*(?:of|\/)\s*\d+)?|\d+\s+of\s+\d+|[-–—]\s*\d+\s*[-–—]|第\s*\d+\s*页(?:\s*[,，/]?\s*共\s*\d+\s*页)?)$/i;
@@ -164,11 +164,11 @@ export function markPdfReferences(pages: string[]): { content: string; reference
   pages.forEach((page, i) => {
     lines.push('<!-- page:' + (i + 1) + ' -->');
     for (const line of page.split('\n')) {
-      if (inReferences && appendixPattern.test(line.trim())) {
+      if (inReferences && resumesAfterReferences(line.trim())) {
         lines.push('<!-- ref-section:end -->');
         inReferences = false;
       }
-      if (!inReferences && offset >= total * 0.6 && /^(?:#{1,3}\s*)?(?:References|Bibliography|参考文献)$/i.test(line.trim())) {
+      if (!inReferences && offset >= total * 0.6 && referenceHeading.test(line.trim())) {
         lines.push('<!-- ref-section:start -->');
         inReferences = true;
       } else if (inReferences && line.trim()) count++;

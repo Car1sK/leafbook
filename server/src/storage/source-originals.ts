@@ -16,7 +16,7 @@ export function originalBytes(format: OriginalFormat, size: number) {
 // Only local uploads reach this store. Original bytes never enter book objects,
 // full-text indexes, cloud prompts, or the single-book JSON export.
 export class SourceOriginals {
-  constructor(private readonly db: DatabaseSync, private readonly dataDir: string) {
+  constructor(private readonly db: DatabaseSync, private readonly dataDir: string, private readonly linked?: (id:string)=>void) {
     // A crash between rename and commit can leave a complete but unreferenced
     // file, or a partially written upload.
     for (const format of originalFormats) {
@@ -33,7 +33,7 @@ export class SourceOriginals {
     return join(this.dataDir, format + '-originals');
   }
 
-  #path(format: OriginalFormat, digest: string) {
+  pathForIndex(format: OriginalFormat, digest: string) {
     if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('原件记录异常，请重新补选文件。');
     return join(this.#directory(format), digest + '.' + format);
   }
@@ -47,7 +47,7 @@ export class SourceOriginals {
 
   #discardIfUnused(format: OriginalFormat, digest: string) {
     if (!this.db.prepare('SELECT 1 FROM source_pdf_links WHERE format=? AND digest=? LIMIT 1').get(format, digest)) {
-      this.#unlink(this.#path(format, digest));
+      this.#unlink(this.pathForIndex(format, digest));
     }
   }
 
@@ -71,7 +71,7 @@ export class SourceOriginals {
     }
     const digest = createHash('sha256').update(bytes).digest('hex');
     const file = { format, digest, size: bytes.length };
-    const path = this.#path(format, digest);
+    const path = this.pathForIndex(format, digest);
     const stored = () => statSync(path, {throwIfNoEntry:false})?.size === file.size;
     if (stored()) return commit(file);
 
@@ -92,7 +92,7 @@ export class SourceOriginals {
 
   link(bookId: string, source: BookSource, file: FileInfo) {
     // A batched save may have yielded while another book dropped its last reference.
-    if (statSync(this.#path(file.format, file.digest), { throwIfNoEntry: false })?.size !== file.size) {
+    if (statSync(this.pathForIndex(file.format, file.digest), { throwIfNoEntry: false })?.size !== file.size) {
       throw new Error('原件写入未完成，请重试。');
     }
     const existing = this.db.prepare('SELECT format,digest FROM source_pdf_links WHERE book_id=? AND source_id=?')
@@ -106,6 +106,7 @@ export class SourceOriginals {
         .run(bookId, source.id, file.format, file.digest, file.size);
     }
     Object.assign(source, originalBytes(file.format, file.size));
+    this.linked?.(bookId);
   }
 
   original(bookId: string, sourceId: string, format: OriginalFormat) {
@@ -113,7 +114,7 @@ export class SourceOriginals {
       JOIN books ON books.id=source_pdf_links.book_id
       WHERE book_id=? AND source_id=? AND format=? AND draft_expires_at IS NULL`).get(bookId, sourceId, format);
     if (!row) return;
-    const path = this.#path(format, String(row.digest));
+    const path = this.pathForIndex(format, String(row.digest));
     const size = Number(row.size);
     if (statSync(path, { throwIfNoEntry: false })?.size !== size) throw new Error('找不到完整原件，请重新补选文件。');
     return { path, size };

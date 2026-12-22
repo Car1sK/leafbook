@@ -1,33 +1,41 @@
 {
   "name": "@study-book/server",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "scripts": {
-    "dev": "tsx watch src/dev.ts",
+    "dev": "node scripts/ocr-data.mjs && tsx watch src/dev.ts",
     "start": "node --no-warnings=ExperimentalWarning dist/index.js",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/ocr-data.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "0.2.0",
+    "@hyzyla/pdfium": "3.0.1",
     "express": "^5.1.0",
+    "fast-png": "8.0.0",
+    "franc-min": "6.2.0",
     "mdast-util-from-markdown": "^2.1.0",
+    "onnxruntime-web": "1.31.1",
     "parse5": "8.1.1",
+    "tesseract.js": "7.0.0",
     "ts-fsrs": "^6.0.1",
     "undici": "^8.14.1",
     "unpdf": "^2.2.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "@types/express": "^5.0.3",
+    "@types/mdast": "4.0.4",
     "@types/node": "^22.15.3",
+    "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "tsx": "^4.19.4",
-    "vitest": "4.1.12",
-    "@types/mdast": "4.0.4",
-    "esbuild": "0.28.2"
+    "vitest": "4.1.12"
   },
   "license": "MIT"
 }

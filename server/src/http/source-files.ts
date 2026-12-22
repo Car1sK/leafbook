@@ -81,6 +81,12 @@ export function mountSourceUploads(app: Express, store: BookStore, fail: (res: R
 }
 
 export function mountSourceFiles(app: Express, store: BookStore, fail: (res: Response, error: unknown) => void) {
+  app.get('/api/books/:bookId/source-index', (req,res) => {
+    try {
+      res.set('Cache-Control','no-store').json({ sources:store.sourceIndex(req.params.bookId) });
+    } catch (error) { fail(res,error); }
+  });
+
   app.get('/api/source-drafts/:draftId', (req, res) => {
     try {
       res.set('Cache-Control', 'no-store').json({ sources: store.listDraft(req.params.draftId) });

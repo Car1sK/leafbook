@@ -70,7 +70,7 @@ import { MarkdownArticle } from './MarkdownArticle';
 import { MindMapPane } from './MindMapPane';
 import { OutlineEditorModal } from './OutlineEditorModal';
 import { QuickAddChapterItem, SidebarFocusDirective, SidebarUncoveredNotice } from './SidebarExtras';
-import { ReviewMap, hasEvidenceGap } from './ReviewMap';
+import { ReviewMap, gapNotice } from './ReviewMap';
 import type { QuizPersistenceContext } from './StudyBlocks';
 import type { SavedQuizAnswer } from '../types';
 import { SourceInspectorPane } from './SourceInspectorPane';
@@ -1533,8 +1533,8 @@ export function BookWorkspace({
                 const trunkNode = item.node;
                 const isRoot = item.stepIndex === 1;
                 const isReviewLesson = isRoot && book.learningMode === 'review' && !!activeChapter.outline?.review;
-                const reviewGap = isReviewLesson && hasEvidenceGap(trunkNode.content);
-                const pendingReview = isReviewLesson && trunkNode.content.includes('**讲解待核**');
+                const reviewGap = isReviewLesson ? gapNotice(trunkNode.content) : undefined;
+                const pendingReview = isReviewLesson && (trunkNode.content.includes('**讲解待核**') || reviewGap && trunkNode.status==='error');
                 const isLastVisible = trunkNode.id === tailTrunkNode?.id;
                 const nextPart = item.isSyllabusPart && isLastVisible
                   ? (trunkNode.status === 'error' ? item.pendingSyllabusNextPart : undefined)
@@ -1920,12 +1920,12 @@ export function BookWorkspace({
                             <div className="chapter-complete-card__head">
                               <span className="chapter-complete-card__badge">
                                 {isReviewLesson
-                                  ? reviewGap ? '本章有材料缺口' : '本章作答要点'
+                                  ? reviewGap?.title ?? '本章作答要点'
                                   : <><Check size={12} /> 本章提纲已全部讲完（共 {syllabusProgress.totalParts} 节）</>}
                               </span>
                               <span className="chapter-complete-card__hint">
                                 {book.learningMode === 'review'
-                                  ? reviewGap ? '补充缺失资料后，可重新生成本章。' : '试着合上讲解，自己写出解题步骤。'
+                                  ? reviewGap?.hint ?? '试着合上讲解，自己写出解题步骤。'
                                   : '标记“已吃透”会加入长期复习；也可以从这里另开分支继续深挖。'}
                               </span>
                             </div>

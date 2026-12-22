@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { numberedSpans, type ChunkReader } from '../ai/numbered-recall.js';
+import {figurePages, searchText, searchSources} from './source-figures.js';
+import { spreadIndexes } from '../ai/source-chunks.js';
 import { containsQuestion } from '../ai/review-materials.js';
 import type { ReviewIndex } from '../ai/review-evidence.js';
 import { sourceTitle } from '../ai/source-name.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, MAX_SOURCE_CHARS } from '../source-limits.js';
 import type { OriginalFormat } from '../shared/document-format.js';
-import type { Book, BookSource, BookSourceMeta, SourceDocument, SourceDraft } from '../types.js';
+import type { Book, BookSource, BookSourceMeta, SourceDocument, SourceDraft, SourceIndexStatus } from '../types.js';
 import { originalBytes } from './source-originals.js';
+import { isPaged, SourcePageChecks } from './source-page-check.js';
 
 export class SourceDraftError extends Error {
   constructor(readonly code: 'draft_changed' | 'draft_expired') {
@@ -61,7 +65,32 @@ export function newDocument(input: NewSource, now: string): SourceDocument {
 // A draft owns its final book ID. Index each upload once, then publish by changing only
 // the book row and adding the outline. Check the ordered IDs again after a slow model call.
 export class SourceLibrary {
-  constructor(private readonly db: DatabaseSync) {}
+  readonly pageChecks: SourcePageChecks;
+
+  constructor(private readonly db: DatabaseSync) {
+    this.pageChecks = new SourcePageChecks(db);
+  }
+
+  // A single bounded query per open side panel, without loading the book,
+  // originals, embeddings, excerpts or any credentials.
+  indexStatus(bookId: string, semantic: boolean, canRead: (digest: string) => boolean): SourceIndexStatus[] {
+    const rows = this.db.prepare(`
+      SELECT s.id,s.kind,l.digest,f.digest AS indexed,pc.report,
+        EXISTS(SELECT 1 FROM source_chunks c WHERE c.book_id=s.book_id AND c.source_id=s.id) AS present,
+        EXISTS(SELECT 1 FROM source_chunks c WHERE c.book_id=s.book_id AND c.source_id=s.id AND c.e5_v1 IS NULL) AS pending
+      FROM sources s JOIN books b ON b.id=s.book_id AND b.draft_expires_at IS NULL
+      LEFT JOIN source_pdf_links l ON l.book_id=s.book_id AND l.source_id=s.id
+      LEFT JOIN source_figures f ON f.book_id=s.book_id AND f.source_id=s.id
+      LEFT JOIN source_page_checks pc ON pc.book_id=s.book_id AND pc.source_id=s.id
+      WHERE s.book_id=? ORDER BY s.added_at,s.rowid
+    `).all(bookId);
+    return rows.map(r=>({
+      id:String(r.id),
+      semantic: !r.present ? 'empty' : !semantic || r.kind === 'local-file' ? 'keywords' : r.pending ? 'building' : 'ready',
+      figures: !r.digest ? undefined : r.indexed === r.digest ? 'ready' : canRead(String(r.digest)) ? 'reading' : 'unavailable',
+      pageCheck:r.report ? JSON.parse(String(r.report)) : undefined,
+    }));
+  }
 
   read(bookId: string, projection: SourceProjection | 'detail', id?: string): BookSource[] {
     const body = projection === 'full' || projection === 'detail' ? 'content,' : '';
@@ -72,21 +101,23 @@ export class SourceLibrary {
     const reader = projection === 'summary' || projection === 'detail';
     const original = reader ? 'l.format, l.size,' : '';
     const links = reader ? 'LEFT JOIN source_pdf_links l ON l.book_id=sources.book_id AND l.source_id=sources.id' : '';
+    const checks = projection === 'outline' ? '' :
+      'LEFT JOIN source_page_checks pc ON pc.book_id=sources.book_id AND pc.source_id=sources.id';
     // node:sqlite truncates strings at NUL. Only read the affected labels as
     // bytes, so old titles can be recovered without touching the book on disk.
     const stmt = this.db.prepare(`SELECT id, kind,
       CASE WHEN instr(title,char(0))>0 THEN CAST(title AS BLOB) ELSE title END AS title,
       CASE WHEN instr(origin,char(0))>0 THEN CAST(origin AS BLOB) ELSE origin END AS origin, ${body} ${original} char_count AS charCount,
-      ${meta} AS metadata, added_at AS addedAt, provenance FROM sources ${links}
+      ${meta} AS metadata, ${checks ? 'pc.report,' : ''} added_at AS addedAt, provenance FROM sources ${links} ${checks}
       WHERE sources.book_id = ? ${id === undefined ? '' : 'AND id = ?'} ORDER BY added_at ASC, sources.rowid ASC`);
     const rows = stmt.all(bookId, ...(id === undefined ? [] : [id])) as unknown as
       (Omit<BookSource, 'meta' | 'title' | 'origin'> & {
         title: string | Uint8Array; origin?: string | Uint8Array | null; metadata: string | null;
-        format?: OriginalFormat | null; size?: number | null;
+        format?: OriginalFormat | null; size?: number | null; report?: string | null;
       })[];
     const legacyBody = projection === 'outline'
       ? this.db.prepare('SELECT content FROM sources WHERE book_id=? AND id=?') : undefined;
-    return rows.map(({metadata, title, origin: rawOrigin, format, size, ...fields}) => {
+    const sources = rows.map(({metadata, title, origin: rawOrigin, format, size, report, ...fields}): BookSource => {
       const row = {...fields, title: typeof title === 'string' ? title : sourceTitle(Buffer.from(title).toString('utf8'))};
       const origin = typeof rawOrigin === 'string' ? rawOrigin
         : rawOrigin && fields.kind === 'file' ? Buffer.from(rawOrigin).toString('utf8').replaceAll('\0', '') : undefined;
@@ -103,13 +134,24 @@ export class SourceLibrary {
         }
       }
       return { ...row, ...(format && size ? originalBytes(format, size) : {}), provenance: row.provenance ?? 'user',
+        ...(report ? { pageCheck: JSON.parse(report) } : {}),
         ...(origin ? { origin } : {}), ...(info ? {meta: info} : {}) };
     });
+    if (checks) this.pageChecks.record(bookId, sources.filter(s => !s.pageCheck && isPaged(s)));
+    return sources;
   }
 
   // Short notices and problem sheets fit locally. For large books consult the existing index
   // for buried scope declarations instead of loading every document body into the planner.
+  forSearch(bookId:string,id:string) {
+    return this.read(bookId,'full',id).map(s=>{
+      const content=searchText(this.db,bookId,id,s.content!);
+      return {...s,content,charCount:content.length};
+    });
+  }
+
   forReview(bookId: string, sources: BookSource[]) {
+    sources = searchSources(this.db, bookId, sources);
     const small = this.db.prepare('SELECT content FROM sources WHERE book_id=? AND id=?');
     const extracts = new Map<string, string[]>();
     const large = sources.filter(s => s.charCount > 24_000).map(s => s.id);
@@ -147,10 +189,44 @@ export class SourceLibrary {
     }
     return sources.map(source => {
       if (source.charCount <= 24_000)
-        return { ...source, content: String(small.get(bookId, source.id)?.content ?? '') };
+        return { ...source, content: searchText(this.db,bookId,source.id,String(small.get(bookId, source.id)?.content ?? '')) };
       const extra = extracts.get(source.id);
       return extra ? { ...source, reviewExcerpt: extra.join('\n') } : source;
     });
+  }
+
+  // Only for a chapter lookup. Walk the stored page boundaries instead of
+  // the book-wide, clipped outline. A preview is a search hint, never evidence.
+  reviewPreview(bookId: string, id: string, budget: number): string {
+    if (budget < 38) return '';
+    const rows = this.db.prepare(
+      'SELECT page_num, line_start, substr(text,1,240) AS preview FROM source_chunks WHERE book_id=? AND source_id=? ORDER BY chunk_index'
+    ).iterate(bookId, id);
+    const entries: string[] = [];
+    let previous: number | undefined;
+    for (const row of rows) {
+      const page = Number(row.page_num);
+      if (page && page === previous) continue;
+      const text = String(row.preview).replace(/^#{1,6}\s+/gm,'').replace(/\s+/g,' ').trim();
+      if (!text || text.includes('未提取到可选中文字')) continue;
+      previous = page;
+      entries.push((page ? 'p.'+page : 'L'+row.line_start)+' '+text);
+    }
+    const take = Math.min(entries.length, Math.floor(budget / 38));
+    if (!take) return '';
+    const width = Math.floor(budget / take) - 1;
+    return spreadIndexes(entries.length, take).sort((a,b)=>a-b).map(i => entries[i]!.slice(0,width)).join('\n');
+  }
+
+  chunks(bookId: string): ChunkReader {
+    const stmt=this.db.prepare('SELECT chunk_index, page_num, line_start, line_end, text FROM source_chunks WHERE book_id=? AND source_id=? AND chunk_index BETWEEN ? AND ? ORDER BY chunk_index');
+    function* range(id:string, first:number, last:number) {
+      for(const r of stmt.iterate(bookId,id,first,last)) yield {
+        chunkIndex:Number(r.chunk_index),pageNum:r.page_num?Number(r.page_num):undefined,
+        lineStart:Number(r.line_start),lineEnd:Number(r.line_end),text:String(r.text),
+      };
+    }
+    return {range,scan:id=>range(id,0,Number.MAX_SAFE_INTEGER)};
   }
 
   reviewIndex(bookId: string, search: ReviewIndex['search']): ReviewIndex {
@@ -170,11 +246,12 @@ export class SourceLibrary {
     });
     return {
       search,
-      read: id => this.read(bookId, 'full', id)[0],
+      problems: (doc,wanted)=>numberedSpans(doc,wanted,this.chunks(bookId)),
+      read: id => this.forSearch(bookId,id)[0],
       opening: id => String(opening.get(bookId, id)?.intro ?? ''),
       locate: (q, doc) => {
         if (!q.lineStart && !q.pageNum) return;
-        const chunks = q.lineStart
+        const chunks = q.lineStart && !q.pageNum
           ? atLine.iterate(bookId, doc.id, q.lineStart, q.lineStart)
           : onPage.iterate(bookId, doc.id, q.pageNum!);
         for (const row of chunks) {
@@ -189,8 +266,8 @@ export class SourceLibrary {
             };
         }
       },
-      next: hit => {
-        const row = neighbor.get(bookId, hit.sourceId, hit.chunkIndex + 1);
+      neighbor: (hit, offset) => {
+        const row = neighbor.get(bookId, hit.sourceId, hit.chunkIndex + offset);
         if (row) return { ...hit, ...location(row) };
       },
     };
@@ -199,34 +276,30 @@ export class SourceLibrary {
   readOne(bookId: string, id: string): SourceDocument | undefined {
     if (!this.db.prepare('SELECT 1 FROM books WHERE id=? AND draft_expires_at IS NULL').get(bookId)) return;
     const row = this.read(bookId, 'detail', id)[0];
-    return row && row.content !== undefined ? { ...row, content: row.content } : undefined;
+    const figures=figurePages(this.db,bookId,id);
+    return row && row.content !== undefined ? { ...row, content: row.content, ...(figures.length?{figures}:{}) } : undefined;
   }
 
-  // Alternate between the ends of the collection, then bisect each remaining
-  // interval. A short prompt still gets text from both early and late material.
-  openingChunks(bookId: string, sources: BookSource[], ids?: string[]) {
+  // Spread the fallback over documents AND their contents. Do not infer
+  // that the first few slides represent the entire chapter.
+  sampleChunks(bookId: string, sources: BookSource[], ids?: string[]) {
     const allowed = ids && new Set(ids);
     const pool = allowed ? sources.filter(s => allowed.has(s.id)) : sources;
-    if (!pool.length) return [];
-    const ordered = [pool[0]!];
-    if (pool.length > 1) ordered.push(pool.at(-1)!);
-    const intervals: [number, number][] = [[1, pool.length - 2]];
-    for (const [start, end] of intervals) {
-      if (start > end || ordered.length === 24) continue;
-      const middle = Math.floor((start + end) / 2);
-      ordered.push(pool[middle]!);
-      intervals.push([start, middle - 1], [middle + 1, end]);
-    }
+    const limit = 48;
+    const count = this.db.prepare('SELECT max(chunk_index)+1 AS n FROM source_chunks WHERE book_id=? AND source_id=?');
+    const ordered = spreadIndexes(pool.length, limit).map(i => {
+      const source = pool[i]!;
+      return { source, order: spreadIndexes(Number(count.get(bookId, source.id)?.n), limit) };
+    });
     const lookup = this.db.prepare(
       'SELECT text, page_num, line_start, line_end, heading FROM source_chunks WHERE book_id=? AND source_id=? AND chunk_index=?');
     const hits = [];
-    let active = ordered;
-    for (let chunkIndex = 0; active.length && hits.length < 24; chunkIndex++) {
-      const next: BookSource[] = [];
-      for (const source of active) {
+    for (let i = 0; i < limit && hits.length < limit; i++) {
+      for (const { source, order } of ordered) {
+        const chunkIndex = order[i];
+        if (chunkIndex === undefined) continue;
         const row = lookup.get(bookId, source.id, chunkIndex);
         if (!row) continue;
-        next.push(source);
         hits.push({
           sourceId: source.id, sourceTitle: source.title, sourceKind: source.kind, sourceOrigin: source.origin,
           chunkIndex, text: String(row.text),
@@ -235,9 +308,8 @@ export class SourceLibrary {
           ...(row.line_end ? { lineEnd: Number(row.line_end) } : {}),
           ...(row.heading ? { heading: String(row.heading) } : {}),
         });
-        if (hits.length === 24) break;
+        if (hits.length === limit) break;
       }
-      active = next;
     }
     return hits;
   }

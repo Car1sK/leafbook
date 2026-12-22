@@ -30,6 +30,8 @@ function boundedList<T extends z.ZodTypeAny>(item: T, max: number) {
 }
 
 const source = z.object({
+  // The destination builds its own index. Never export or trust a cached check.
+  pageCheck: z.unknown().optional(),
   id, title: text(512), kind, content: text(5 * 1024 * 1024), charCount: positive,
   provenance: z.enum(['user', 'auto-primary', 'auto-secondary']).optional(),
   origin: text(4096).optional(), addedAt: date,
@@ -41,7 +43,7 @@ const source = z.object({
     domain: z.string().max(256).regex(/^[a-z0-9.-]+$/i).optional(),
     mtimeMs: z.number().finite().optional(), contentHash: text(128).optional(),
   }).strict().optional(),
-}).strict();
+}).strict().transform(({ pageCheck: _local, ...source }) => source);
 
 const quality = z.object({
   quizzes: boundedList(z.object({
@@ -102,6 +104,7 @@ const chapter = z.object({
       conflicts: boundedList(text(200), 2048).optional(),
       restricted:z.boolean().optional(),
       methods: boundedList(z.object({
+        pages: z.array(z.object({ sourceId:id, label:text(120), pageNum:positive }).strict()).max(12).optional(),
         questions: boundedList(z.object({
           sourceId:id, label:text(100), pageNum:positive.optional(), lineStart:positive.optional(), contrast:z.boolean().optional(),
         }).strict(),10000).optional(),
@@ -240,7 +243,7 @@ function checkBook(value: BookBackup, legacy: boolean): void {
     }
     const guide=ch.outline?.review;
     if (guide && (ch.outline!.parts.length!==1 ||
-        guide.methods.some(m=>m.questions?.some(q=>!m.sourceIds.includes(q.sourceId))) ||
+        guide.methods.some(m=>[...(m.questions ?? []), ...(m.pages ?? [])].some(q=>!m.sourceIds.includes(q.sourceId))) ||
         [...guide.scopeSourceIds,...guide.methods.flatMap(m=>m.sourceIds)].some(ref=> !byId.has(ref) || !ch.sourceRefs?.includes(ref)))) {
       throw new Error('复习考法与章节所用的资料不一致。');
     }

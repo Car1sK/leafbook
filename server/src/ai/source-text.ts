@@ -25,8 +25,40 @@ export function cleanPagedText(raw: string): string {
   return text;
 }
 
+export const referenceHeading = /^(?:#{1,3}\s*)?(?:References|Bibliography|参考文献)$/i;
+export const appendixPattern = /^(?:#{1,3}\s*)?(?:\d+(?:\.\d+)*\.?\s+)?(?:(?:Appendix(?:es)?|Appendices|Supplementary Materials?|Supporting Information)\b|附录|补充材料)/i;
+
+// Textbooks often have a bibliography at the end of each chapter. Do not
+// treat page numbers in running headers or "see Chapter ..." as boundaries.
+export function resumesAfterReferences(line: string): boolean {
+  return appendixPattern.test(line) ||
+    /^(?:#{1,6}\s*)?(?:(?:chapter|unit|part)\s+(?:\d+|[IVXLCDM]+)\b|第\s*[零〇一二三四五六七八九十百\d]+\s*(?:章|篇|单元)|(?:answers to (?:problems|exercises)|习题答案|习题解答|索引|index)\s*$)/i.test(line);
+}
+
+export function filterReferences(content: string) {
+  let resumed = false;
+  let referencesExcludedCount = 0;
+  // Preserve offsets for excerpts and citations, including on old imports
+  // whose closing marker is many chapters too late.
+  const visible = content.replace(/^<!-- ref-section:start -->\r?$[\s\S]*?(?:^<!-- ref-section:end -->\r?$|(?![\s\S]))/gm,
+    section => {
+      let hidden = true;
+      return section.replace(/^[^\r\n]+/gm, line => {
+        if (line === '<!-- ref-section:start -->' || line === '<!-- ref-section:end -->') return '';
+        if (/^<!--\s*page:\d+\s*-->/.test(line)) return line;
+        if (hidden && resumesAfterReferences(line.trim())) {
+          hidden = false;
+          resumed = true;
+        }
+        // A single old marker can span multiple chapter bibliographies.
+        if (referenceHeading.test(line.trim())) hidden = true;
+        else if (hidden && line.trim()) referencesExcludedCount++;
+        return hidden ? '' : line;
+      });
+    });
+  return { visible, resumed, referencesExcludedCount };
+}
+
 export function withoutReferences(content: string): string {
-  // Keep line offsets and page boundaries intact for citations after an appendix.
-  return content.replace(/^<!-- ref-section:start -->\r?$[\s\S]*?(?:^<!-- ref-section:end -->\r?$|(?![\s\S]))/gm,
-    section => section.replace(/^(?!<!--\s*page:\d+\s*-->)[^\r\n]+/gm, ''));
+  return filterReferences(content).visible;
 }

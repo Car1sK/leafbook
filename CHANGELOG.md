@@ -1,5 +1,19 @@
 # 版本记录 · Changelog
 
+## 0.5.0 · 2026-12-22
+
+- 导入 PDF 和 PPTX 后可核对页数、缺失页和文字检索范围。图片页与只有标题的页会单独提示。
+- 按题号匹配样卷与解答，补齐连续案例的条件。支持只列原题的练习卷。上传的 PDF 和 PPTX 原件可在本机后台识别图表文字。
+- 可以用中文问外语课件，单独指定答卷语言。划词追问会结合所选内容查找。复习讲解会回读原题与依据，按需补查缺项。
+- 长资料按全文查找，包含后半部分。侧栏可查看检索与图表识别进度。语义检索准备期间仍可按关键词查找。
+- 复习重生成时，个别考法核对失败也能保留其余讲解，可切回上一版。
+- 相邻的同一份资料引用合并显示，点开可选具体页，跳过的页不会被补进引用。
+- Check imported pages and indexing progress, ask questions across languages, choose the exam answer language, keep useful partial drafts and open individual pages from grouped citations.
+
+升级前请退出 LeafBook 并备份整个 `data` 目录。安装包已包含本机语义检索模型。首次打开旧书库时，索引会在本机更新，已有讲解和历史版本保留。在线生成或追问有时会额外请求当前模型改写检索问句，可能消耗额度。原有的可选 ChatGPT 登录组件 0.3.4 可以继续使用。
+
+Quit LeafBook and back up the entire `data` folder before upgrading. Installers include the local search model. Existing libraries update their indexes on the device and retain saved lessons and earlier versions. Generating a lesson or asking a follow-up can use an additional request to your configured model to translate search terms. The optional ChatGPT sign-in component stays at 0.3.4.
+
 ## 0.4.0 · 2026-12-21
 
 - 新增「伴学」。从粘贴的对话、文本文件或本机 Codex 会话中选择需要理解的片段，按项目保存原话、判断依据和追问。

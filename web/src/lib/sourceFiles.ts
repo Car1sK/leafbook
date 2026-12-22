@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DOCUMENT_UPLOAD_MB, MAX_SOURCES_PER_BOOK, TEXT_UPLOAD_MB } from '../../../server/src/source-limits';
 import { api, ApiError } from './api';
 import type { Book, BookSource, SourceDocument, SourceDraft } from '../types';
+import type { SourceIndexStatus } from '../../../server/src/types';
 
 export { MAX_SOURCES_PER_BOOK, MAX_AUTO_SOURCES_PER_BOOK } from '../../../server/src/source-limits';
 
@@ -28,7 +29,40 @@ export function sourceMatches(source: BookSource, index: number, filter: string)
     : source.title.toLowerCase().includes(q) || (source.origin ?? '').toLowerCase().includes(q);
 }
 
-export function useSourceDocument(bookId: string, source?: BookSource, requestId?: object | null) {
+// One status request for all files in the panel, not one per card. Never
+// download document bodies on a timer. Stop as soon as the background work ends.
+export function useSourceIndex(book: Book, open = true) {
+  const [current, setCurrent] = useState<{key:string; rows:Map<string,SourceIndexStatus>}>();
+  const id = book.id;
+  const key = open && book.sources?.length ? JSON.stringify([id,book.sources.map(s =>
+    [s.id,s.meta?.contentHash,s.originalPdfBytes,s.originalPptxBytes,s.charCount])]) : '';
+  useEffect(() => {
+    if (!key) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      if (controller.signal.aborted) return;
+      if (document.hidden) {
+        timer = setTimeout(refresh, 3000);
+        return;
+      }
+      try {
+        const {sources} = await api.getSourceIndex(id,controller.signal);
+        if (controller.signal.aborted) return;
+        setCurrent({key,rows:new Map(sources.map(item=>[item.id,item]))});
+        if (sources.some(s=>s.semantic==='building' || s.figures==='reading')) timer = setTimeout(refresh,2000);
+      } catch {
+        // Reading from a previously loaded book still works during a restart.
+        if (!controller.signal.aborted) setCurrent(undefined);
+      }
+    }
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  },[key,id]);
+  return current?.key===key ? current.rows : undefined;
+}
+
+export function useSourceDocument(bookId: string, source?: BookSource, requestId?: object | null, figures?: string) {
   const [loaded, setLoaded] = useState<{ key: string; value?: SourceDocument; error?: string }>();
   const [retry, setRetry] = useState(0);
   const id = source?.id;
@@ -36,7 +70,7 @@ export function useSourceDocument(bookId: string, source?: BookSource, requestId
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    setLoaded(undefined);
+    setLoaded(old=>old?.key===key ? old : undefined);
     api.getBookSource(bookId, id, controller.signal)
       .then(({ source: value }) => {
         if (!controller.signal.aborted) setLoaded({key, value});
@@ -44,7 +78,7 @@ export function useSourceDocument(bookId: string, source?: BookSource, requestId
         if (!controller.signal.aborted) setLoaded({key, error: err instanceof Error ? err.message : '无法读取原文。'});
       });
     return () => controller.abort();
-  }, [bookId, id, key, requestId]);
+  }, [bookId, id, key, requestId, figures]);
   return { ...(loaded?.key === key ? loaded : {}), retry: () => setRetry(n => n + 1) };
 }
 

@@ -1,9 +1,11 @@
 import { decodedSourceName, sourceTitle } from './source-name.js';
-import { buildChunksForSource } from './source-chunks.js';
+import { buildChunksForSource, spreadIndexes } from './source-chunks.js';
 import { extractPdfTextWithMeta } from './pdf-parser.js';
 import { parseDocument } from './document-parser.js';
 import { MAX_HTML_BYTES } from './html-parser.js';
 import { sourceLabel } from './source-text.js';
+import { passageText } from '../shared/page-text.js';
+import { searchTerms } from '../shared/search-terms.js';
 import { aborted } from 'node:util';
 import { parseWebUrl, resolvePublicUrl } from '../http/public-url.js';
 import { sourceDispatcher } from '../http/proxy.js';
@@ -15,7 +17,7 @@ export { assertSafePublicUrl, isPrivateOrLoopbackIp } from '../http/public-url.j
 export { cleanExtractedText, MAX_SOURCE_CHARS, sourceLabel } from './source-text.js';
 import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK } from '../source-limits.js';
 export { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK };
-import { namedSourceNumbers } from './review-materials.js';
+import { readerSelection } from './review-materials.js';
 
 export const SOURCE_PRIORITY = { user: 1.35, 'auto-primary': 1, 'auto-secondary': 0.72 } as const;
 
@@ -235,24 +237,29 @@ export function expandBilingualQuery(queryText: string): string {
 }
 
 function tokenizeQuery(text: string): { phrases: string[]; tokens: string[] } {
-  const lower = text.toLowerCase();
+  const lower = text.trim().toLowerCase();
   const tokens = new Set<string>();
+  const phrases = new Set<string>();
 
-  const words = lower.match(/[a-z0-9_@.-]{2,}/g) ?? [];
-  for (const w of words) {
-    if (w.length <= 40) tokens.add(w);
+  // The scorer compares literal substrings of the original passage. Account
+  // for both Unicode spellings without rewriting the text used for citations.
+  function add(target: Set<string>, term: string) {
+    target.add(term);
+    target.add(term.normalize('NFC'));
+    target.add(term.normalize('NFD'));
   }
-
-  const cjkRuns = lower.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
-  const phrases: string[] = [];
-  for (const run of cjkRuns) {
-    if (run.length <= 12) phrases.push(run);
-    for (let i = 0; i < run.length - 1; i += 1) {
-      tokens.add(run.slice(i, i + 2));
-    }
+  for (const term of searchTerms(text)) {
+    if (term.length <= 40) add(tokens, term);
   }
+  for (const [run] of lower.matchAll(/\p{Script=Han}{2,}|[\p{Script=Hiragana}\p{Script=Katakana}ー]{2,}/gu)) {
+    if (run.length <= 12) phrases.add(run);
+  }
+  for (const [code] of lower.matchAll(/[\p{L}\p{N}\p{M}_@.-]{2,}/gu)) {
+    if (code.length <= 40 && /[@.-]/.test(code) && /[\p{L}\p{N}]/u.test(code)) add(phrases, code);
+  }
+  if (tokens.size && lower.length <= 40 && /\s/.test(lower)) add(phrases, lower);
 
-  return { phrases, tokens: [...tokens] };
+  return { phrases: [...phrases], tokens: [...tokens] };
 }
 
 interface IndexedTextChunk {
@@ -311,6 +318,8 @@ export interface ExternalSourceChunkHit {
 }
 
 export interface GroundedSourceContext {
+  problemNumbers?: number[];
+  locationNotes?: string[];
   promptText: string;
   citations: NodeCitation[];
   usedFts: boolean;
@@ -332,6 +341,26 @@ function buildCompactSourceToc(number: (s: ContextSource) => number, sources: Co
     lines.push(line);
   }
   return lines.length === 1 ? '' : lines.join('\n');
+}
+
+function excerptHeader(ch: IndexedTextChunk) {
+  const tag = formatCitationTag(ch.sourceIndex, ch);
+  return `【[${tag}] ${ch.sourceTitle} · ${sourceLabel(ch.provenance, ch.authorityLabel)}${ch.heading ? ` · ${ch.heading}` : ''}】`;
+}
+
+function excerptCost(ch: IndexedTextChunk) {
+  return excerptHeader(ch).length + 3 + ch.text.length;
+}
+
+// A short slide deck can still overflow after every page gets a heading
+// and citation. Only skip retrieval if the *rendered* context fits.
+function completeExcerpts(sources: ContextSource[], selected: ContextSource[], budget: number) {
+  if (selected.some(s => s.content === undefined)) return;
+  const number = (source: ContextSource) => sources.indexOf(source) + 1;
+  const toc = buildCompactSourceToc(number, selected, budget);
+  const chunks = selected.flatMap(src => splitSourceWithLocation(src, number(src), 1600));
+  if (chunks.reduce((size, ch) => size + excerptCost(ch), toc.length) <= budget)
+    return renderExcerpts(sources, chunks, budget, false, toc);
 }
 
 /**
@@ -369,9 +398,11 @@ export function buildGroundedSourceContext(params: {
 
   let selected: IndexedTextChunk[] = [];
   let usedFts = false;
-  if (totalChars <= budgetChars && valid.every(s => s.content !== undefined)) {
-    selected = valid.flatMap(src => splitSourceWithLocation(src, sourceNumber(src), 1600));
-  } else if (params.ftsHits?.length) {
+  if (totalChars <= budgetChars && !params.ftsHits?.length) {
+    const full = completeExcerpts(allSources, valid, budgetChars);
+    if (full) return full;
+  }
+  if (params.ftsHits?.length) {
     usedFts = true;
     const picked: IndexedTextChunk[] = [];
     let usedChars = toc.length + 40;
@@ -379,14 +410,12 @@ export function buildGroundedSourceContext(params: {
 
     for (const hit of params.ftsHits) {
       const sIdx = sourceIndexById.get(hit.sourceId);
-      if (sIdx === undefined) continue;
+      if (sIdx === undefined || (ids && !ids.has(hit.sourceId))) continue;
       const key = `${hit.sourceId}#${hit.chunkIndex}`;
       if (dedup.has(key)) continue;
       dedup.add(key);
 
-      const cost = hit.text.length + hit.sourceTitle.length + 48;
-      if (picked.length > 0 && usedChars + cost > budgetChars) continue;
-      picked.push({
+      const chunk: IndexedTextChunk = {
         sourceId: hit.sourceId,
         sourceIndex: sIdx,
         sourceTitle: hit.sourceTitle,
@@ -400,7 +429,10 @@ export function buildGroundedSourceContext(params: {
         ...(hit.lineEnd !== undefined ? { lineEnd: hit.lineEnd } : {}),
         ...(hit.heading ? { heading: hit.heading } : {}),
         text: hit.text,
-      });
+      };
+      const cost = excerptCost(chunk);
+      if (picked.length > 0 && usedChars + cost > budgetChars) continue;
+      picked.push(chunk);
       usedChars += cost;
       if (usedChars >= budgetChars * 0.92) break;
     }
@@ -411,7 +443,7 @@ export function buildGroundedSourceContext(params: {
   }
 
   // Fallback to bilingual in-memory lexical scoring if FTS returned nothing or wasn't provided
-  if (totalChars > budgetChars && selected.length === 0) {
+  if (selected.length === 0) {
     const expanded = expandBilingualQuery(params.queryText);
     const { phrases, tokens } = tokenizeQuery(expanded);
     const allChunks: IndexedTextChunk[] = [];
@@ -420,7 +452,7 @@ export function buildGroundedSourceContext(params: {
     });
 
     const scored = allChunks.map((chunk, globalOrder) => {
-      const lower = chunk.text.toLowerCase();
+      const lower = passageText(chunk.text).toLowerCase();
       let score = 0;
       for (const phrase of phrases) {
         if (lower.includes(phrase)) score += 4;
@@ -438,9 +470,11 @@ export function buildGroundedSourceContext(params: {
 
     const picked: Array<{ chunk: IndexedTextChunk; globalOrder: number }> = [];
     let usedChars = toc.length + 40;
-    const matches = params.sourceIds ? scored.filter(entry => entry.matched) : scored;
-    for (const entry of matches.length ? matches : scored.filter(entry => entry.chunk.chunkIndex === 0)) {
-      const cost = entry.chunk.text.length + entry.chunk.sourceTitle.length + 48;
+    const matches = scored.filter(entry => entry.matched);
+    const candidates = matches.length ? matches
+      : spreadIndexes(allChunks.length, 48).map(globalOrder => ({chunk: allChunks[globalOrder]!, globalOrder}));
+    for (const entry of candidates) {
+      const cost = excerptCost(entry.chunk);
       if (picked.length > 0 && usedChars + cost > budgetChars) continue;
       picked.push({ chunk: entry.chunk, globalOrder: entry.globalOrder });
       usedChars += cost;
@@ -463,7 +497,7 @@ export function renderExcerpts(allSources:ContextSource[], selected:IndexedTextC
 
   for (const ch of selected) {
     const tag = formatCitationTag(ch.sourceIndex, ch);
-    const header = `【[${tag}] ${ch.sourceTitle} · ${sourceLabel(ch.provenance, ch.authorityLabel)}${ch.heading ? ` · ${ch.heading}` : ''}】`;
+    const header = excerptHeader(ch);
     const room = remaining - header.length - 3;
     if (room <= 0) break;
     if (ch.text.length > room && ch.pageNum === undefined && ch.lineStart !== undefined) {
@@ -537,9 +571,10 @@ function chapterRetrieval(
   refs?: string[],
   hints?: string,
   question?: string,
+  restricted = false,
 ) {
   const preferred = sources.filter(source => refs?.includes(source.id));
-  const scope = preferred.length ? preferred : sources;
+  const scope = refs?.length || restricted ? preferred : sources;
   const { names, complete } = hints
     ? namedReviewMaterial(sources, scope, hints, budget)
     : { names: [], complete: [] };
@@ -550,12 +585,13 @@ function chapterRetrieval(
   if (question !== undefined) {
     // A comparison needs the named paper and the student's original task. Only the
     // actual question can add files, never the automatically appended chapter title.
-    const requested = namedSourceNumbers(sources, question, true);
-    const selected = sources.filter((_, i) => requested.has(i + 1));
-    const remaining = preferred.filter(s => !selected.includes(s));
-    const balance = selected.length > 0 && remaining.length > 0;
+    const {requested,omitted,only} = readerSelection(sources, question);
+    const allowed = (s:BookSource) => !omitted.has(sources.indexOf(s)+1);
+    const selected = sources.filter((s, i) => requested.has(i+1) && allowed(s));
+    const remaining = preferred.filter(s => allowed(s) && !selected.includes(s));
+    const balance = !only && selected.length > 0 && remaining.length > 0;
     return {
-      primary: request(selected.length ? selected : scope, balance ? Math.floor(budget * 0.6) : budget),
+      primary: request(requested.size ? selected : omitted.size ? scope.filter(allowed) : scope, balance ? Math.floor(budget * 0.6) : budget),
       supplement(primary: GroundedSourceContext) {
         const room = budget - primary.promptText.length - 2;
         if (balance && room > 0) return request(remaining, room);
@@ -575,7 +611,7 @@ function chapterRetrieval(
         if (otherBound.length) return request(otherBound, room);
         return;
       }
-      if (preferred.length && (primary.excerptChars ?? 0) < budget * 0.45) {
+      if (!restricted && preferred.length && (primary.excerptChars ?? 0) < budget * 0.45) {
         const others = sources.filter(source => !preferred.includes(source));
         if (others.length) return request(others, room);
       }
@@ -584,7 +620,9 @@ function chapterRetrieval(
 }
 
 function combineExcerpts(first: GroundedSourceContext, second: GroundedSourceContext): GroundedSourceContext {
-  return { promptText: [first.promptText, second.promptText].filter(Boolean).join('\n\n'),
+  const locationNotes = [...(first.locationNotes ?? []), ...(second.locationNotes ?? [])];
+  return { ...first, promptText: [first.promptText, second.promptText].filter(Boolean).join('\n\n'),
+    ...(locationNotes.length ? { locationNotes } : {}),
     citations: [...first.citations, ...second.citations], usedFts: first.usedFts || second.usedFts,
     excerptChars: (first.excerptChars ?? 0) + (second.excerptChars ?? 0) };
 }
@@ -608,22 +646,44 @@ export async function groundChapterSources(
   readSmall?: (ids: string[]) => Promise<BookSource[]>,
   hints?: string,
   question?: string,
+  restricted = false,
+  exact?: (ids: string[] | undefined, budget: number) => GroundedSourceContext | undefined,
+  questionsOnly = false,
 ): Promise<GroundedSourceContext> {
-  const plan = chapterRetrieval(sources, queryText, budgetChars, sourceRefs, hints, question);
-  async function retrieve(request: typeof plan.primary) {
+  const plan = chapterRetrieval(sources, queryText, budgetChars, sourceRefs, hints, question, restricted);
+  async function retrieve(request: typeof plan.primary, allowExact = true): Promise<GroundedSourceContext> {
     const scope = request.sourceIds && new Set(request.sourceIds);
     const selected = scope ? sources.filter(s => scope.has(s.id)) : sources;
     const total = selected.reduce((sum, s) => sum + (s.charCount ?? s.content?.length ?? 0), 0);
     if (!total) return { promptText: '', citations: [], usedFts: false };
-    if (total <= request.budgetChars && selected.length <= 30 && readSmall && selected.some(s => s.content === undefined)) {
-      const loaded = new Map((await readSmall(selected.map(s => s.id))).map(s => [s.id, s]));
-      return buildGroundedSourceContext({ ...request, sources: sources.map(s => loaded.get(s.id) ?? s) });
+    const rubric = selected.filter(s=>/考纲|大纲|考试范围|复习范围|评分|给分|判分|rubric|marking scheme|exam scope/i.test(s.title));
+    if (allowExact && exact && (question !== undefined || !rubric.length || total > request.budgetChars)) {
+      const byNumber=exact(request.sourceIds,request.budgetChars);
+      if (byNumber) {
+        // Named marking guidance can live outside the numbered question
+        // and solution documents. Keep it without adding unrelated lectures.
+        const rest=rubric.filter(s=>!byNumber.citations.some(c=>c.sourceId===s.id));
+        const room=request.budgetChars-byNumber.promptText.length-2;
+        if (!questionsOnly && rest.length && room>150 && byNumber.problemNumbers?.length && !/只看|只用|仅限|仅用/.test(question??'')) {
+          return combineExcerpts(byNumber,await retrieve({...request,sourceIds:rest.map(s=>s.id),budgetChars:room},false));
+        }
+        return byNumber;
+      }
     }
-    const needsSearch = total > request.budgetChars || selected.some(s => s.content === undefined);
-    const hits = needsSearch ? await search(expandBilingualQuery(queryText), request.sourceIds) : [];
-    return buildGroundedSourceContext({ ...request, ftsHits: hits });
+    let available = sources;
+    if (total <= request.budgetChars) {
+      if (selected.length <= 30 && readSmall && selected.some(s => s.content === undefined)) {
+        const loaded = new Map((await readSmall(selected.map(s => s.id))).map(s => [s.id, s]));
+        available = sources.map(s => loaded.get(s.id) ?? s);
+      }
+      const full = completeExcerpts(available, scope ? available.filter(s => scope.has(s.id)) : available, request.budgetChars);
+      if (full) return full;
+    }
+    const hits = await search(expandBilingualQuery(queryText), request.sourceIds);
+    return buildGroundedSourceContext({ ...request, sources: available, ftsHits: hits });
   }
   const first = await retrieve(plan.primary);
+  if (exact && first.problemNumbers?.length && question === undefined) return first;
   const extra = plan.supplement(first);
   return extra ? combineExcerpts(first, await retrieve(extra)) : first;
 }

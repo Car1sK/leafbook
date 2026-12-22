@@ -4,7 +4,7 @@ import { compileReviewPlan } from '../src/ai/review-plan.js';
 import { createApp, type CreateAppOptions } from '../src/app.js';
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { outlineSnapshot } from '../src/outline-snapshot.js';
@@ -360,6 +360,254 @@ it('大教材中的“不要求”不能自行成为考试范围，模型给出�
     chapters: [{ title: '史料分析', methods: [{ name: '交叉核对：①' + '不应该出现在目录中的详细解答'.repeat(12) }] }],
   });
   expect(plan.chapters[0]!.review.methods[0]!.name).toBe('交叉核对');
+});
+
+it('手写提纲只有部分要点匹配也会补查，保留已找到的原理并拒绝虚构页',async()=>{
+  const choice=JSON.stringify({methods:[{task:'T1',name:'动力学',sourceRefs:['S1'],queries:[],pages:[
+    {source:'S1',page:2,phrase:'linear momentum'},
+    {source:'S1',page:3,phrase:'linear momentum'},
+    {source:'S1',page:90,phrase:'invented'}]}]});
+  const text='### 动力学\n**题目** 自拟：质量一定时速度变为原来的两倍，动量怎么变？\n**怎么想** 质量一定时，动量与速度成正比，速度加倍，动量随之加倍。[S1:p2]\n**卷面答案** 动量变为原来的两倍。';
+  await exercise([choice,text],async({store,post,prompts})=>{
+    const b=await store.createBook({title:'复习',learningMode:'review',overview:'',sources:[
+      material('力学','<!-- page:1 -->\n速度是位移与所用时间的比值。\n<!-- page:2 -->\nThe linear momentum of an object is the product of its mass and velocity.\n<!-- page:3 -->\nThe angular velocity changes.')],
+      chapters:[{title:'动力学',summary:'',keyConcepts:['速度','动量'],sourceRefs:['S1']}]});
+    const result=(await post('/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate')).at(-1);
+    expect(prompts[0]).toContain('待查项');
+    expect(prompts[1]).toContain('[S1:p1]');
+    expect(prompts[1]).toContain('[S1:p2]');
+    expect(prompts[1]).not.toContain('[S1:p3]');
+    expect(result.outline.review.methods[0].pages).toHaveLength(1);
+    expect(result.node.content).toBe(text);
+  });
+});
+
+it('原题卷生成和重试不要求解答，错号时保留其他原题并可切回旧版',async()=>{
+  const lookup=JSON.stringify({methods:[
+    {name:'运算一',sourceRefs:['S1'],queries:['Problem 25'],questions:['S1Q1']},
+    {name:'运算二',sourceRefs:['S1'],queries:['Problem 26'],questions:['S1Q2']},
+  ]});
+  const good='### 运算一\n**题目** Calculate the total cost of 35 units. [S1:p19]\n\n### 运算二\n**题目** Find the difference between 50 and 18. [S1:p19]';
+  const bad=good.replace('50 and 18','50 and 88');
+  await exercise([lookup,good,bad,''],async({store,post,prompts})=>{
+    const b=await store.createBook({title:'期末复习',overview:'',learningMode:'review',
+      sources:[material('Question Bank','<!-- page:19 -->\n## Problem 25\nCalculate the total cost of 35 units.\n## Problem 26\nFind the difference between 50 and 18.')],
+      chapters:[{title:'考前押题卷',summary:'只列出 S1 第25题和第26题的原题题干，不提供答案、解析或提示。',keyConcepts:['运算'],sourceRefs:['S1']}]});
+    const url='/'+b.id+'/chapters/'+b.chapters[0]!.id;
+    const first=(await post(url+'/generate')).at(-1);
+    expect(prompts[0]).toContain('只规划原题试卷');
+    expect(prompts[1]).not.toContain('卷面答案');
+    expect(first).toMatchObject({type:'done',node:{content:good}});
+    const again=(await post(url+'/nodes/'+first.node.id+'/retry')).at(-1);
+    expect(again.node.version).toBe(2);
+    expect(again.node.content).toContain('total cost of 35 units');
+    expect(again.node.content).not.toContain('50 and 88');
+    expect(again.node.content).toContain('材料缺口');
+    const old=await store.selectAnswerVersion(b.id,b.chapters[0]!.id,first.node.id,{from:2,version:1});
+    expect(old.content).toBe(good);
+  });
+});
+
+it('同章同一份原题的不同步骤合讲，保留全部检索依据，不并同页另一题或另一套同号题',()=>{
+  const inventory=reviewInventory({title:'演练',sources:[
+    material('A','<!-- page:1 -->\n## Exercice 5\nFirst part and second part.\n## Exercice 6\nOther part.'),
+    material('B','<!-- page:1 -->\n## Exercice 5\nA different measurement.'),
+    material('C','Definitions for the second part.'),
+  ]});
+  const plan=compileReviewPlan(inventory,{chapters:[{title:'测量',methods:[
+    {name:'确定样本量',sourceRefs:['S1'],questions:['S1Q1'],queries:['first part']},
+    {name:'换算结果',sourceRefs:['S1','S3'],questions:['S1Q1'],queries:['second part']},
+    {name:'测量误差',sourceRefs:['S1'],questions:['S1Q2'],queries:['other part']},
+    {name:'校准仪器',sourceRefs:['S2'],questions:['S2Q1'],queries:['measurement']},
+  ]}]});
+  const methods=plan.chapters[0]!.review.methods;
+  expect(methods).toHaveLength(3);
+  expect(methods[0]?.name).toMatch(/确定样本量.*换算结果/);
+  expect(methods[0]?.queries).toEqual(['first part','second part']);
+  expect(methods[0]?.sourceIds).toEqual(['S1','S3']);
+  expect(methods[0]?.questions).toHaveLength(1);
+  expect(methods[1]?.questions?.[0]?.label).toBe('Exercice 6');
+  expect(methods[2]?.questions?.[0]?.sourceId).toBe('S2');
+});
+
+it('为第二个考法补查资料，不得因为共用关键词而换掉首轮已经选中的第一题',async()=>{
+  const suggestion=JSON.stringify({methods:[{task:'T2',name:'求标准差',sourceRefs:['S1'],queries:['standard deviation']}]});
+  const lesson='### 求平均值\n**题目** 求 1 和 3 的平均数。[S1:p1]\n**怎么想** 两数先相加得到四，然后把总和平均分成两份，得到二。\n**卷面答案** 2\n\n### 求标准差\n**题目** 已知平均数为 8，求总体的标准差。[S1:p2]\n**怎么想** 先求每个观测值与平均数的差，再将差平方并取平均，最后开方。\n**卷面答案** 还缺观测值。';
+  await exercise([suggestion,lesson,lesson],async({store,post,prompts})=>{
+    const b=await store.createBook({title:'期末',overview:'',learningMode:'review',
+      sources:[material('试卷','<!-- page:1 -->\nQuestion 1 Calculate the average of 1, 3.\n<!-- page:2 -->\nQuestion 2 The average is 8. Calculate the standard deviation of the population.')],
+      chapters:[{title:'统计',summary:'',keyConcepts:[],sourceRefs:['S1'],
+        review:{scopeSourceIds:[],excluded:[],restricted:true,methods:[
+          {name:'求平均值',sourceIds:['S1'],scope:[],queries:['average']},
+          {name:'求标准差',sourceIds:['S1'],scope:[],queries:['标准差']},
+        ]}}]});
+    const last=(await post('/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate')).at(-1);
+    expect(prompts[1]).toContain('题目位置：[S1:p1]。');
+    expect(prompts[1]).toContain('题目位置：[S1:p2]。');
+    expect(last.node.content).toBe(lesson);
+    const next=(await post('/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate',{regenerate:true})).at(-1);
+    expect(prompts[2]).toContain('题目位置：[S1:p1]。');
+    expect(next.node.content).toBe(lesson);
+  });
+});
+
+it('未指定资料的章节补查后仍可备份恢复，检索不会静默收窄以后的选材范围',async()=>{
+  const lookup = JSON.stringify({methods:[{name:'比较浓度',sourceRefs:['S1'],queries:['concentration']}]});
+  const answer='### 比较浓度\n**题目** 自拟：两种溶液如何比较浓度？\n**怎么想** 取同样多的溶液来比较，含溶质更多的浓度就更高。[S1:p1]\n**卷面答案** 比较相同体积的溶液中溶质的量。';
+  await exercise([lookup,answer],async({store,post})=>{
+    const b=await store.createBook({title:'复习',overview:'',learningMode:'review',
+      sources:[material('Lecture','<!-- page:1 -->\nConcentration measures the amount of solute per unit volume.')],
+      chapters:[{title:'溶液',summary:'比较浓度',keyConcepts:['比较浓度']}]});
+    const r=(await post('/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate')).at(-1);
+    expect(r).toMatchObject({type:'done',node:{content:answer}});
+    const copy=await store.restoreBackup(await store.exportBackup(b.id));
+    expect(copy.chapters[0]!.sourceRefs).toEqual(b.chapters[0]!.sourceRefs);
+  });
+});
+
+it.each([true,false])('不完整的推导不误保留偷换数据，也不会因缺引文和子标题丢掉原有推导，数据错误为 %s',async changed=>{
+  const plan=JSON.stringify({chapters:[{title:'序列',methods:[
+    {name:'中位数',queries:['Question 1'],questions:['S1Q1'],sourceRefs:['S1']}]}]});
+  const inputs=changed?'[7,8,9]':'[1,4,5]';
+  const incomplete='### 中位数\n**题目** 给定数组 '+inputs+'，求中位数。'+(changed?'[S1:p2]':'\n### 分析过程')+
+    '\n**怎么想** 先将数值排好，再取最中间的一项。';
+  await exercise([plan,incomplete,''],async({post})=>{
+    const {book}=await post('/generate-outline',{title:'统计',learningMode:'review',
+      sources:[material('试卷','<!-- page:2 -->\n## Question 1\n求数组 [1,4,5] 的中位数。')]});
+    const r=(await post('/'+book.id+'/chapters/'+book.chapters[0].id+'/generate')).at(-1);
+    expect(r.node.status).toEqual('error');
+    expect(r.node.content).toContain('讲解待核');
+    if(changed) expect(r.node.content).not.toContain(inputs);
+    else expect(r.node.content).toContain('先将数值排好');
+  });
+});
+
+it('部分考法缺资料只补缺项，模型可点读中段原页与后续讲解，保留其他依据及绑定范围',async()=>{
+  const deck=Array.from({length:160},(_,i)=>'<!-- page:'+(i+1)+' -->\n'+
+    (i===92?'## Coastal tides\nA tidal bulge follows gravitational attraction.':
+      i===93?'## Coastal tides\nThe other side faces away from the Moon.':
+        '## Introduction\n'+'The fundamentals of geography and atmospheric processes. '.repeat(4))).join('\n');
+  const choice=JSON.stringify({methods:[
+    {name:'比较气温',task:'T1',sourceRefs:['S3'],queries:['wrong target']},
+    {name:'解释潮汐',task:'T2',sourceRefs:['S2'],queries:[],pages:[
+      {source:'S2',page:93,phrase:'tidal bulge'},{source:'S3',page:2,phrase:'wrong target'},
+      {source:'S2',page:157,phrase:'a made-up phrase'}]},
+  ]});
+  const text='### 比较气温\n**题目** 自拟：怎样比较气温？\n**怎么想** 同一时刻测量温度，要先选用相同温标再比较大小。[S1:p5]\n**卷面答案** 先统一温标。\n\n### 解释潮汐\n**题目** 自拟：海水为什么会涨落？\n**怎么想** 月球引力作用于海水，海水会在朝向月球的一侧隆起。[S2:p93]\n**卷面答案** 月球引力导致潮汐。';
+  await exercise([choice,text,text],async({store,post,prompts})=>{
+    const b=await store.createBook({title:'地理',overview:'',learningMode:'review',
+      sources:[material('笔记','<!-- page:5 -->\n比较气温要先统一温标。'),material('Lecture',deck),material('其他资料','wrong target')],
+      chapters:[{title:'自然地理',summary:'两种方法',keyConcepts:[],sourceRefs:['S1','S2'],
+        review:{scopeSourceIds:[],excluded:[],restricted:true,methods:[
+          {name:'比较气温',sourceIds:['S1'],scope:[],queries:['统一温标']},
+          {name:'解释潮汐',sourceIds:['S2'],scope:['潮汐'],queries:['月球的引力']},
+        ]}}]});
+    const path='/'+b.id+'/chapters/'+b.chapters[0]!.id+'/generate';
+    const last=(await post(path)).at(-1);
+    expect(prompts[0]).toContain('T2');
+    expect(prompts[0]).not.toContain('wrong target');
+    expect(prompts[1]).toContain('[S1:p5]');
+    expect(prompts[1]).toContain('[S2:p93]');
+    expect(prompts[1]).toContain('[S2:p94]');
+    expect(prompts[1]).not.toContain('[S2:p157]');
+    expect(last).toMatchObject({type:'done',node:{content:text}});
+    expect(last.outline.review.methods[0].queries).toEqual(['统一温标']);
+    expect(last.outline.review.methods[1].scope).toEqual(['潮汐']);
+    expect((await post(path,{regenerate:true})).at(-1).node.content).toBe(text);
+    expect(prompts.length).toEqual(3);
+    const restored=await store.restoreBackup(await store.exportBackup(b.id));
+    expect(restored.chapters[0]!.outline!.review!.methods[1]!.pages).toHaveLength(1);
+  });
+});
+
+it('旧版只有缺口，核对最后一个考法失败时，重启后仍能读到本轮正文和旧版',async()=>{
+  const lookup=JSON.stringify({methods:[
+    {name:'区分私人成本',sourceRefs:['S1'],queries:['private cost']},
+    {name:'外部成本与收益的均衡、福利损失及税补计算',sourceRefs:['S1'],queries:['welfare loss']},
+  ]});
+  const lesson='### 区分私人成本\n**题目** 自拟：卖家自己为生产支付的原料费属于什么成本？\n**怎么想** 卖家直接支付了原料费，这笔钱由卖家承担，所以属于私人成本。[S1:p1]\n**卷面答案** 原料费属于私人成本。';
+  await exercise(['{"methods":[]}',lookup,lesson,''],async({store,post})=>{
+    const b=await store.createBook({title:'复习',overview:'',learningMode:'review',
+      sources:[material('Lecture','<!-- page:1 -->\nA private cost is paid by the producer.\n<!-- page:2 -->\nWelfare loss depends on the deviation from efficient quantity.')],
+      chapters:[{title:'外部性',summary:'税补计算',keyConcepts:['外部性'],sourceRefs:['S1']}]});
+    const cid=b.chapters[0]!.id;
+    const url='/'+b.id+'/chapters/'+cid;
+    const first=(await post(url+'/generate')).at(-1).node;
+    expect(first.content).toContain('材料缺口');
+    const last=(await post(url+'/nodes/'+first.id+'/retry')).at(-1);
+    expect(last.node).toMatchObject({version:2,status:'error'});
+    expect(last.message).toContain('已保存本次讲解');
+    expect(last.message).not.toContain('已保留原稿。');
+    const path=store.dbPath;
+    store.close();
+    const reopened=new BookStore(dirname(path));
+    try{
+      const current=(await reopened.getBook(b.id))!.chapters[0]!.nodes[first.id]!;
+      expect(current.content).toContain(lesson);
+      expect(current.content).toContain('**讲解待核**');
+      expect((await reopened.selectAnswerVersion(b.id,cid,first.id,{from:2,version:1})).content).toBe(first.content);
+      expect((await reopened.selectAnswerVersion(b.id,cid,first.id,{from:1,version:2})).content).toBe(current.content);
+    }finally{reopened.close();}
+  });
+});
+
+it('异语原题重生成与重试保留原文、目标和引用，旧版仍可切回', async () => {
+  const goal = '我没有基础，讲解用中文，答卷用日语。';
+  const question = 'Question 1 ¿Basta un testimonio indirecto para confirmar el hecho? Justifique.';
+  const lesson = [
+    '### 辨析证词',
+    '**题目** 只凭间接证词（testimonio indirecto）就能认定事实吗？说明理由。[S1:p8]',
+    '**怎么想** 间接证词是转述，转述者并未亲历，核实要找到独立证据。',
+    '**卷面答案** 伝聞だけでは事実を確認できない。独立した裏付けが必要である。',
+  ].join('\n');
+  const revision = lesson.replace('并未亲历', '没有直接观察到事件');
+  await exercise([lesson, revision, lesson], async ({ store, post, prompts }) => {
+    const book = await store.createBook({
+      title: '辨析证词', goal, learningMode: 'review', overview: '',
+      sources: [material('试卷', '<!-- page:8 -->\n' + question)],
+      chapters: [{ title: '辨析证词', summary: '', keyConcepts: [], sourceRefs: ['S1'],
+        review: { scopeSourceIds: [], excluded: [], methods: [
+          { name: '辨析证词', sourceIds: ['S1'], scope: [], queries: ['testimonio indirecto'] },
+        ] } }],
+    });
+    const chapter = book.chapters[0]!;
+    const path = '/' + book.id + '/chapters/' + chapter.id;
+    const first = (await post(path + '/generate')).at(-1).node;
+    const second = (await post(path + '/generate', { regenerate: true })).at(-1).node;
+    const third = (await post(path + '/nodes/' + first.id + '/retry')).at(-1).node;
+    expect(prompts).toHaveLength(3);
+    for (const prompt of prompts) {
+      expect(prompt).toContain(goal);
+      expect(prompt).toContain(question);
+      expect(prompt).toMatch(/讲解默认用简体中文.*答卷.*指定语言/);
+    }
+    expect([first.content, second.content, third.content]).toEqual([lesson, revision, lesson]);
+    expect(third.citations).toMatchObject([{ tag: 'S1:p8', snippet: question }]);
+    const restored = await store.selectAnswerVersion(book.id, chapter.id, first.id, { from: 3, version: 2 });
+    expect(restored.content).toBe(revision);
+  });
+});
+
+it('重生成只有一项缺失时保存可读新版与部分推导，重开可切换之前的完整答案',async()=>{
+  const firstText=reliable+'\n\n'+stance;
+  const complete=reliable.replace('记忆写成','个人记忆写成');
+  const partial=stance.split('**卷面答案**')[0]!.trim();
+  await exercise([historyPlan,firstText,complete+'\n\n'+partial,''],async({post,store})=>{
+    const {book}=await post('/generate-outline',historyInput);
+    const chapterId=book.chapters[0].id;
+    const url='/'+book.id+'/chapters/'+chapterId+'/generate';
+    const first=(await post(url)).at(-1).node;
+    const result=(await post(url,{regenerate:true})).at(-1);
+    expect(result.node).toMatchObject({version:2,status:'error'});
+    expect(result.message).not.toContain('已保留原稿。');
+    const current=(await store.getBook(book.id))!.chapters[0]!.nodes[first.id]!;
+    expect(current.content).toContain(complete);
+    expect(current.content).toContain('讲解待核');
+    expect(current.content).toContain('立场是叙述人看这件事的角度');
+    expect(current.citations?.map(c=>c.pageNum)).toEqual(expect.arrayContaining([2,3,5,6]));
+    expect((await store.selectAnswerVersion(book.id,chapterId,first.id,{from:2,version:1})).content).toEqual(first.content);
+    expect((await store.selectAnswerVersion(book.id,chapterId,first.id,{from:1,version:2})).content).toEqual(current.content);
+  });
 });
 
 it('跨题引用、只有标题与原题偷换均不能按完整讲解保存，补正最多一轮', async () => {
@@ -889,6 +1137,53 @@ it('改成中文提纲后从关联英文资料恢复题目与解答，保留原�
   });
 });
 
+it('长课件中文提纲和缺口下的分支都能用中段、末段的英文正文，保留真实页号', async () => {
+  const deck = Array.from({length:128}, (_,i) => '<!-- page:'+(i+1)+' -->\n' + (i===64
+    ? '## Glacial motion\n## The glacier moves downslope because of gravity.'
+    : i===120 ? '## Moraine deposits\n## The final result is a ridge of debris near the glacier.'
+    : '## Context '+(i+1)+'\n## '+'Background information and unrelated data. '.repeat(6))).join('\n');
+  const lookup = JSON.stringify({methods:[{name:'冰川的运动',sourceRefs:['S2'],queries:['Glacial motion','Moraine deposits']}]});
+  const lesson = '### 冰川的运动\n**题目** 自拟，冰川受什么力作用向下运动？\n**怎么想** 冰川受重力作用，沿坡向下运动。[S2:p65]\n**卷面答案** 重力。';
+  await exercise(['{"methods":[]}',lookup,'沿坡向下。[S2:p65]',lookup,lesson],async({store,post,prompts})=>{
+    const b=await store.createBook({title:'地貌',overview:'',learningMode:'review',
+      sources:[material('其它','unrelated private text'),{...material('Lecture',deck),meta:{docFormat:'pptx',slideCount:128}}],
+      chapters:[{title:'冰川运动与沉积',summary:'成因与地貌',keyConcepts:['冰川'],sourceRefs:['S2']}]});
+    const url='/'+b.id+'/chapters/'+b.chapters[0]!.id;
+    const old=(await post(url+'/generate')).at(-1);
+    expect(prompts[0]).toContain('Glacial motion');
+    expect(prompts[0]).toContain('Moraine deposits');
+    expect(old.node.content).toContain('材料缺口');
+    await post(url+'/nodes/'+old.node.id+'/ask',{role:'trunk',question:'按对应材料继续讲'});
+    const done=(await post(url+'/generate',{regenerate:true})).at(-1);
+    for (const p of [prompts[2],prompts[4]]) {
+      expect(p).toContain('[S2:p65]');
+      expect(p).toContain('[S2:p121]');
+      expect(p).toContain('ridge of debris');
+    }
+    expect(prompts.join('')).not.toContain('unrelated private text');
+    expect(done).toMatchObject({type:'done',node:{version:2,content:lesson}});
+  });
+});
+
+it.each([8,16])('追问仅命中开头一页时仍按本章原文词组补全多处依据，页内重复 %i 次',async(repeats)=>{
+  const content=Array.from({length:87},(_,i)=>'<!-- page:'+(i+1)+' -->\n'+(i===13?'## 产量\n产量变化':
+    i===76?'## Steady state\nOutput stays constant over time when market demand is constant.':
+    i===74?'## Steady state: Setup\nThe input remains fixed.':i===75?'## Steady state':i===77?'## Observation\nThe constant market demand explains the lack of variation.':i===86?'## Declining output\nDecline starts at threshold.':
+    '## Slide '+i+'\n'+'Background text. '.repeat(repeats))).join('\n');
+  await exercise([],async({store})=>{
+    const b=await store.createBook({title:'练习',overview:'',learningMode:'review',sources:[material('Lecture',content)],
+      chapters:[{title:'产量',summary:'',keyConcepts:[],sourceRefs:['S1'],review:{scopeSourceIds:[],excluded:[],restricted:true,
+        methods:[{name:'趋势',scope:[],queries:['Steady state','Declining output'],sourceIds:['S1']}]}}]});
+    const ch=b.chapters[0]!;
+    const g=await store.groundSources(b,'产量 讲原题',18000,ch.sourceRefs,'',ch.outline!.review,'讲原题');
+    expect(g.citations.map(c=>c.pageNum)).toEqual(expect.arrayContaining([14,76,77,78,87]));
+    const main=await store.groundSources(b,ch.title,18000,ch.sourceRefs,'',ch.outline!.review);
+    expect(main.evidence![0]!.support).toEqual(expect.arrayContaining(['S1:p75','S1:p77','S1:p78']));
+    expect(main.evidence![0]!.support).not.toContain('S1:p76');
+    expect(main.evidence![0]!.unreadable).toBe('S1 第 76 页');
+  });
+});
+
 it('无相关材料时重试不能增加重复缺口版本或改写提纲',async()=>{
   await exercise(['{"methods":[]}', '{"methods":[]}'],async({store,post})=>{
     const b=await store.createBook({title:'复习',overview:'',learningMode:'review',
@@ -920,6 +1215,10 @@ it('合卷中题目之后的答案标题不改变原题身份，明确取消关�
     expect(g.evidence![0]!.examples).toEqual(['S1:p1']);
     const empty=await store.groundSources(book,'速度',18000,[],'',{...guide,restricted:true});
     expect(empty.citations).toEqual([]);
+    const ask=await store.groundSources(book,'平均速度',18000,[],'',{...guide,restricted:true},'请按资料解释');
+    expect(ask.citations).toEqual([]);
+    const named=await store.groundSources(book,'平均速度',18000,[],'',{...guide,restricted:true},'请按 S1 解释');
+    expect(named.citations.map(c=>c.pageNum)).toEqual([1]);
   });
 });
 

@@ -7,7 +7,7 @@ import { BookMarked, Check, Copy } from 'lucide-react';
 import {
   buildQuoteGroups,
   createRemarkStudyPlugin,
-  formatCitationPillLabel,
+  footerCitationGroups,
   sanitizeStreamingMarkdown,
   splitMarkdownIntoBlocks,
   type QuoteMatchGroup,
@@ -17,6 +17,7 @@ import { codeFence, containerPrefix, type CodeFence } from '../lib/markdown-math
 import { mathOptions } from '../lib/cardMath';
 import type { AnchorQuote, KnowledgeNode, NodeCitation } from '../types';
 import { LessonChecks } from './AnswerChecks';
+import { CitationPill } from './CitationPill';
 import { LessonPlot } from './LessonPlot';
 import { MermaidCard, QuizCard, RevealCard, type QuizPersistenceContext } from './StudyBlocks';
 
@@ -121,7 +122,6 @@ interface MarkdownChunkProps {
   deferCodeHighlight?: boolean;
   deferQuiz?: boolean;
   quoteGroups: QuoteMatchGroup[];
-  verifiedCitationTags: Set<string>;
   citationByTag: Map<string, NodeCitation>;
   quizContext?: QuizPersistenceContext;
   nodeById: Map<string, KnowledgeNode>;
@@ -158,7 +158,6 @@ const MarkdownChunk = memo(function MarkdownChunk({
   deferCodeHighlight = false,
   deferQuiz = false,
   quoteGroups,
-  verifiedCitationTags,
   citationByTag,
   quizContext,
   nodeById,
@@ -188,8 +187,8 @@ const MarkdownChunk = memo(function MarkdownChunk({
   };
 
   const remarkPlugins = useMemo(
-    () => [remarkGfm, remarkMath, createRemarkStudyPlugin(quoteGroups, verifiedCitationTags)],
-    [quoteGroups, verifiedCitationTags],
+    () => [remarkGfm, remarkMath, createRemarkStudyPlugin(quoteGroups, citationByTag)],
+    [quoteGroups, citationByTag],
   );
 
   // Keep component function identities permanently stable across renders so React
@@ -208,21 +207,13 @@ const MarkdownChunk = memo(function MarkdownChunk({
       },
 
       button: ({ node: _node, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { node?: unknown }) => {
-        const tag = (props as Record<string, unknown>)['data-citation-tag'];
-        if (typeof tag === 'string' && tag) {
-          const cite = latestRef.current.citationByTag.get(tag);
+        const tags = (props as Record<string, unknown>)['data-citation-tags'];
+        if (typeof tags === 'string' && tags) {
+          const { citationByTag, onCitationClick } = latestRef.current;
           return (
-            <button
-              {...props}
-              type="button"
-              title={cite ? `查看原文溯源：${cite.sourceTitle}` : `查看引用 ${tag}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (cite) latestRef.current.onCitationClick?.(cite);
-              }}
-            >
+            <CitationPill key={tags} citations={tags.split(' ').map(tag => citationByTag.get(tag)!)} onSelect={onCitationClick}>
               {children}
-            </button>
+            </CitationPill>
           );
         }
         return <button {...props}>{children}</button>;
@@ -411,15 +402,11 @@ export const MarkdownArticle = memo(
       [],
     );
 
-    const { verifiedCitationTags, citationByTag } = useMemo(() => {
-      const tags = new Set<string>();
-      const map = new Map<string, NodeCitation>();
-      for (const c of citations ?? []) {
-        tags.add(c.tag);
-        map.set(c.tag, c);
-      }
-      return { verifiedCitationTags: tags, citationByTag: map };
-    }, [citations]);
+    const citationByTag = useMemo(() => new Map(citations?.map(c => [c.tag, c])), [citations]);
+    const footerGroups = useMemo(
+      () => isStreaming || !citationByTag.size ? [] : footerCitationGroups(markdown, citationByTag),
+      [isStreaming, markdown, citationByTag],
+    );
 
     const prevQuoteGroupsRef = useRef<QuoteMatchGroup[]>([]);
     const quoteGroups = useMemo(() => {
@@ -512,7 +499,6 @@ export const MarkdownArticle = memo(
               deferCodeHighlight={isLast && tailHasOpenFence}
               deferQuiz={isStreaming}
               quoteGroups={quoteGroups}
-              verifiedCitationTags={verifiedCitationTags}
               citationByTag={citationByTag}
               quizContext={quizContext}
               nodeById={nodeById}
@@ -525,22 +511,17 @@ export const MarkdownArticle = memo(
 
         {quizContext && <LessonChecks key={JSON.stringify([quizContext.chapterId, quizContext.nodeId, quizContext.turnId, quizContext.version, isStreaming])}
           context={quizContext} streaming={isStreaming} />}
-        {!isStreaming && citations && citations.length > 0 && onCitationClick && (
+        {footerGroups.length > 0 && onCitationClick && (
           <div className="citation-footer" aria-label="本节参考溯源">
             <span className="citation-footer__label">
               <BookMarked size={12} /> 溯源依据
             </span>
             <div className="citation-footer__list">
-              {citations.map((c) => (
-                <button
-                  key={c.tag}
-                  type="button"
-                  className="citation-pill citation-pill--footer"
-                  title={`${c.sourceTitle}${c.heading ? ` · ${c.heading}` : ''}`}
-                  onClick={() => onCitationClick(c)}
-                >
-                  {formatCitationPillLabel(c.tag)} · {c.sourceTitle.slice(0, 16)}
-                </button>
+              {footerGroups.map(group => (
+                <CitationPill key={group.citations.map(c => c.tag).join(' ')}
+                  citations={group.citations} footer onSelect={onCitationClick}>
+                  {group.label}
+                </CitationPill>
               ))}
             </div>
           </div>

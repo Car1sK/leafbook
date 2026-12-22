@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookMarked, FileCode2, FileText, Globe, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { api } from '../lib/api';
-import { sourceMatches, useSourceDocument } from '../lib/sourceFiles';
+import { sourceMatches, useSourceDocument, useSourceIndex } from '../lib/sourceFiles';
 import { formatCitationPillLabel } from '../lib/remark-study';
 import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
+import { withoutPagePlaceholders } from '../../../server/src/shared/page-text';
+import { SourcePageStatus } from './SourcePageStatus';
 import { documentFormat, uploadedDocumentFormat } from '../../../server/src/shared/document-format';
 import type { Book, BookSource, NodeCitation } from '../types';
 
@@ -20,19 +22,22 @@ interface SourceInspectorPaneProps {
 
 interface ParsedPageSection {
   pageNum: number;
+  figure?: string;
   text: string;
 }
 
-function splitIntoPages(content: string): ParsedPageSection[] | null {
+function splitIntoPages(content: string, figures?: {page:number;text:string}[]): ParsedPageSection[] | null {
   if (!/<!--\s*page:\d+\s*-->/.test(content)) return null;
   const cleaned = content.replace(/<!--\s*ref-section:(?:start|end)\s*-->/g, '');
   const parts = cleaned.split(/<!--\s*page:(\d+)\s*-->/);
   const pages: ParsedPageSection[] = [];
+  const images=new Map(figures?.map(f=>[f.page,f.text]));
   for (let i = 1; i < parts.length; i += 2) {
     const num = Number(parts[i]);
     const text = (parts[i + 1] ?? '').trim();
-    if (Number.isFinite(num) && text) {
-      pages.push({ pageNum: num, text });
+    const figure=images.get(num);
+    if (Number.isFinite(num) && (text || figure)) {
+      pages.push({ pageNum: num, text:figure?withoutPagePlaceholders(text):text, figure });
     }
   }
   return pages.length > 0 ? pages : null;
@@ -72,9 +77,12 @@ export function SourceInspectorPane({
   const format = activeSource && uploadedDocumentFormat(activeSource);
   const original = activeSource && hasOriginal(activeSource) &&
     !(textSelection?.id === activeSource.id && textSelection.citation === activeCitation);
-  const loaded = useSourceDocument(book.id, original ? undefined : activeSource, activeCitation);
+  const index = useSourceIndex(book);
+  const status = activeSource && index?.get(activeSource.id);
+  const loaded = useSourceDocument(book.id, original ? undefined : activeSource, activeCitation,
+    status?.pageCheck?.figures ?? activeSource?.pageCheck?.figures);
   const doc = loaded.value;
-  const pages = useMemo(() => doc && splitIntoPages(doc.content), [doc]);
+  const pages = useMemo(() => doc && splitIntoPages(doc.content,doc.figures), [doc]);
   const codeLines = useMemo(() => doc && !pages ? doc.content.replace(/\r\n?/g, '\n').split('\n') : null, [doc, pages]);
 
   function select(id: string) {
@@ -214,13 +222,13 @@ export function SourceInspectorPane({
                   自动核实 · {activeSource.meta?.authorityLabel || '百科参考'}
                 </span>
               )}
-              {documentFormat(activeSource) === 'pptx' && (activeSource.meta?.slideCount ?? activeSource.meta?.pageCount) ? (
+              {!activeSource.pageCheck && (documentFormat(activeSource) === 'pptx' && (activeSource.meta?.slideCount ?? activeSource.meta?.pageCount) ? (
                 <span>· {activeSource.meta?.slideCount ?? activeSource.meta?.pageCount} 张</span>
               ) : activeSource.meta?.pageCount ? (
                 <span>· {activeSource.meta.pageCount} 页</span>
-              ) : null}
+              ) : null)}
               {activeSource.meta?.lineCount && <span>· {activeSource.meta.lineCount} 行</span>}
-              {!activeSource.meta?.pageCount && !activeSource.meta?.slideCount && !activeSource.meta?.lineCount && (
+              {!activeSource.pageCheck && !activeSource.meta?.pageCount && !activeSource.meta?.slideCount && !activeSource.meta?.lineCount && (
                 <span>· {activeSource.charCount.toLocaleString()} 字</span>
               )}
               {activeSource.meta?.hasExercises && (
@@ -248,6 +256,8 @@ export function SourceInspectorPane({
               )}
             </div>
           </div>
+
+          <SourcePageStatus source={doc ?? activeSource} status={status} />
 
           {citeMatchesCurrent && activeCitation && (
             <div className="source-inspector__cite-banner">
@@ -280,7 +290,13 @@ export function SourceInspectorPane({
                       <div className="source-inspector__page-tag">
                         {activeSource.meta?.docFormat === 'pptx' ? `第 ${p.pageNum} 张` : `第 ${p.pageNum} 页`}
                       </div>
-                      <div className="source-inspector__page-text">{p.text}</div>
+                      {p.text && <div className="source-inspector__page-text">{p.text}</div>}
+                      {p.figure && (
+                        <details className="source-inspector__figure" open={!p.text || isHit}>
+                          <summary>图表识别文字 · 请核对原图</summary>
+                          <pre>{p.figure}</pre>
+                        </details>
+                      )}
                     </div>
                   );
                 })}

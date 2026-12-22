@@ -27,6 +27,7 @@ import { api } from '../lib/api';
 import { CHATGPT_LIMIT_MESSAGE, hasModelConfig, needsLocalModel } from '../../../server/src/shared/model-connection';
 import { MAX_SOURCES_PER_BOOK, sourceMatches, useSourceDraft } from '../lib/sourceFiles';
 import { RestoreBookButton } from './RestoreBookButton';
+import { SourcePageStatus } from './SourcePageStatus';
 import type {
   Book,
   BookReferenceAnchor,
@@ -514,17 +515,10 @@ export function BookshelfView({
         )}
         {draftSources.map((src, idx) => {
           if (draftSources.length > 8 && !sourceMatches(src, idx, fileFilter)) return null;
-          const isPptx = src.meta?.docFormat === 'pptx';
-          const count = isPptx ? (src.meta?.slideCount ?? src.meta?.pageCount) : src.meta?.pageCount;
-          return (
-            <span key={src.id} className="draft-source-chip" title={src.origin || src.title}>
+          const chip = (
+            <span className="draft-source-chip" title={src.origin || src.title}>
               <FileText size={12} />
               <span className="draft-source-label">{(learningMode === 'review' || draftSources.length > 8) && `S${idx + 1} · `}{src.title}</span>
-              {count && (
-                <span className="draft-source-chip__meta">
-                  {isPptx ? `${count}张` : `${count}页`}
-                </span>
-              )}
               {src.meta?.hasExercises && (
                 <span className="draft-source-chip__badge">含例题</span>
               )}
@@ -538,6 +532,10 @@ export function BookshelfView({
               </button>
             </span>
           );
+          return <div key={src.id} className="draft-source-entry">
+            {chip}
+            <SourcePageStatus source={src} />
+          </div>;
         })}
       </div>
     ) : null;

@@ -10,6 +10,10 @@
 
 ## Key features
 
+- **Source coverage and retrieval**. Check which PDF pages or slides contain searchable text. LeafBook reads visible diagrams locally when it has the original file. Selected text, including text recognized from images, may be sent to the model you choose. Verify numerical labels against the original. Find material across languages and retry gaps in an exam topic before drafting. Open a grouped citation to choose a verified page. A failed check on one topic can leave a readable draft alongside the previous version.
+
+- **Cross-language study**. Ask about sources in other languages and specify a separate language for exam answers. LeafBook searches your original question locally. A lesson or follow-up may use one extra request to the selected model to rephrase the question or topic in the source languages. This may consume provider credits. Citations take you to the original material. Local search never calls a model service.
+
 - **Branching conversations & knowledge tree**
   - **Structured chapters:** lessons progress chapter by chapter and section by section so reading order stays clear across long study sessions.
   - **Seam forking:** fork a parallel trunk at any section seam to pursue an alternative line of reasoning while keeping the original path intact.
@@ -63,6 +67,8 @@ npm run build
 npm start
 ```
 
+Version 0.5.0 installers bundle a local multilingual retrieval model. From source, run `npm run prepare:semantic` once after building, then restart LeafBook. The download is about 135 MB. The optional `-- --mirror` argument selects a third-party mirror. Both paths verify the same pinned files. Keyword and heading search work without the model. Local indexing keeps material on your computer. Generating a lesson may send the selected excerpts to your configured provider.
+
 After the first build, use `npm start` for daily launches and open [http://127.0.0.1:4310](http://127.0.0.1:4310) (or the address printed in the terminal if the port is busy).
 
 > Windows and macOS support all features. Linux supports offline reading and keyless local Ollama; persistent encrypted API key storage and ChatGPT sign-in require Windows or macOS. Before upgrading or moving folders, close the app and back up the entire `data` folder (see [Update & migration guide](docs/guide.md#更新与换电脑), in Chinese).
@@ -87,7 +93,7 @@ Use **测试连接** to verify the setup, then click **保存并启用**. When u
 On Windows and macOS, for eligible use under the upstream [noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE), you can install the separately distributed sign-in component:
 
 1. In settings, choose **ChatGPT 账号登录** and click **下载组件** to open the public component repository [Car1sK/sign-in-chatgpt-leafbook](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
-2. LeafBook 0.4.0 uses the 0.3.4 component. If sign-in already works, skip this installation. Otherwise, click **Download raw file** to save `sign-in-chatgpt-leafbook-0.3.4.sb-login` (do not save the web page with `Ctrl+S`).
+2. LeafBook 0.5.0 uses the 0.3.4 component. If sign-in already works, skip this installation. Otherwise, click **Download raw file** to save `sign-in-chatgpt-leafbook-0.3.4.sb-login` (do not save the web page with `Ctrl+S`).
 3. Return to settings and click **选择文件并安装**. Once local checksum verification passes, switch to ChatGPT and authorize in your browser.
 
 For a source checkout, you can also run `npm run enable:chatgpt` (or `npm run enable:chatgpt -- <path>`) and restart the app, or `npm run disable:chatgpt` to disable it without removing saved accounts or books.

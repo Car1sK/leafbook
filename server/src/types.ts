@@ -85,7 +85,25 @@ export interface BookSourceMeta {
   lineCount?: number;
 }
 
+// Derived locally from the extracted text and stored index. Page lists use compact ranges.
+export interface SourcePageCheck {
+  figures?: string;
+  totalPages?: number;
+  markedPages: number;
+  textPages: number;
+  indexedPages: number;
+  missing?: string;
+  blank?: string;
+  titleOnly?: string;
+  sparse?: string;
+  unindexed?: string;
+  references?: string;
+  duplicate?: string;
+  outOfRange?: string;
+}
+
 export interface BookSource {
+  pageCheck?: SourcePageCheck;
   originalPdfBytes?: number;
   originalPptxBytes?: number;
   provenance?: BookSourceProvenance;
@@ -99,7 +117,16 @@ export interface BookSource {
   addedAt: string;
 }
 
-export type SourceDocument = BookSource & { content: string };
+// Live, derived state only. Do not write this into a book or its backups.
+export interface SourceIndexStatus {
+  id: string;
+  semantic: 'empty' | 'keywords' | 'building' | 'ready';
+  figures?: 'reading' | 'ready' | 'unavailable';
+  pageCheck?: SourcePageCheck;
+}
+
+export interface PageFigure { page: number; text: string }
+export type SourceDocument = BookSource & { content: string; figures?: PageFigure[] };
 export interface SourceDraft { id: string; sourceIds: string[] }
 
 export interface NodeCitation {
@@ -210,6 +237,8 @@ export interface ReviewQuestion {
 }
 
 export interface ReviewMethod {
+  /** A retrieval hint, rechecked against the current page before every use. */
+  pages?: Array<{ sourceId: string; pageNum: number; label: string }>;
   questions?: ReviewQuestion[];
   name: string;
   scope: string[];

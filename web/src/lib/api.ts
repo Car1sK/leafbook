@@ -446,6 +446,11 @@ export const api = {
       `/api/books/${encodeURIComponent(bookId)}/sources/${encodeURIComponent(sourceId)}`, { signal },
     ),
 
+  getSourceIndex: (bookId: string, signal: AbortSignal) =>
+    requestJson<{ sources: import('../../../server/src/types').SourceIndexStatus[] }>(
+      `/api/books/${encodeURIComponent(bookId)}/source-index`, { signal },
+    ),
+
   previewLocalPath: (path: string) =>
     requestJson<{
       resolvedPath: string;

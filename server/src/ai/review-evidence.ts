@@ -1,4 +1,6 @@
+import {askedProblems, printedProblemNumbers} from './numbered-recall.js';
 import type { BookSource, ReviewGuide, ReviewMethod, ReviewQuestion } from '../types.js';
+import { hasBodyLine, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
 import { buildChunksForSource } from './source-chunks.js';
 import {
   formatCitationTag,
@@ -6,13 +8,23 @@ import {
   type ExternalSourceChunkHit as Hit,
   type GroundedSourceContext,
 } from './source-context.js';
-import { answerLead, answerMarker, caseQuestions, containsQuestion, isSolutionBook, materialRole, normalized } from './review-materials.js';
+import {
+  activeLearning, answerLead, answerMarker, caseAnswer, caseQuestions, containsQuestion, isSolutionBook,
+  materialRole, normalized,
+} from './review-materials.js';
+import { caseSpan } from './review-spans.js';
+import { figureContext } from './figure-context.js';
+import { exerciseHeading, exerciseWord, ordinalDigits } from './exercise-markers.js';
 
 export type ReviewIndex = {
+  supplement?: (tasks: {index:number; name:string; ids:string[]}[]) =>
+    Promise<{index:number; hit:Hit; term:string}[]>;
+  related?: (queries: string[], ids: string[]) => Promise<Hit[][]>;
+  problems?: (doc: BookSource,numbers:Set<number>)=>Hit[][];
   search: (query: string, ids?: string[]) => Promise<Hit[]>;
   read: (id: string) => BookSource | undefined;
   opening: (id: string) => string;
-  next: (hit: Hit) => Hit | undefined;
+  neighbor: (hit: Hit, offset: number) => Hit | undefined;
   locate: (question: ReviewQuestion, doc: BookSource) => Hit | undefined;
 };
 
@@ -21,9 +33,9 @@ const sampleText =
 const englishStopWords = new Set('the this that your you and are with for who can will not have from how what when would should does same both all has was'.split(' '));
 const keyText =
   /评分|解答|参考答案|判分|给分|扣分|得分|解析|适用条件|关键步骤|标准答案|rubric|mark(?:ing)? scheme|answer key|(?:^|\n)#+\s*solution|worked example/i;
-const questionHeading = /^(?:#+\s*)?(?:question|problem|exercise|题目|例题|第)\s*\d+/i;
-const problemNumber = /^[\s#*•-]*(?:question|problem|exercise|example|q|题目|例题|第)\s*#?\s*(\d+)/i;
-const headerOnly = /^(?:#+\s*)?(?:question|problem|exercise|题目|例题|第)\s*\d+题?[：:.、]?$/i;
+const questionHeading = new RegExp('^(?:#+\\s*)?'+exerciseHeading.source,'iu');
+const problemNumber = new RegExp('^[\\s#*•-]*(?:'+exerciseWord+'|题目|例题|第)\\s*#?\\s*(\\p{Nd}+)','iu');
+const headerOnly = new RegExp(questionHeading.source+'[：:.、]?$','iu');
 const evidenceRoles = [
   /评分|判分|给分|评分细则|得分|rubric|mark(?:ing)? scheme/i,
   /定义|原理|因此|推导|证明|解释|definition|theorem|derivation|because/i,
@@ -31,7 +43,7 @@ const evidenceRoles = [
   /反例|例外|易错|陷阱|偏差|纠错|反驳|扣分|失效|exception|pitfall|counterexample|invalid/i,
   /解题步骤|参考答案|答题要点|解答|解析|answer key|worked solution/i,
 ];
-const numbered = /^(?:problem|question|exercise|q|example|题|第)\s*#?\s*(\d+)(?:题)?$/i;
+const numbered = new RegExp('^(?:'+exerciseWord+'|题|第)\\s*#?\\s*(\\p{Nd}+)(?:题)?$','iu');
 
 function termsFor(method: ReviewMethod) {
   return Array.from(new Set([...method.queries, ...method.scope, method.name].map(normalized).filter(Boolean)));
@@ -40,9 +52,9 @@ function termsFor(method: ReviewMethod) {
 function signal(text: string, term: string) {
   const num = numbered.exec(term);
   if (num) {
-    const i = num[1]!;
+    const i = ordinalDigits(num[1]!);
     return new RegExp(
-      '(?:\\b(?:problem|question|exercise|q|example)\\s*#?\\s*' +
+      '(?:(?<![a-z0-9])'+exerciseWord+'\\s*#?\\s*' +
         i +
         '(?!\\d)|第\\s*' +
         i +
@@ -50,12 +62,13 @@ function signal(text: string, term: string) {
         i +
         '(?!\\d))',
       'i',
-    ).test(text)
+    ).test(ordinalDigits(text))
       ? 9
       : 0;
   }
   if (text.includes(term)) return term.length >= 3 ? 6 : 3;
-  const words = (term.match(/[a-z][a-z\d_-]{2,}/g) ?? []).filter(w => !englishStopWords.has(w));
+  const words = (term.match(/[\p{L}][\p{L}\p{M}\p{N}_-]{2,}/gu) ?? [])
+    .filter(w => !/[\p{Script=Han}]/u.test(w) && !englishStopWords.has(w));
   const tokens = [...words, ...Array.from(term.matchAll(/(?=([\u3400-\u9fff]{2}))/g), m => m[1]!)];
   const hits = tokens.filter(t => text.includes(t)).length;
   return hits >= 2 && hits * 2 >= tokens.length ? (3 * hits) / tokens.length : 0;
@@ -80,26 +93,46 @@ function resembles(a: Set<string>, b: Set<string>) {
   return overlap / (a.size + b.size - overlap) > 0.84;
 }
 
+// Importers can mark every text box on a slide as a Markdown heading.
+// Keep explanatory text, but never treat a title or an image marker alone as proof.
+export function hasReviewBody(raw: string) {
+  return withoutPagePlaceholders(passageText(raw)).replace(/<!--[^>]*-->|[\[\]【】\uFFFD]/g, '').split('\n').some(hasBodyLine);
+}
+
+// Follow a multi-slide explanation across page breaks, but not an
+// unrelated exercise. Compare the actual slide titles, not inherited headings.
+function continuesExplanation(a: string, b: string) {
+  const title = (s: string) => normalized(s.match(/^#{1,6}[ \t]+([^\n]+)/)?.[1] ?? '');
+  const heading = title(a);
+  const next = title(b);
+  if (heading && next && (heading === next || heading.startsWith(next + ':') || next.startsWith(heading + ':'))) return true;
+  const words = (s: string) => new Set(normalized(s).match(/[a-z]{4,}|[\u3400-\u9fff]{2,}/g)?.filter(w => !englishStopWords.has(w)));
+  const other = words(b);
+  return [...words(a)].filter(w => other.has(w)).length >= 3;
+}
+
 // Scope text answers "is it on the exam?". It is kept separate from evidence for solving the question.
-export async function groundReview(
+export async function selectReviewEvidence(
   sources: BookSource[],
   guide: ReviewGuide,
   query: string,
   budget: number,
   refs: string[] | undefined,
   index: ReviewIndex,
-): Promise<GroundedSourceContext> {
+) {
   const positions = new Map(sources.map((s, i) => [s.id, i + 1]));
   const scope = new Set(guide.scopeSourceIds);
   const allowed = new Set(refs?.length || guide.restricted ? refs : sources.map(s => s.id));
   const methods = guide.methods.map(m => ({
     terms: termsFor(m),
+    requested: new Set([...m.queries,...(m.questions??[]).map(q=>q.label)].flatMap(askedProblems)),
     ids: new Set(m.sourceIds),
     questions: m.questions ?? [],
+    pages: m.pages ?? [],
   }));
   const pool = new Map<string, Hit>();
   const unreadable: Hit[] = [];
-  const validHit = (hit: Hit) => {
+  const validHit = (hit: Hit, caption = false) => {
     if (positions.has(hit.sourceId) && hit.text.trim()) {
       // A scope notice, questions and solutions can share one file. Blank only
       // administrative/excluded lines, retaining the source's original line offsets.
@@ -127,10 +160,7 @@ export async function groundReview(
         .join('\n');
       if (!body.trim()) return;
       hit = { ...hit, text: body };
-      const detail = hit.text
-        .replace(/^#{1,6}\s[^\n]*$/gm, '')
-        .replace(/(?:本页|此页|该页)?(?:未提取到文字|没有文字|纯图片|无可识别文字)|[\[\]【】\s\uFFFD]/g, '');
-      if ((!detail || /^[\p{P}\p{Z}]+$/u.test(detail)) && !headerOnly.test(hit.text.trim())) {
+      if ((!caption && !hasReviewBody(hit.text) && !headerOnly.test(hit.text.trim())) || /^case\s*\d+[.:：]?$/i.test(hit.text.trim())) {
         if (hit.pageNum) unreadable.push(hit);
         return;
       }
@@ -168,7 +198,7 @@ export async function groundReview(
     }
   }
   const docById = new Map(bound.map(s => [s.id, s]));
-  for (const q of methods.flatMap(m => m.questions)) {
+  for (const q of methods.flatMap(m => [...m.questions, ...m.pages])) {
     const doc = docById.get(q.sourceId);
     if (!doc || read.has(q.sourceId)) continue;
     const hit = index.locate(q, doc);
@@ -191,51 +221,113 @@ export async function groundReview(
   if (remaining.length && query) jobs.set('b:' + query, remaining);
   for (const [key, ids] of jobs) for (const hit of await index.search(key.slice(2), ids)) add(hit);
 
+  // Retrieve related candidates for every method. Semantic proximity breaks ties and
+  // broadens the candidate pool, but never replaces a verified term or page.
+  const ranked = await index.related?.(guide.methods.map(m =>
+    [m.name, ...m.scope, ...m.queries.slice(0,3)].join(' ')), [...allowed]) ?? [];
+  const semanticRank = ranked.map(group=>{
+    const rank = new Map<string,number>();
+    group.forEach((hit,i)=>{
+      if (!allowed.has(hit.sourceId)) return;
+      add(hit);
+      rank.set(hit.sourceId+'#'+hit.chunkIndex, i);
+    });
+    return rank;
+  });
+  // Explicit numbers survive single-digit token filtering and the top-k
+  // cutoff. Keep continuations attached to their own heading, even across pages.
+  const continuations=new Map<string,Hit[]>();
+  if(index.problems) for (const doc of bound) {
+    const wanted=new Set(methods.flatMap(m=>m.ids.size && !m.ids.has(doc.id)?[]:[...m.requested]));
+    if (!wanted.size)continue;
+    for (const [first,...rest] of index.problems(doc,wanted)){
+      if(!first)continue;
+      const key=first.sourceId+'#'+first.chunkIndex;
+      if (!pool.has(key) || printedProblemNumbers(pool.get(key)!.text).length<=1)add(first);
+      if(rest.length)continuations.set(key,rest);
+    }
+  }
+  // A translation can locate a passage, but is never inserted into the
+  // guide or shown in place of that passage. Recheck the returned words
+  // against this method's own permitted sources after all exclusions.
+  const verified = new Map<string, Set<number>>();
+  if (index.supplement) {
+    const gaps = methods.flatMap((m, i) => {
+      if (m.questions.length || m.pages.length || m.requested.size) return [];
+      const ids = bound.filter(s => !scope.has(s.id) && s.kind !== 'local-file' &&
+        (!m.ids.size || m.ids.has(s.id))).map(s=>s.id);
+      if (!ids.length || [...pool.values()].some(hit => ids.includes(hit.sourceId) &&
+          m.terms.some(t=>t.length>=2 && normalized(hit.text).includes(t)))) return [];
+      return [{index:i,name:guide.methods[i]!.name,ids}];
+    });
+    if (gaps.length) for (const {index:i,hit,term} of await index.supplement(gaps)) {
+      if (!gaps.some(g=>g.index===i && g.ids.includes(hit.sourceId))) continue;
+      const real = validHit(hit);
+      if (!real || !normalized(real.text).includes(normalized(term)) ||
+        guide.excluded.some(t=>normalized(real.text).includes(normalized(t)))) continue;
+      const key = real.sourceId+'#'+real.chunkIndex;
+      if (!pool.has(key)) pool.set(key, real);
+      const confirmed = verified.get(key) ?? new Set<number>();
+      confirmed.add(i);
+      verified.set(key,confirmed);
+    }
+  }
   const hits = [...pool.values()];
   const cases = caseQuestions(hits);
   for (const id of new Set(hits.map(hit => hit.sourceId))) {
-    solutions.set(id, isSolutionBook(index.opening(id)));
+    solutions.set(id, isSolutionBook(index.opening(id), docById.get(id)?.title));
   }
   const all = hits
     .map(hit => {
       const text = normalized(hit.text);
       const role = materialRole(hit.sourceTitle);
       const solution = solutions.get(hit.sourceId);
-      const key = solution || keyText.test(hit.sourceTitle + ' ' + text) || answerMarker.test(hit.text);
+      const activity = activeLearning(hit.text);
+      const answeredCase = caseAnswer.test(hit.text);
+      const key = solution || keyText.test(hit.sourceTitle + ' ' + text) || answerMarker.test(hit.text) || answeredCase || activity?.answer;
       const anchored = methods.map(m =>
         m.questions.filter(
           q =>
             q.sourceId === hit.sourceId &&
             (q.pageNum === undefined || q.pageNum === hit.pageNum) &&
-            (q.lineStart === undefined ||
+            (q.pageNum !== undefined || q.lineStart === undefined ||
               ((hit.lineStart ?? 1) <= q.lineStart && (hit.lineEnd ?? Infinity) >= q.lineStart)) &&
             containsQuestion(text, q.label),
         ),
       );
-      const example = !solution && (anchored.some(a => a.length) ||
-        sampleText.test(hit.text) || cases.has(hit) || (!key && role === '题目'));
+      const example = !solution && !answeredCase && (activity ? activity.question : anchored.some(a => a.length) ||
+        printedProblemNumbers(hit.text).length > 0 || sampleText.test(hit.text) || cases.has(hit) || (!key && role === '题目'));
       const support = key || !example;
       const needsBody = headerOnly.test(hit.text.trim());
-      const tail = example && (needsBody || /[：:（(=+，,]$/.test(hit.text.trim())) ? index.next(hit) : undefined;
-      const next = tail && !questionHeading.test(tail.text.trim()) ? validHit(tail) : undefined;
+      const tail = example && (needsBody || /[：:（(=+，,]$/.test(hit.text.trim())) ? index.neighbor(hit, 1) : undefined;
+      const next = tail && !questionHeading.test(tail.text.trim()) && !activeLearning(tail.text) ? validHit(tail) : undefined;
       const roles = support
         ? evidenceRoles.flatMap((regex, i) => (regex.test(text + ' ' + hit.sourceTitle) ? [i] : []))
         : [];
       const outside = guide.excluded.some(
         term => text.includes(normalized(term)) || normalized(hit.heading ?? '').includes(normalized(term)),
       );
+      const located = methods.map(m => m.pages.filter(p => p.sourceId === hit.sourceId &&
+        p.pageNum === hit.pageNum && containsQuestion(hit.text, p.label)));
+      const printed = printedProblemNumbers(hit.text);
       const strength = methods.map((m, i) => {
+        if (printed.length && m.requested.size && !printed.some(n=>m.requested.has(n))) return 0;
         if (needsBody && !next) return 0;
         if (anchored[i]!.length) return 25;
         if (guide.restricted && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
         if (solution && m.questions.some(q => q.sourceId === hit.sourceId)) return 0;
         if (solution && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
+        if (activity && m.questions.some(q => q.sourceId === hit.sourceId) &&
+          !m.questions.some(q => q.sourceId === hit.sourceId && activeLearning(q.label)?.number === activity.number)) return 0;
         if (example && !key && m.questions.some(q => solutions.get(q.sourceId) === false && q.pageNum)) return 0;
         if (questionHeading.test(hit.text.trim()) && !key && m.questions.some(q => q.sourceId === hit.sourceId))
           return 0;
+        if (located[i]!.length && !outside && allowed.has(hit.sourceId) && !scope.has(hit.sourceId)) return 18;
+        if (!outside && verified.get(hit.sourceId+'#'+hit.chunkIndex)?.has(i)) return 8;
         const signals = m.terms.map(t => signal(text, t));
         const match = Math.max(0, ...signals);
         const explicit = m.ids.has(hit.sourceId);
+        const rank = semanticRank[i]?.get(hit.sourceId+'#'+hit.chunkIndex);
         if (!match || (outside && match < 6) || (!allowed.has(hit.sourceId) && match < 6)) return 0;
         // Generic headings such as "Question 1" are only meaningful within the assigned paper.
         if (!explicit && signals.every((v, i) => !v || numbered.test(m.terms[i]!))) return 0;
@@ -243,6 +335,7 @@ export async function groundReview(
           (match +
             Math.min(4, signals.filter(Boolean).length - 1) +
             (explicit ? 3 : 0) +
+            (rank === undefined ? 0 : 4 / (rank + 1)) +
             (m.terms.includes(normalized(hit.text.match(/^#+\s+(.+)$/m)?.[1] ?? '')) ? 5 : 0) +
             (key ? 3 : 0) +
             (role === '讲义' ? 1 : 0)) *
@@ -258,9 +351,15 @@ export async function groundReview(
         solution,
         strength,
         anchored,
-        objectives: guide.methods.map(m =>
-          m.scope.length > 1 ? m.scope.filter(s => text.includes(normalized(s))) : [],
-        ),
+        // A method may need several distinct concepts. Reward each exact
+        // source phrase once, without expanding a bank of near-identical problems.
+        objectives: guide.methods.map((m, i) => [
+          ...located[i]!.map(p => p.sourceId+'#'+p.pageNum),
+          ...(m.scope.length > 1 ? m.scope.filter(s => text.includes(normalized(s))) : []),
+          ...(support && !solution && !example && allowed.has(hit.sourceId) && methods[i]!.ids.has(hit.sourceId)
+            ? m.queries.map(normalized).filter(t => t.length >= 3 && !numbered.test(t) && text.includes(t))
+            : []),
+        ]),
         roles,
         next,
         fingerprintText,
@@ -278,8 +377,12 @@ export async function groundReview(
       if (c.example || (localSupport && !allowed.has(c.hit.sourceId))) c.strength[i] = 0;
     }
   }
+  const titles = new Set<Hit>();
   const evidence = methods.map(method => {
-    const skipped = unreadable.find(h => method.terms.some(term => signal(normalized(h.text), term) >= 3));
+    const skipped = unreadable.find(h => allowed.has(h.sourceId) && (!method.ids.size || method.ids.has(h.sourceId)) &&
+      method.terms.some(term => signal(normalized(h.text), term) >= 3) &&
+      !hits.some(p => p.sourceId === h.sourceId && p.pageNum === h.pageNum));
+    if (skipped) titles.add(skipped);
     return {
       examples: [] as string[],
       support: [] as string[],
@@ -294,7 +397,10 @@ export async function groundReview(
   const selected: Array<Hit & { sourceIndex: number }> = [];
   const included = new Set<string>();
   const picked: typeof all = [];
-  let remainingBudget = budget;
+  // When a planned task has no candidates, leave room for its one
+  // targeted lookup before spending the full budget on related passages.
+  const missing = methods.some((_,i)=>!all.some(c=>c.strength[i]));
+  let remainingBudget = missing && all.length ? Math.floor(budget*0.8) : budget;
   const cost = (h: Hit) =>
     h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + (h.heading?.length ?? 0) + 68;
   function take(h: Hit) {
@@ -351,6 +457,12 @@ export async function groundReview(
       const nextTag = take(best.next);
       if (nextTag && nextTag !== tag) tags.push(nextTag);
     }
+    for(const extra of continuations.get(best.hit.sourceId+'#'+best.hit.chunkIndex)??[]){
+      const part=validHit(extra);
+      if(!part || guide.excluded.some(t=>normalized(part.text).includes(normalized(t))))break;
+      const extraTag=take(part);
+      if(extraTag && !tags.includes(extraTag))tags.push(extraTag);
+    }
     for (const [i, w] of best.strength.entries()) {
       if (!w) continue;
       if (best.example) evidence[i]!.examples.push(...tags);
@@ -362,23 +474,74 @@ export async function groundReview(
       for (const goal of best.objectives[i]!) objectives[i]!.add(goal);
     }
   }
+  const excluded = guide.excluded.map(normalized);
+  // Only spend space on chart context after every method has had a turn.
+  for (const c of picked) {
+    for (const extra of figureContext(c.hit, index.neighbor)) {
+      if (excluded.some(term => normalized(extra.text).includes(term))) continue;
+      // A title alone is insufficient as primary evidence. It can still
+      // carry the units or column labels for an already selected figure.
+      const part = validHit(extra,true);
+      if (part) take(part);
+    }
+  }
+  const expanded = new Set<Hit>();
+  for (const c of picked) {
+    const { hit } = c;
+    const source = docById.get(hit.sourceId);
+    if (!source || !hit.pageNum || c.solution || scope.has(hit.sourceId) ||
+        (source.meta?.docFormat !== 'pptx' && materialRole(source.title) !== '讲义')) continue;
+    const tasks = methods.flatMap((m, i) => c.strength[i] && (c.anchored[i]!.length ||
+      (!m.questions.length && (!m.ids.size || m.ids.has(hit.sourceId)))) ? [i] : []);
+    if (!tasks.length) continue;
+    const span = caseSpan(hit, index.neighbor, excluded).flatMap(slide => {
+      const valid = validHit(slide.hit);
+      return valid ? [{ ...slide, hit: valid }] : [];
+    });
+    if (!span.some(s => s.prompt)) continue;
+    expanded.add(hit);
+    // A long derivation must not crowd out the later question or its inputs.
+    // Presentation order is restored by groundReview after selection.
+    const priority = (s: typeof span[number]) => s.prompt || s.answer || s.condition || s.number ? 0 : s.step ? 2 : 1;
+    span.sort((a, b) => priority(a) - priority(b));
+    for (const slide of span) {
+      const extra = slide.hit;
+      const already = selected.some(s => s.sourceId === extra.sourceId && s.chunkIndex === extra.chunkIndex);
+      const tag = already ? formatCitationTag(positions.get(extra.sourceId)!, extra) : take(extra);
+      if (!tag) continue;
+      for (const i of tasks) {
+        const { examples, support, answers } = evidence[i]!;
+        const tags = slide.prompt ? examples : support;
+        if (!tags.includes(tag)) tags.push(tag);
+        if (slide.answer && !answers.includes(tag)) answers.push(tag);
+      }
+    }
+  }
   // Teachers often repeat one subquestion per following slide, then give
   // its answer. Require overlap or an immediately adjacent bare answer. Keep
   // the source/page of each answer, even if the search terms occur only in the stem.
   for (const c of picked) {
-    if (!c.example || !c.hit.pageNum || answerMarker.test(c.hit.text)) continue;
+    if (!c.example || !c.hit.pageNum || expanded.has(c.hit) || answerMarker.test(c.hit.text)) continue;
     const stem = fingerprint(c.hit.text);
+    const activity = activeLearning(c.hit.text);
     let prev = c.next ?? c.hit;
     while (remainingBudget > 0) {
-      const hit = index.next(prev);
+      const hit = index.neighbor(prev, 1);
       if (!hit || hit.sourceId !== prev.sourceId || hit.chunkIndex <= prev.chunkIndex || !hit.pageNum) break;
       const answer = validHit(hit);
       const marker = answer && answerMarker.exec(answer.text);
-      if (!answer || !marker) break;
-      const number = problemNumber.exec(answer.text.slice(marker.index + marker[0].length))?.[1];
-      if (number && number !== problemNumber.exec(c.hit.text)?.[1]) break;
-      const lead = fingerprint(answerLead(answer.text));
-      if (lead ? lead.length < 8 || !stem.includes(lead) : prev !== c.hit && prev !== c.next) break;
+      if (!answer) break;
+      const paired = activeLearning(answer.text);
+      if (paired) {
+        if (!paired.answer || paired.number !== activity?.number || answer.pageNum! - prev.pageNum! > 1 ||
+            excluded.some(term => normalized(hit.text).includes(term))) break;
+      } else {
+        if (!marker) break;
+        const number = problemNumber.exec(answer.text.slice(marker.index + marker[0].length))?.[1];
+        if (number && number !== problemNumber.exec(c.hit.text)?.[1]) break;
+        const lead = fingerprint(answerLead(answer.text));
+        if (lead ? lead.length < 8 || !stem.includes(lead) : prev !== c.hit && prev !== c.next) break;
+      }
       const tag = formatCitationTag(positions.get(answer.sourceId)!, answer);
       const already = selected.some(s => s.sourceId === answer.sourceId && s.chunkIndex === answer.chunkIndex);
       if (!already && !take(answer)) break;
@@ -391,5 +554,41 @@ export async function groundReview(
       prev = answer;
     }
   }
-  return { ...renderExcerpts(sources, selected, budget, jobs.size > 0), evidence };
+  // Give contiguous definitions and worked steps the space left over
+  // after the primary problems, solutions and distinct objectives.
+  for (const c of picked) {
+    if (!c.hit.pageNum || c.example || c.solution || expanded.has(c.hit) || scope.has(c.hit.sourceId)) continue;
+    const tasks = methods.flatMap((m, i) => c.strength[i] && !m.questions.length && m.ids.has(c.hit.sourceId) &&
+      c.objectives[i]!.length ? [i] : []);
+    if (!tasks.length) continue;
+    for (const direction of [1, -1]) {
+      let previous = c.hit;
+      for (let step = 1; step <= 3 && remainingBudget > 0; step++) {
+        const neighbor = index.neighbor(previous, direction);
+        if (!neighbor?.pageNum || Math.abs(neighbor.pageNum - previous.pageNum!) > 1 ||
+            sampleText.test(neighbor.text) || answerMarker.test(neighbor.text) || activeLearning(neighbor.text) ||
+            guide.excluded.some(t => normalized(neighbor.text).includes(normalized(t)))) break;
+        if (!continuesExplanation(previous.text, neighbor.text)) break;
+        const extra = validHit(neighbor);
+        // A diagram between the case and its conclusion may repeat just
+        // the title. Cross it without presenting the title as evidence.
+        if (!extra) {
+          previous = neighbor;
+          continue;
+        }
+        const tag = take(extra);
+        if (tag) for (const i of tasks) {
+          if (!evidence[i]!.support.includes(tag)) evidence[i]!.support.push(tag);
+        }
+        previous = extra;
+      }
+    }
+  }
+  return { selected, evidence, titles, usedFts: jobs.size > 0 };
+}
+
+export async function groundReview(...args: Parameters<typeof selectReviewEvidence>): Promise<GroundedSourceContext> {
+  const { selected, evidence, usedFts } = await selectReviewEvidence(...args);
+  selected.sort((a,b) => a.sourceIndex - b.sourceIndex || a.chunkIndex - b.chunkIndex);
+  return { ...renderExcerpts(args[0], selected, args[3], usedFts), evidence };
 }

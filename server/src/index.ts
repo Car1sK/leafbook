@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { LocalFigureReader } from './ai/figure-reader.js';
+import { LocalEncoder } from './ai/semantic-encoder.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -77,7 +80,10 @@ async function main() {
 
   const { server, port } = await listenLocal(explicitPort);
   const instanceId = randomUUID();
-  const bookStore = new BookStore(dataDir);
+  const folder = join(__dirname, 'models', 'multilingual-e5-small');
+  const local = existsSync(join(folder, 'onnx', 'model_quantized.onnx'));
+  if (!local) console.log('[LeafBook] 未找到本地语义模型，当前使用关键词、标题和原页检索。源码版可运行 npm run prepare:semantic 后重启。');
+  const bookStore = new BookStore(dataDir, local ? new LocalEncoder(folder) : undefined, new LocalFigureReader());
   try {
     await bookStore.openExample('startup');
   } catch {

@@ -1,4 +1,4 @@
-import type { KnowledgeNode } from '../types';
+import type { KnowledgeNode, NodeCitation } from '../types';
 import { codeFence, containerPrefix, INLINE_CODE, type CodeFence } from './markdown-math';
 
 export { sanitizeStreamingMarkdown } from './markdown-math';
@@ -30,6 +30,72 @@ export function formatCitationPillLabel(tag: string): string {
   return `S${m[1]}`;
 }
 
+function isPageCitation(citation: NodeCitation): boolean {
+  const page = /^S(\d+):p(\d+)$/.exec(citation.tag);
+  return !!page && Number(page[1]) === citation.sourceIndex && Number(page[2]) === citation.pageNum
+    && Number.isSafeInteger(citation.pageNum) && citation.pageNum > 0;
+}
+
+function citationGroup(items: NodeCitation[]) {
+  const first = items[0]!;
+  if (items.length === 1) return { citations: items, label: formatCitationPillLabel(first.tag) };
+
+  // 不展开页码区间。显示和选页都只使用原始引用，重复页保留首次引用。
+  const byPage = new Map<number, NodeCitation>();
+  for (const item of items) {
+    if (!byPage.has(item.pageNum!)) byPage.set(item.pageNum!, item);
+  }
+  const pages = [...byPage.keys()].sort((a, b) => a - b);
+  const citations = pages.map(page => byPage.get(page)!);
+  const ranges: string[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    const start = pages[i]!;
+    while (pages[i + 1] === pages[i]! + 1) i++;
+    const end = pages[i]!;
+    ranges.push(start === end ? String(start) : `${start}–${end}`);
+  }
+  return { citations, label: `S${first.sourceIndex} · p.${ranges.join('、')}` };
+}
+
+function citationRuns(text: string, verified: ReadonlyMap<string, NodeCitation>) {
+  const runs: { start: number; end: number; items: NodeCitation[] }[] = [];
+  for (const match of text.matchAll(CITATION_TAG_RE)) {
+    const citation = verified.get(match[1]!);
+    if (!citation) continue;
+    const last = runs.at(-1);
+    const first = last?.items[0];
+    const end = match.index + match[0].length;
+    if (last && first?.sourceId && first.sourceId === citation.sourceId && first.sourceIndex === citation.sourceIndex
+      && first.sourceHash === citation.sourceHash && isPageCitation(first) && isPageCitation(citation)
+      && /^[\t\p{Zs}]*$/u.test(text.slice(last.end, match.index))) {
+      last.items.push(citation);
+      last.end = end;
+    } else {
+      runs.push({ start: match.index, end, items: [citation] });
+    }
+  }
+  return runs;
+}
+
+// 底部列表本身已去重，不能仅凭列表顺序把正文中分隔开的引用合并。
+export function footerCitationGroups(markdown: string, verified: ReadonlyMap<string, NodeCitation>) {
+  const remaining = new Map(verified);
+  const groups = [];
+  let fence: CodeFence | undefined;
+  for (const line of markdown.split('\n')) {
+    const previous = fence;
+    fence = codeFence(line, containerPrefix(line), fence);
+    if (previous || fence || !line.includes('[S')) continue;
+    for (const run of citationRuns(line.replace(CODE_OR_TERM, '\n'), verified)) {
+      const items = run.items.filter(c => remaining.delete(c.tag));
+      if (items.length) groups.push(citationGroup(items));
+    }
+    if (!remaining.size) break;
+  }
+  for (const citation of remaining.values()) groups.push(citationGroup([citation]));
+  return groups;
+}
+
 export function buildQuoteGroups(childNodes: KnowledgeNode[]): QuoteMatchGroup[] {
   const map = new Map<string, string[]>();
   for (const child of childNodes) {
@@ -51,24 +117,24 @@ export function buildQuoteGroups(childNodes: KnowledgeNode[]): QuoteMatchGroup[]
  * Runs strictly on plain `text` AST nodes, so it works cleanly inside `**bold**`, lists, tables,
  * blockquotes, and NEVER touches code/math or produces double-nested `<mark>` tags.
  */
-export function createRemarkStudyPlugin(quoteGroups: QuoteMatchGroup[], verifiedCitationTags?: Set<string>) {
+export function createRemarkStudyPlugin(quoteGroups: QuoteMatchGroup[], verified?: ReadonlyMap<string, NodeCitation>) {
   const quoteByText = new Map<string, string[]>(quoteGroups.map((g) => [g.quote, g.nodeIds]));
 
   return function remarkStudyPlugin() {
     return (tree: MdastNode) => {
       const seenTerms = new Set<string>();
 
-      const makeCitationNode = (tag: string): MdastNode => ({
+      const makeCitationNode = ({ citations, label }: ReturnType<typeof citationGroup>): MdastNode => ({
         type: 'studyCitation',
         data: {
           hName: 'button',
           hProperties: {
             type: 'button',
             className: ['citation-pill'],
-            'data-citation-tag': tag,
+            'data-citation-tags': citations.map(c => c.tag).join(' '),
           },
         },
-        children: [{ type: 'text', value: formatCitationPillLabel(tag) }],
+        children: [{ type: 'text', value: label }],
       });
 
       const makeHighlightNode = (text: string, nodeIds: string[]): MdastNode => ({
@@ -99,21 +165,17 @@ export function createRemarkStudyPlugin(quoteGroups: QuoteMatchGroup[], verified
       });
 
       const splitPlainTextByCitations = (segment: string): MdastNode[] => {
-        if (!segment || !verifiedCitationTags || verifiedCitationTags.size === 0) {
+        if (!segment || !verified?.size) {
           return segment ? [{ type: 'text', value: segment }] : [];
         }
         const out: MdastNode[] = [];
         let last = 0;
-        CITATION_TAG_RE.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = CITATION_TAG_RE.exec(segment)) !== null) {
-          const tag = m[1]!;
-          if (!verifiedCitationTags.has(tag)) continue;
-          if (m.index > last) {
-            out.push({ type: 'text', value: segment.slice(last, m.index) });
+        for (const group of citationRuns(segment, verified)) {
+          if (group.start > last) {
+            out.push({ type: 'text', value: segment.slice(last, group.start) });
           }
-          out.push(makeCitationNode(tag));
-          last = m.index + m[0].length;
+          out.push(makeCitationNode(citationGroup(group.items)));
+          last = group.end;
         }
         if (last < segment.length) {
           out.push({ type: 'text', value: segment.slice(last) });

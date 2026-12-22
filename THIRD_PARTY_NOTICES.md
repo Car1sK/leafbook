@@ -4,6 +4,76 @@
 
 The root MIT license covers original LeafBook code, documentation and examples. Each dependency, font and separately distributed component retains its own terms. Check the installed package and its notices before redistributing a build. This project does not grant rights to third-party services or materials uploaded by readers.
 
+## 本地语义检索 · Local semantic retrieval
+
+安装包包含 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) 的[量化 ONNX 文件和分词器](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)。源码用户单独下载这些文件。模型仅在本机运行。
+
+The multilingual E5 model by Liang Wang and collaborators uses the [Microsoft MIT license](https://github.com/microsoft/unilm/blob/master/LICENSE). The ONNX conversion is provided by Xenova. [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) is also distributed under the MIT license.
+
+```text
+MIT License
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## 本机语言识别 · Local language identification
+
+LeafBook 使用 [franc-min 6.2.0](https://github.com/wooorm/franc/tree/6.2.0/packages/franc-min) 在本机判断资料语言。其[上游许可](https://github.com/wooorm/franc/blob/6.2.0/license)如下。间接依赖 trigram-utils、n-gram 和 collapse-white-space 的许可随各包保留。
+
+LeafBook uses franc-min for on-device language detection. The notice below covers franc-min. Its dependencies ship with their own license files.
+
+```text
+(The MIT License)
+
+Copyright (c) 2014 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) 2008 Kent S Johnson
+Copyright (c) 2006 Jacob R Rideout <kde@jacobrideout.net>
+Copyright (c) 2004 Maciej Ceglowski
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## 本机图表识别 · Local figure recognition
+
+图表识别使用 [Tesseract.js](https://github.com/naptha/tesseract.js) 与[中英文语言数据](https://github.com/naptha/tessdata)。随程序保留 Tesseract 的 Apache 2.0 许可、[PDFium 的声明](https://github.com/hyzyla/pdfium/blob/main/THIRD_PARTY_NOTICES.md)和对应依赖的许可文件。
+
+Language data is distributed with the server under `server/dist/ocr`. Keep the language package notices and the Apache 2.0 license alongside these files. The PDFium wrapper includes its license and notices in `node_modules/@hyzyla/pdfium`.
+
 ## 安装包 · Installers
 
 安装包随附 Node.js，其许可与内嵌依赖声明见安装目录中的 `runtime/LICENSE`。服务端依赖保留各自的许可文件。应用图标使用 Lucide 的 BookMarked，许可随网页的第三方声明提供。
@@ -23,6 +93,12 @@ The installers include Node.js with its bundled notices in `runtime/LICENSE`. Se
 | DOMPurify 3.5.1 | Content sanitization | MPL-2.0 OR Apache-2.0. The build uses Apache-2.0. |
 | lucide-react | Interface icons | ISC, including the upstream Feather MIT notice |
 | Express, Undici, Zod, parse5, ts-fsrs | Local server, model requests, validation, HTML extraction and scheduling | MIT |
+| @hyzyla/pdfium | Render local PDF pages for figure recognition | MIT, includes PDFium and its third-party notices |
+| fast-png | Encode visible page regions | MIT |
+| tesseract.js, tesseract.js-core | Offline image text recognition | Apache-2.0 |
+| @tesseract.js-data/eng, @tesseract.js-data/chi_sim | Language data packages | MIT package, Apache-2.0 trained data |
+| onnxruntime-web, onnxruntime-common | Local CPU inference | MIT |
+| @huggingface/tokenizers | Local tokenizer | Apache-2.0 |
 | unpdf 2.2.3 | Server-side PDF extraction | MIT, includes Apache-2.0 PDF.js and separately licensed decoders |
 | pdfjs-dist | PDF page rendering | Apache-2.0, with separate resource notices |
 | @meshesha/pptxjs, fflate | Local PowerPoint slide previews and decompression | MIT |

@@ -11,7 +11,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { checkLocalFileChanged } from '../ai/local-files.js';
 import { classifyAuthorityUrl, urlKey } from '../ai/source-discovery.js';
 import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO_SOURCES_PER_BOOK, SOURCE_PRIORITY, sourceLabel } from '../ai/source-context.js';
+import { filterReferences } from '../ai/source-text.js';
 import { buildChunksForSource } from '../ai/source-chunks.js';
+import { withFigureContext } from '../ai/figure-context.js';
+import { SourceLanguages } from './source-languages.js';
+import { relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
+import type { SearchRewrite } from '../ai/search-rewrite.js';
+import { questionContext, requestsQuestionsOnly } from '../ai/review-paper.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { getNodeRole } from '../ai/prompts.js';
@@ -46,13 +52,19 @@ import type {
   TokenUsage,
 } from '../types.js';
 import { readJsonFile } from './atomic-fs.js';
+import { explicitDocumentRequest, explicitSelection, numberedRecall, repairTruncatedPlan } from '../ai/numbered-recall.js';
+import { SemanticIndex } from './semantic-index.js';
+import type { Encoder } from '../ai/semantic-encoder.js';
 import { ReviewEngine } from './review-engine.js';
 import { archiveAnswer, getAnswer, recoverTurns, switchAnswer, type VersionChange } from './answers.js';
-import { groundReview } from '../ai/review-evidence.js';
+import { groundReview, selectReviewEvidence } from '../ai/review-evidence.js';
 import { prepareReviewChapter, studyOutline } from '../ai/review-plan.js';
 import type { ReviewGuide } from '../types.js';
+import { SourceFigures, searchText, searchSources, type FigureReader } from './source-figures.js';
 import { SourceOriginals } from './source-originals.js';
 import { uploadedDocumentFormat, type OriginalFormat } from '../shared/document-format.js';
+import { figureNotice, figureRowPrefix, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
+import { isPaged } from './source-page-check.js';
 import { extractPdfTextWithMeta } from '../ai/pdf-parser.js';
 import { extractPptxTextWithMeta } from '../ai/pptx-parser.js';
 import { buildFtsIndexText, buildFtsMatchQuery, openStudyBookDatabase } from './sqlite-db.js';
@@ -107,6 +119,7 @@ function retainReviewSources(guide: ReviewGuide, refs: string[]) {
   for (const m of guide.methods) {
     m.sourceIds = m.sourceIds.filter(id => allowed.has(id));
     if (m.questions) m.questions = m.questions.filter(q => allowed.has(q.sourceId));
+    if (m.pages) m.pages = m.pages.filter(p => allowed.has(p.sourceId));
   }
 }
 
@@ -373,7 +386,17 @@ export class BookStore {
   #initPromise: Promise<void> | undefined;
   #closed = false;
 
-  constructor(dataDir: string) {
+  readonly #semantic?: SemanticIndex;
+
+  readonly #figures: SourceFigures;
+  readonly #languages: SourceLanguages;
+  // A slow query rewrite can outlive an edit or removal of its source.
+  readonly #sourceRevisions = new Map<string, number>();
+
+  #sourceChanged(bookId: string) {
+    this.#sourceRevisions.set(bookId, (this.#sourceRevisions.get(bookId) ?? 0) + 1);
+  }
+  constructor(dataDir: string, encoder?: Encoder, figureReader?: FigureReader) {
     this.#dataDir = dataDir;
     this.#dbPath = join(dataDir, 'study-book.db');
     this.#legacyBooksDir = join(dataDir, 'books');
@@ -381,13 +404,32 @@ export class BookStore {
     this.#db = openStudyBookDatabase(this.#dbPath);
     this.#review = new ReviewEngine(this.#db);
     this.#library = new SourceLibrary(this.#db);
-    this.#originals = new SourceOriginals(this.#db, dataDir);
+    this.#languages = new SourceLanguages(this.#db);
+    this.#originals = new SourceOriginals(this.#db, dataDir, id => this.#figures.schedule(id));
+    this.#figures = new SourceFigures(this.#db,(format,digest)=>this.#originals.pathForIndex(format,digest),
+      (bookId,sourceId,save)=>this.#runInTx(()=>{
+        if (!save()) return;
+        const src=this.#library.read(bookId,'full',sourceId)[0];
+        if(src?.content) this.#indexSource(bookId,src,src.content,true);
+      }),figureReader);
+    this.#restoreChapterIndexes();
+    this.#refreshEmptySlides();
+    this.#refreshFigureIndexes();
     this.expireDrafts();
     this.#draftCleanup = setInterval(() => {
       try { this.expireDrafts(); } catch { console.warn('临时资料清理未完成，将在下一轮重试。'); }
     }, 60 * 60_000);
     this.#draftCleanup.unref();
     this.#recoverInterruptedRows();
+    if (encoder) this.#semantic = new SemanticIndex(this.#db, encoder);
+    this.#figures.schedule();
+  }
+
+  async waitForFigures(){ await this.#figures.idle(); }
+
+  sourceIndex(bookId: string) {
+    assertBookId(bookId);
+    return this.#library.indexStatus(bookId,!!this.#semantic?.available,digest=>this.#figures.canRead(digest));
   }
 
   get dbPath(): string {
@@ -405,6 +447,8 @@ export class BookStore {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#figures.close();
+    this.#semantic?.close();
     clearInterval(this.#draftCleanup);
     try {
       this.#db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -524,7 +568,81 @@ export class BookStore {
     }
   }
 
+  // Rebuild derived data once for old PDF imports. Keep the original text,
+  // hash, page/line anchors, attached files and saved answers unchanged.
+  #restoreChapterIndexes(): void {
+    const key = 'chapter_reference_boundary_v1';
+    if (this.#db.prepare('SELECT 1 FROM schema_meta WHERE key=?').get(key)) return;
+    this.#runInTx(() => {
+      const rows = this.#db.prepare("SELECT book_id, id FROM sources WHERE instr(content,'<!-- ref-section:start -->')>0").all();
+      for (const row of rows) {
+        const bookId = String(row.book_id);
+        const src = this.#library.read(bookId, 'full', String(row.id))[0];
+        if (src?.content === undefined) continue;
+        const { resumed, referencesExcludedCount } = filterReferences(src.content);
+        if (!resumed) continue;
+        const meta = sourceMetaWithSkeleton({ ...src, content: src.content, meta: { ...src.meta, referencesExcludedCount } });
+        this.#db.prepare('UPDATE sources SET meta_json=? WHERE book_id=? AND id=?').run(JSON.stringify(meta), bookId, src.id);
+        this.#indexSource(bookId, src, src.content, true);
+      }
+      this.#db.prepare("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?, '1')").run(key);
+    });
+  }
+
+  // Earlier releases indexed the image-only placeholder as slide content.
+  // Update those derived rows once so DB and in-memory chunk numbers agree.
+  #refreshEmptySlides() {
+    const key = 'ignore_empty_slides_v1';
+    if (this.#db.prepare('SELECT 1 FROM schema_meta WHERE key=?').get(key)) return;
+    this.#runInTx(() => {
+      const rows = this.#db.prepare("SELECT DISTINCT book_id,source_id FROM source_chunks WHERE page_num IS NOT NULL AND (text LIKE '%未提取到%' OR text LIKE '%纯图片%' OR text LIKE '%没有文字%' OR text LIKE '%无可识别文字%')").all();
+      for (const row of rows) {
+        const bookId=String(row.book_id);
+        const source=this.#library.read(bookId,'full',String(row.source_id))[0];
+        if (source?.content && source.content!==withoutPagePlaceholders(source.content))
+          this.#indexSource(bookId,source,source.content,true);
+      }
+      this.#db.prepare("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?, '1')").run(key);
+    });
+  }
+
+  // All copies of a presentation share OCR results by digest. Retire the
+  // old projections together before the reader can reuse any of them.
+  #refreshFigureIndexes() {
+    const key = 'figure_search_text_v2';
+    const split = 'separate_figures_v1';
+    const done = this.#db.prepare('SELECT 1 FROM schema_meta WHERE key=?');
+    const hasVisibleText = !!done.get(key);
+    if (hasVisibleText && done.get(split)) return;
+    this.#runInTx(() => {
+      const affected = this.#db.prepare(
+        "SELECT book_id, source_id FROM source_figures WHERE extra_chars>0 UNION " +
+        "SELECT book_id,source_id FROM source_chunks WHERE page_num IS NOT NULL AND heading IS NOT NULL AND instr(text,heading)=0"
+      ).all();
+      if (!hasVisibleText) this.#db.exec(`
+        DELETE FROM source_figures WHERE (book_id, source_id) IN (
+          SELECT book_id, source_id FROM source_pdf_links WHERE format='pptx'
+        )
+      `);
+      // PDF pixels are unchanged. Reuse their OCR and only replace vectors
+      // that previously included our annotation or row prefixes.
+      const reset = this.#db.prepare(`
+        UPDATE source_chunks SET e5_v1=NULL WHERE book_id=? AND source_id=?
+        AND (instr(text, ?) OR instr(text, ?))
+      `);
+      for (const row of affected) {
+        const bookId = String(row.book_id);
+        const sourceId = String(row.source_id);
+        if (!hasVisibleText) reset.run(bookId, sourceId, figureNotice, figureRowPrefix);
+        const src = this.#library.read(bookId, 'full', sourceId)[0];
+        if (src?.content !== undefined) this.#indexSource(bookId, src, src.content, true);
+      }
+      this.#db.prepare("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?, '1'), (?, '1')").run(key, split);
+    });
+  }
+
   #insertSourceWithChunks(bookId: string, src: BookSource, replacing = false): void {
+    if (replacing) this.#sourceChanged(bookId);
     if (src.content === undefined) throw new Error('缺少资料原文，不能写入书库。');
     this.#db
       .prepare(
@@ -547,21 +665,33 @@ export class BookStore {
         src.provenance ?? 'user',
       );
 
+    this.#indexSource(bookId, src, src.content, replacing);
+  }
+
+  #indexSource(bookId: string, src: BookSource, content: string, replacing: boolean): void {
+    this.#languages.invalidate(bookId, src.id);
+    // OCR can change chunk numbers without changing their text. Only reuse
+    // embeddings of byte-identical passages from this exact document.
+    const vectors = new Map<string, Uint8Array>();
     if (replacing) {
+      const saved = this.#db.prepare('SELECT text,e5_v1 FROM source_chunks WHERE book_id=? AND source_id=? AND e5_v1 IS NOT NULL');
+      for (const row of saved.iterate(bookId,src.id)) vectors.set(String(row.text), row.e5_v1 as Uint8Array);
       this.#db.prepare('DELETE FROM source_chunks WHERE book_id = ? AND source_id = ?').run(bookId, src.id);
       this.#db.prepare('DELETE FROM source_chunks_fts WHERE book_id = ? AND source_id = ?').run(bookId, src.id);
     }
 
-    const chunks = buildChunksForSource(src.content);
+    const paged = isPaged(src);
+    const chunks = buildChunksForSource(searchText(this.#db,bookId,src.id,content));
     const insChunk = this.#db.prepare(
-      `INSERT INTO source_chunks (id, book_id, source_id, chunk_index, page_num, line_start, line_end, heading, text)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO source_chunks (id, book_id, source_id, chunk_index, page_num, line_start, line_end, heading, text, e5_v1)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insFts = this.#db.prepare(
       `INSERT INTO source_chunks_fts (chunk_id, book_id, source_id, title, heading, text)
        VALUES (?, ?, ?, ?, ?, ?)`,
     );
     const indexedTitle = buildFtsIndexText(src.title);
+    let firstRow = 0, lastRow = 0;
     for (const ch of chunks) {
       const chunkId = `${src.id}#${ch.chunkIndex}`;
       insChunk.run(
@@ -574,16 +704,22 @@ export class BookStore {
         ch.lineEnd ?? null,
         ch.heading ?? null,
         ch.text,
+        vectors.get(ch.text) ?? null,
       );
-      insFts.run(
+      const inserted = insFts.run(
         chunkId,
         bookId,
         src.id,
         indexedTitle,
         buildFtsIndexText(ch.heading ?? ''),
-        buildFtsIndexText(ch.text),
+        buildFtsIndexText(passageText(ch.text)),
       );
+      lastRow = Number(inserted.lastInsertRowid);
+      firstRow ||= lastRow;
     }
+    if (paged) this.#library.pageChecks.record(bookId, [src], firstRow, lastRow);
+    else delete src.pageCheck;
+    this.#semantic?.schedule();
   }
 
   #writeBookTransaction(book: Book, before?: Book, draft?: SourceDraft, history?: LearningHistory, afterInsert?: () => void): void {
@@ -883,10 +1019,36 @@ export class BookStore {
     return { ...book, sources: this.#library.forReview(book.id, book.sources) };
   }
 
+  reviewPreview(bookId: string, sourceId: string, budget: number) {
+    return this.#library.reviewPreview(bookId, sourceId, budget);
+  }
+
   async getBookSource(bookId: string, sourceId: string): Promise<SourceDocument | undefined> {
     assertBookId(bookId);
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => this.#library.readOne(bookId, sourceId));
+  }
+
+  hasReviewPassage(bookId: string, source: BookSource, pageNum: number, label: string) {
+    const index = this.#library.reviewIndex(bookId, async () => []);
+    return !!index.locate({sourceId:source.id, pageNum, label}, source);
+  }
+
+  async semanticHits(book: Book, queries: string[], refs?: string[]) {
+    const allowed = refs && new Set(refs);
+    const sources = (book.sources ?? []).filter(s => !allowed || allowed.has(s.id));
+    if (!this.#semantic) return [];
+    const results = [];
+    for (let i=0; i<queries.length; i+=12) {
+      const batch=queries.slice(i,i+12);
+      const groups=await this.#semantic.search(book.id, sources, batch);
+      results.push(...batch.map((_,j)=>groups[j]??[]));
+    }
+    return results;
+  }
+
+  repairNumberedPlan(book:Book,chapter:Chapter){
+    return book.learningMode==='review' && repairTruncatedPlan(book.sources??[],chapter,this.#library.chunks(book.id));
   }
 
   async groundSources(
@@ -897,31 +1059,85 @@ export class BookStore {
     summary?: string,
     guide?: ReviewGuide,
     question?: string,
+    chapter?: Chapter,
+    rewrite?: SearchRewrite,
+    topic?: string,
   ) {
-    const sources = book.sources ?? [];
-    if (book.learningMode === 'review' && guide?.methods.length) {
-      return groundReview(
-        sources,
-        guide,
-        query,
-        budget,
-        refs,
-        this.#library.reviewIndex(book.id, (terms, ids) => this.searchSourceChunks(book.id, terms, 18, ids)),
-      );
+    this.#figures.prioritize(book.id,refs);
+    const revision = this.#sourceRevisions.get(book.id);
+    const paperOnly = requestsQuestionsOnly(book, chapter, question);
+    const checked = (answer: import('../ai/source-context.js').GroundedSourceContext) => {
+      if (revision !== this.#sourceRevisions.get(book.id)) throw new Error('资料已变化，请刷新后重试。');
+      if (paperOnly) return questionContext(answer, book.sources ?? [], this.#library.chunks(book.id));
+      return answer;
+    };
+    const sources = searchSources(this.#db,book.id,book.sources ?? []);
+    const review = book.learningMode === 'review' && guide?.methods.length ? guide : undefined;
+    const index = review && this.#library.reviewIndex(book.id, (terms, ids) => this.searchSourceChunks(book.id, terms, 18, ids));
+    if (review && index && question === undefined) {
+      if (this.#semantic) index.related = (queries,ids) => this.semanticHits(book,queries,ids);
+      // A new guide anchor can decide whether a lesson has enough evidence.
+      // Without a local consistency check use the existing page-by-page lookup.
+      if (rewrite && this.#semantic?.available && !paperOnly) {
+        index.supplement = tasks => supplementMethods({
+          bookId: book.id, docs: sources, semantic: this.#semantic, languages: this.#languages, rewrite,
+          lexical: (terms, ids) => this.searchSourceChunks(book.id,terms,30,ids),
+        }, tasks);
+      }
+      return checked(await groundReview(sources, review, query, budget, refs, index));
     }
-    return groundChapterSources(
+    if (book.learningMode==='review' && question) {
+      const explicit=explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly);
+      if(explicit)return checked(explicit);
+    }
+    const selection = book.learningMode === 'review' ? explicitSelection(question ?? query) : undefined;
+    return checked(await groundChapterSources(
       sources,
       query,
       budget,
       refs,
-      async (terms, ids) => {
-        const hits = await this.searchSourceChunks(book.id, terms, 30, ids);
-        return hits.length ? hits : this.#library.openingChunks(book.id, sources, ids);
+      async (_terms, ids) => {
+        const scope = ids ?? sources.map(s => s.id);
+        const focused = review ? relevantMethods(review,question || query) : [];
+        const methods = focused.length ? focused : review?.methods.length === 1 ? review.methods : [];
+        const anchors = review && index && methods.length
+          ? await selectReviewEvidence(sources, { ...review, methods, restricted: true }, question || query, budget, scope, index)
+          : undefined;
+        const verified = anchors?.selected.filter(hit => focused.some(m =>
+          (!m.sourceIds.length || m.sourceIds.includes(hit.sourceId)) &&
+          m.queries.some(term => term.trim().length >= 3 && hit.text.toLowerCase().includes(term.toLowerCase()))));
+        const ranked = await retrievePassages({
+          bookId: book.id, docs: ids ? sources.filter(s=>ids.includes(s.id)) : sources,
+          question: question || topic || chapter?.title || query,
+          context: query, chapterTitle: question && chapter?.title, verified,
+          lexical: (text, scope) => this.searchSourceChunks(book.id, text, 30, scope),
+          semantic: this.#semantic, languages: this.#languages, rewrite: selection || paperOnly ? undefined : rewrite,
+        });
+        const hits = withFigureContext(ranked, (index ?? this.#library.reviewIndex(book.id,async () => [])).neighbor);
+        if (anchors) {
+          const { selected, titles } = anchors;
+          if (selected.length) {
+            const combined = [];
+            for (let i = 0; i < Math.max(hits.length, selected.length); i++) {
+              if (hits[i]) combined.push(hits[i]!);
+              if (selected[i]) combined.push(selected[i]!);
+            }
+            // Title-only pages are pointers for checking a diagram, never
+            // primary evidence for the generated lesson.
+            return [...combined, ...titles];
+          }
+        }
+        return hits.length ? hits : this.#library.sampleChunks(book.id, sources, ids);
       },
-      async ids => ids.flatMap(id => this.#library.read(book.id, 'full', id)),
+      async ids => ids.flatMap(id => this.#library.forSearch(book.id, id)),
       reviewSourceHints(book, query, summary),
-      book.learningMode === 'review' ? question : undefined,
-    );
+      question,
+      guide?.restricted,
+      selection ? (ids,room) => numberedRecall(sources,ids,selection,room,this.#library.chunks(book.id),paperOnly)
+        ?? (question ? {citations:[],usedFts:false,promptText:'本轮未定位到指定的题号或页码，请核对标注。不要用其他题目或页面代替。'} : undefined)
+        : undefined,
+      paperOnly,
+    ));
   }
 
   // Manual checks may only consult the stored locations the displayed answer
@@ -983,7 +1199,7 @@ export class BookStore {
         if (!original) throw new Error('请选择原件。');
         this.#originals.link(bookId, source, original);
         // Only legacy PDF extraction needs a refresh. Linking slides never rewrites citations or chunks.
-        if (format === 'pdf' && (source.content !== parsed.content || source.meta?.docFormat !== 'pdf')) {
+        if (format === 'pdf' && (source.content !== parsed.content || source.meta?.docFormat !== 'pdf' || !source.meta.pageCount)) {
           source.content = parsed.content;
           source.charCount = parsed.content.length;
           source.meta = { ...source.meta, ...parsed.meta };
@@ -992,6 +1208,7 @@ export class BookStore {
           source.meta = { ...parsed.meta, ...source.meta, docFormat: 'pptx', pageCount: parsed.slideCount, slideCount: parsed.slideCount };
           this.#db.prepare('UPDATE sources SET meta_json=? WHERE book_id=? AND id=?')
             .run(JSON.stringify(source.meta), bookId, sourceId);
+          this.#library.pageChecks.record(bookId, [source]);
         }
         return { source: sourceSummary(source) };
       }));
@@ -1321,6 +1538,7 @@ export class BookStore {
         this.#db.prepare('DELETE FROM source_chunks_fts WHERE book_id = ?').run(bookId);
         return this.#db.prepare('DELETE FROM books WHERE id = ?').run(bookId);
       });
+      this.#sourceChanged(bookId);
       this.#originals.collect();
       return Number(info.changes) > 0;
     });
@@ -2160,6 +2378,8 @@ export class BookStore {
         }
         this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
       });
+      this.#sourceChanged(bookId);
+      this.#languages.invalidate(bookId, sourceId);
       this.#originals.collect();
       const updated = this.#readBookFromDb(bookId)!;
       return { book: structuredClone(updated), deleted: true };

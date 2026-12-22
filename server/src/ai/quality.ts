@@ -14,6 +14,7 @@ export function qualitySession(
   signal: AbortSignal,
   onProgress?: () => void,
   maxRequests = 2,
+  timeoutMs = 90_000,
 ) {
   const consumed: TokenUsage = {};
   let requests = 0;
@@ -23,7 +24,7 @@ export function qualitySession(
     // second review pipeline. A single-question rewrite also pays for its new draft.
     if (requests >= maxRequests) throw new Error('本轮核对次数已用完。');
     requests++;
-    const timeout = AbortSignal.timeout(90_000);
+    const timeout = AbortSignal.timeout(timeoutMs);
     const limit = AbortSignal.any([signal, timeout]);
     let rejectAbort: (e: unknown) => void;
     const cancelled = new Promise<never>((_, reject) => {

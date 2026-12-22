@@ -9,6 +9,19 @@ import { pptxFixtureFiles, zipFiles } from './pptx-fixture.js';
 
 import { smallPdf } from './pdf-fixture.js';
 
+it('章末书目到下一章即止，旧标记不能吞掉其后的正文和习题', () => {
+  const pages = ['前言'.repeat(400), '## References\nexcludedReference', '## CHAPTER 9\nA new discipline',
+    '## References\nsecondReference', '## 第十一章 新课\n推导过程'];
+  const marked = markPdfReferences(pages);
+  expect(marked.referencesExcludedCount).toBe(2);
+  const visible = withoutReferences(marked.content);
+  expect(visible).toContain('A new discipline');
+  expect(visible).toContain('推导过程');
+  expect(visible).not.toContain('Reference');
+  const legacy = ['<!-- ref-section:start -->', ...pages.slice(1), '<!-- ref-section:end -->'].join('\n');
+  expect(withoutReferences(legacy).split('\n')).toEqual(['','','','## CHAPTER 9','A new discipline','','','## 第十一章 新课','推导过程','']);
+});
+
 describe('论文 PDF', () => {
   it('按通栏标题分段，双栏先左后右，保留附录页码并过滤参考文献', () => {
     const item = (str: string, x: number, y: number, width = 90, fontSize = 10) =>

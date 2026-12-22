@@ -6,6 +6,13 @@ export function hasEvidenceGap(content: string) {
   return /^\*\*材料缺口[：:]?\*\*/m.test(content);
 }
 
+export function gapNotice(content: string) {
+  if (!hasEvidenceGap(content)) return;
+  if (/^\*\*题目[：:]?\*\*/m.test(content))
+    return { title: '部分内容仍待核对', hint: '已保留其余讲解。可按缺口旁的说明核对原题。' };
+  return { title: '本轮未定位到足够的原文', hint: '请在「原文与源码」核对资料和检索进度，再重试本章。' };
+}
+
 export function ReviewMap({
   book,
   current,
@@ -69,7 +76,7 @@ export function ReviewMap({
                 </span>
                 {!!assigned.length && <small>对应题目 · {assigned.join('、')}</small>}
                 {node?.status === 'ready' && !!cited.length && <small>已引用 · {cited.join('、')}</small>}
-                {node && hasEvidenceGap(node.content) && <small className="review-map__conflict">有材料缺口</small>}
+                {node && hasEvidenceGap(node.content) && <small className="review-map__conflict">{gapNotice(node.content)?.title}</small>}
               </button>
             );
           })}
