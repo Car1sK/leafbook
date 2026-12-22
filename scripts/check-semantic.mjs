@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 const server = process.argv[2] ? resolve(process.argv[2]) : resolve(import.meta.dirname, '../server/dist');
@@ -45,9 +46,20 @@ try {
       title: '检索测试',
       overview: '',
       learningMode: 'review',
-      sources: [{ kind: 'file', title: 'Lecture', content }],
+      sources: [{ kind: 'file', title: 'Lecture', content, meta: { docFormat: 'pdf', pageCount: 128 } }],
       chapters: [{ title: '测验', summary: '', keyConcepts: [], sourceRefs: ['S1'] }],
     });
+    // Interactive searches can return partial results while the index is
+    // building. An installer must verify the completed index on every CPU.
+    const deadline = performance.now() + 120_000;
+    for (;;) {
+      const [source] = store.sourceIndex(b.id);
+      assert.equal(source?.pageCheck?.indexedPages, 128, '测试课件未完整进入文字索引');
+      if (source.semantic === 'ready') break;
+      assert.equal(source.semantic, 'building', '测试课件的语义索引不可用');
+      assert(performance.now() < deadline, '测试课件的语义索引未在 120 秒内完成');
+      await delay(200);
+    }
     const hits = await store.semanticHits(b, questions, b.chapters[0].sourceRefs);
     for (const [i, page] of [108, 65, 125].entries())
       assert(
