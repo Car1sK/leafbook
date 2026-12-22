@@ -4,24 +4,26 @@
 
 LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sentence, explore it in a separate conversation, then return to the section you were reading.
 
-[**Download**](#install-leafbook) · [Quiz](#try-a-question) · [Guide](docs/guide.en.md) · [简体中文](README.md)
+[**Download**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
 
 **The app and sample lessons are in Simplified Chinese.** Use the [English walkthrough](docs/guide.en.md#follow-the-sample) to follow along.
 
 ![An example of opening a side question in binary search, returning to the chapter and checking the original PDF](docs/media/side-question.en.gif)
 
-*Read saved questions offline. To ask your own or generate a lesson, [connect a model](#model-configuration).*
+[Enlarge the demo](docs/media/side-question.en.gif) · Read saved conversations offline. [Connect a model](#model-configuration) to ask new questions.
 
-## Try a question
+## Quick quiz
 
-In `[1, 3, 4, 4, 9]`, what's the first index where the value is **greater than 4**? Start counting at zero.
+Add one more 4 to the example. What's the first index with a value **greater than 4**? Start at zero.
 
-**A** · 2　　**B** · 4　　**C** · 9
+`[1, 3, 4, 4, 4, 9]`
+
+**A** · 2　　**B** · 5　　**C** · 9
 
 <details>
-<summary><strong>Check your answer · Why are all three numbers tempting?</strong></summary>
+<summary><strong>Check your answer</strong></summary>
 
-**B is correct.** The two 4s at indices 2 and 3 are equal to the target. Skip both. The first larger value is 9, and its index is **4**.
+**B is correct.** Skip all three 4s at indices 2, 3 and 4. The first larger value is 9. Its index has moved from 4 to **5**.
 
 Change “greater than” to “at least” and the first 4 counts. The answer becomes **2**.
 
@@ -29,7 +31,9 @@ Change “greater than” to “at least” and the first 4 counts. The answer b
 
 </details>
 
-**What if the answer key disagrees with the explanation?** We deliberately put a mismatch in the sample. LeafBook pauses grading. Open `S2 · p.2` to check the exercise, confirm your answer and revisit the previous version. LeafBook also solves new quiz questions independently to check them. It can still miss mistakes.
+### When the answer key disagrees
+
+The original exercise has just two 4s, so the answer is index 4. The sample quiz deliberately pairs a wrong key with the correct explanation. LeafBook pauses grading. Open `S2 · p.2` to check the exercise, confirm your answer and revisit the previous version. LeafBook also solves new quiz questions independently to check them. It can still miss mistakes.
 
 ![The sample quiz shows the conflicting key and explanation and pauses grading](docs/media/quiz-conflict.png)
 
