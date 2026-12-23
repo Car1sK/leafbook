@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -120,6 +120,17 @@ export function LeafReaderPanel({
       .map((id) => chapter.nodes[id])
       .filter((n): n is KnowledgeNode => Boolean(n));
   }, [chapter, leafNode.id, owningTrunkId]);
+
+  const tabs = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const area = tabs.current;
+    const active = area?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!area || !active) return;
+    const bounds = area.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.left < bounds.left) area.scrollLeft += item.left - bounds.left;
+    else if (item.right > bounds.right - 20) area.scrollLeft += item.right - bounds.right + 20;
+  }, [leafNode.id]);
 
   const clusterLeaves = useMemo(
     () => (owningTrunkId ? flattenClusterLeaves(chapter, owningTrunkId) : []),
@@ -317,7 +328,7 @@ export function LeafReaderPanel({
           </nav>
 
           {clusterLeaves.length > 1 && (
-            <div className="leaf-cluster-tabs" role="tablist" aria-label={t('本节同簇概念叶', 'Side questions in this section')}>
+            <div ref={tabs} className="leaf-cluster-tabs" role="tablist" aria-label={t('本节同簇概念叶', 'Side questions in this section')}>
               {clusterLeaves.map(({ node }) => (
                 <button
                   key={node.id}

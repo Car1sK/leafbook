@@ -24,6 +24,13 @@ html:lang(en) .sidebar__book-top .icon-btn { flex-shrink: 0; }
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
+html:lang(en) .leaf-cluster-tabs {
+  padding-inline-end: 20px;
+  mask-image: linear-gradient(to left, transparent, black 20px);
+  scrollbar-width: thin;
+}
+html:lang(en) .leaf-cluster-tabs::-webkit-scrollbar { display: block; height: 4px; }
+html:lang(en) .leaf-cluster-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
 .language-shortcut {
   position: relative;
   flex: none;

@@ -389,7 +389,7 @@ function QuizQuestions({
 
       {conflict && <QuizConflictPanel key={current.hash} reason={quizCheckMessage(conflict)} item={current} context={quizContext} />}
       {!conflict && current.check?.status === 'unverified' && <div className="quiz-check-state" role="status" title={current.check.reason && quizCheckMessage(current.check.reason)}>{t('未完成核验，仍可作答', 'Unverified · You can still answer')}</div>}
-      {!conflict && current.check?.status === 'confirmed' && <div className="quiz-check-state">{t('答案由你确认', 'You confirmed this answer')}</div>}
+      {!conflict && current.check?.status === 'confirmed' && <div className="quiz-check-state">{t('答案由你确认', 'Answer key confirmed')}</div>}
       {quizContext?.ready === false && <div role="status" className="quiz-check-state">{t('讲解尚未完成，暂不判分', 'Grading starts when the lesson is complete.')}</div>}
       <div className="study-quiz__options">
         {current.options.map((opt, idx) => {

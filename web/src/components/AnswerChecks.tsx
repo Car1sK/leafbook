@@ -47,7 +47,8 @@ export function QuizConflictPanel({
         <summary>{t('查看分歧与原解析', 'See the conflict and original explanation')}</summary>
         <p>{reason}</p>
         <p>
-          {t(`原先标注 ${String.fromCharCode(65 + item.answerIndex)}`, `Original answer ${String.fromCharCode(65 + item.answerIndex)}`)} · {renderInlineCardText(item.explanation || t('正确答案如上所示。', 'The answer is shown above.'))}
+          <strong>{t('原先标注', 'Original key')} · {String.fromCharCode(65 + item.answerIndex)}</strong>
+          {item.explanation && <><br />{t('原解析', 'Original explanation')} · {renderInlineCardText(item.explanation)}</>}
         </p>
       </details>
       {context?.onEdit && (
