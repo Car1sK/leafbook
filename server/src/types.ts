@@ -1,5 +1,6 @@
 import type { ChatGPTModel, LoginProfile, SessionError, SessionState } from './shared/account.js';
 
+import type { StudyLanguages, LanguagePreferences } from './shared/language.js';
 export type ProviderMode = 'chatgpt' | 'api-key';
 
 export type ProxyMode = 'system' | 'custom' | 'direct';
@@ -278,6 +279,7 @@ export type AnswerQuality = {
 export type SavedQuizAnswer = Pick<QuizAttempt, 'selectedIndex' | 'correctIndex' | 'isCorrect'>;
 
 export interface AnswerVersion {
+  generationLanguages?: StudyLanguages;
   quality?: AnswerQuality;
   version?: number;
   versionCount?: number;
@@ -339,7 +341,7 @@ export interface Chapter {
   updatedAt: string;
 }
 
-export interface Book {
+export interface Book extends StudyLanguages {
   focusDirective?: string;
   referenceAnchors?: BookReferenceAnchor[];
   id: string;
@@ -355,7 +357,7 @@ export interface Book {
   chapters: Chapter[];
 }
 
-export interface BookSummary {
+export interface BookSummary extends StudyLanguages {
   isExample?: boolean;
   learningMode?: LearningMode;
   focusDirective?: string;
@@ -375,7 +377,7 @@ export interface BookSummary {
   updatedAt: string;
 }
 
-export interface AppSettings {
+export interface AppSettings extends LanguagePreferences {
   version: 1;
   providerMode: ProviderMode;
   chatgptModel: string;
@@ -398,7 +400,7 @@ export interface ApiKeyPublicConfig {
   model: string;
 }
 
-export interface PublicSettingsResponse {
+export interface PublicSettingsResponse extends LanguagePreferences {
   supportsCredentialStorage?: boolean;
   providerMode: ProviderMode;
   theme?: string;

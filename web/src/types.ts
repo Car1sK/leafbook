@@ -1,3 +1,4 @@
+import type { StudyLanguages, LanguagePreferences } from '../../server/src/shared/language';
 export type ThemeId = 'folio' | 'obsidian' | 'swiss';
 
 export type LayoutMode = 'split' | 'read' | 'mindmap';
@@ -275,7 +276,7 @@ export interface Chapter {
   updatedAt: string;
 }
 
-export interface Book {
+export interface Book extends StudyLanguages {
   id: string;
   title: string;
   background?: string;
@@ -291,7 +292,7 @@ export interface Book {
   chapters: Chapter[];
 }
 
-export interface BookSummary {
+export interface BookSummary extends StudyLanguages {
   isExample?: boolean;
   id: string;
   title: string;
@@ -332,7 +333,7 @@ export interface SearchConfig {
   configured: Record<KeySearch, boolean>;
 }
 
-export interface PublicSettingsResponse {
+export interface PublicSettingsResponse extends LanguagePreferences {
   supportsCredentialStorage?: boolean;
   providerMode: ProviderMode;
   theme?: ThemeId;

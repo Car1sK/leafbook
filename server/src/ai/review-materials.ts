@@ -12,7 +12,8 @@ export type ReviewSource = Pick<BookSource, 'title'> &
     reviewExcerpt?: string;
   };
 
-export interface ReviewRequest {
+import type { StudyLanguages } from '../shared/language.js';
+export interface ReviewRequest extends StudyLanguages {
   title: string;
   goal?: string;
   background?: string;
