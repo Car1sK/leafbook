@@ -4,7 +4,7 @@
 
 LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按章节学习。读到不懂的一句，把问题放在旁支里慢慢问，弄明白了再回到原来的段落。
 
-[**下载**](#下载安装) · [先试一道题](#先试一道题) · [使用指南](docs/guide.md) · [English](README.en.md)
+[**开始使用**](#快速开始) · [先试一道题](#先试一道题) · [使用指南](docs/guide.md) · [English](README.en.md)
 
 ![在二分查找章节打开「相等时往哪找？」旁支，读完追问，返回原章节](docs/media/side-question.gif)
 
@@ -63,7 +63,11 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 
 ## 快速开始
 
+本地 0.6.0 版请[从源码启动](#从源码启动)。可在顶部地球图标或设置中切换中英文界面。每本书可单独选择讲解语言，复习时还可设置默认答卷语言。[了解语言选择](docs/guide.md#语言设置)
+
 ### 下载安装
+
+下方是已发布的 0.5.0 版安装包，应用界面为简体中文。
 
 [LeafBook 0.5.0](https://github.com/Car1sK/leafbook/releases/tag/v0.5.0) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
 

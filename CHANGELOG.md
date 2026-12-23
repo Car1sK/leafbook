@@ -1,5 +1,13 @@
 # 版本记录 · Changelog
 
+## 0.6.0 · 本地版 / Local build
+
+- 界面和离线示例支持简体中文与英文。老书库保留原有内容，切换语言不会自动翻译或重新生成。
+- 每本书和伴学项目可以单独选择讲解语言。复习时可以设置默认答卷语言，题目有明确要求时逐问处理，引用保留原文。
+- 英文学习支持旁支追问、只列原题、核对答案、复述、复习卡片和导出。旧备份可恢复到新版；含语言设置的新版备份请用新版打开。
+
+The interface and offline sample are available in English and Simplified Chinese. Choose a teaching language for each book or project and a separate default for exam answers. Existing lessons, citations and earlier versions keep their original text. You can import older backups. Use this version or later to restore backups containing language preferences.
+
 ## 0.5.0 · 2026-12-22
 
 - 导入 PDF 和 PPTX 后可核对页数、缺失页和文字检索范围。图片页与只有标题的页会单独提示。

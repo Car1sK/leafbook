@@ -4,9 +4,9 @@
 
 LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sentence, explore it in a separate conversation, then return to the section you were reading.
 
-[**Download**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
+[**Start**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
 
-**The app and sample lessons are in Simplified Chinese.** Use the [English walkthrough](docs/guide.en.md#follow-the-sample) to follow along.
+**This is the local 0.6.0 build.** The app and offline sample are available in English and Simplified Chinese. [Choose your languages](docs/guide.en.md#choose-your-languages).
 
 ![An example of opening a side question in binary search, returning to the chapter and checking the original PDF](docs/media/side-question.en.gif)
 
@@ -27,7 +27,7 @@ Add one more 4 to the example. What's the first index with a value **greater tha
 
 Change “greater than” to “at least” and the first 4 counts. The answer becomes **2**.
 
-[Read the original exercise on page 2](examples/bounds/practice.pdf) · [See the follow-up conversation](docs/media/swiss.png)
+[Read the original exercise on page 2](examples/bounds/practice.pdf) · [See the follow-up conversation](docs/media/swiss.en.png)
 
 </details>
 
@@ -35,37 +35,39 @@ Change “greater than” to “at least” and the first 4 counts. The answer b
 
 The original exercise has just two 4s, so the answer is index 4. The sample quiz deliberately pairs a wrong key with the correct explanation. LeafBook pauses grading. Open `S2 · p.2` to check the exercise, confirm your answer and revisit the previous version. LeafBook also solves new quiz questions independently to check them. It can still miss mistakes.
 
-![The sample quiz shows the conflicting key and explanation and pauses grading](docs/media/quiz-conflict.png)
+![The sample quiz shows the conflicting key and explanation and pauses grading](docs/media/quiz-conflict.en.png)
 
-[View the source beside the lesson](docs/media/folio.png) · [Watch the full sample](docs/media/study-book.gif)
+[View the source beside the lesson](docs/media/folio.en.png) · [Try it offline](docs/guide.en.md#follow-the-sample)
 
 ## Ways to study
 
-- **Explore a detour.** Select text to ask about it. Revisit the conversation in the knowledge tree (知识树) or follow another question inside it. To try a different solution, start a parallel path between sections (从此分叉). The original path stays available.
-- **Prepare for an exam.** Exam Review (复习) groups problems from syllabi, past papers and slides by how to solve them. Ask in Chinese about an English handout, choose the language for your exam answer and open citations at the relevant PDF page or PowerPoint slide.
-- **Work through a course.** Deep Study (深学) covers one section at a time with diagrams, recall checks and spaced review. For a single question, use Quick Lookup (速查).
-- **Learn from a project.** Learn by Doing (伴学) uses selected turns from a project discussion to explain a decision in context.
+- **Explore a detour.** Select text to ask about it. Revisit the conversation in the knowledge tree or follow another question inside it. To try a different solution, start a parallel path between sections. The original path stays available.
+- **Prepare for an exam.** Exam review groups problems from syllabi, past papers and slides by how to solve them. Ask in Chinese about an English handout, choose the language for your exam answer and open citations at the relevant PDF page or PowerPoint slide.
+- **Work through a course.** Deep study covers one section at a time with diagrams, recall checks and spaced review. For a single question, use Quick lookup.
+- **Learn from a project.** Learn by doing uses selected turns from a project discussion to explain a decision in context.
 
 <details>
 <summary>See the three reading themes</summary>
 
 **Warm light · Original exercise beside the lesson**
 
-![Warm light theme with a PDF beside the lesson](docs/media/folio.png)
+![Warm light theme with a PDF beside the lesson](docs/media/folio.en.png)
 
 **Dark · Checking a disputed answer**
 
-![Dark theme with the quiz and knowledge tree](docs/media/obsidian.png)
+![Dark theme with the quiz and knowledge tree](docs/media/obsidian.en.png)
 
 **Pure white · Following a side question**
 
-![Multiple turns in a side conversation](docs/media/swiss.png)
+![Multiple turns in a side conversation](docs/media/swiss.en.png)
 
 </details>
 
 ## Quick start
 
 ### Install LeafBook
+
+For the English interface, [run the local 0.6.0 source](#run-from-source). The installers below are for the previous Chinese-only release.
 
 [Version 0.5.0](https://github.com/Car1sK/leafbook/releases/tag/v0.5.0) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
 
@@ -80,13 +82,13 @@ LeafBook opens a local bookshelf in your browser. Keep the terminal open on Wind
 
 ### Try the built-in sample (no API key needed)
 
-1. Open the sample book (数据结构期中复习（示例）) and its first chapter (二分边界). In an existing library, choose **打开示例书** to add it.
-2. In the knowledge tree (知识树), open **相等时往哪找？** (“Which way do we go on a match?”). Read the saved exchange and select **返回章节** to return.
-3. Select `S2 · p.2` to see page 2. Expand **查看分歧与原解析** to inspect the mismatch. Choose **手动确认答案**, select B and click **确认选 B**, then revisit the previous version.
+1. Open **Data Structures Midterm Review** and its first chapter, **Binary search boundaries**. Choose **Open sample book** on the bookshelf if you need it.
+2. In **Knowledge tree**, open **Which way do we go on a match?** Read the saved conversation and select **Back to chapter**.
+3. Select `S2 · p.2` to see page 2. Expand **See the conflict and original explanation**, choose **Set correct answer**, select B and click **Confirm B**. Use the version arrows to compare both answers.
 
 ### Model configuration
 
-In Settings, choose local Ollama (本地 Ollama) with an installed model. On Windows or macOS you can also enter an OpenAI-compatible endpoint, API key and model name. Test the connection (测试连接), then save and enable it (保存并启用). Remote providers may charge for connection tests, generation and verification.
+In Settings, choose local Ollama with an installed model. On Windows or macOS you can also enter an OpenAI-compatible endpoint, API key and model name. Select **Test connection**, then **Save and enable**. Remote providers may charge for connection tests, generation and verification.
 
 [Connect a model and add your own PDF](docs/guide.en.md#study-your-own-material)
 
