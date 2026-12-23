@@ -44,7 +44,7 @@ The original exercise has just two 4s, so the answer is index 4. The sample quiz
 - **Explore a detour.** Select text to ask about it. Revisit the conversation in the knowledge tree or follow another question inside it. To try a different solution, start a parallel path between sections. The original path stays available.
 - **Prepare for an exam.** Exam review groups problems from syllabi, past papers and slides by how to solve them. Ask in Chinese about an English handout, choose the language for your exam answer and open citations at the relevant PDF page or PowerPoint slide.
 - **Work through a course.** Deep study covers one section at a time with diagrams, recall checks and spaced review. For a single question, use Quick lookup.
-- **Learn from a project.** Learn by doing uses selected turns from a project discussion to explain a decision in context.
+- **Get more out of AI.** In [Learn by doing](docs/guide.en.md#learn-by-doing), **Discover** compares your request with the AI’s plan and gives you a prompt to correct it. **Explore** uses selected messages or agent notes to suggest another task you could delegate.
 
 <details>
 <summary>See the three reading themes</summary>

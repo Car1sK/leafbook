@@ -701,7 +701,7 @@ export function BookshelfView({
             <div className="create-panel__heading">
               <h1>{companion ? t('边做边学', 'Learn by doing') : modeTitle}</h1>
               <p className="create-panel__sub">{companion
-                ? t('从项目对话里找出值得弄懂的一步，帮你判断方案、定位问题或验收结果。', 'Explore a step from a project conversation to evaluate a plan, track down a problem or check the result.')
+                ? t('对照你和 AI 的原话，找出理解偏差，看看还有哪些事能交给 AI。', 'Spot where the AI missed your intent and explore what else it can do for you.')
                 : modeSub}</p>
             </div>
             <div className="mode-pill-group mode-pill-group--shelf" role="group" aria-label={t('默认学习档位', 'Default study mode')}>
@@ -732,7 +732,7 @@ export function BookshelfView({
               {companionReady && <button type="button" className={companion?'is-active':''} aria-pressed={companion}
                 disabled={generating || parsingFile || discovering || diagLoading}
                 onClick={()=>{ setCompanion(true);window.history.replaceState(null,'','#/companion'); }}
-                title={t('从与 AI 的真实对话中学习怎样做判断', 'Practice making decisions with real AI conversations.')}>
+                title={t('发现 AI 的理解偏差，拓展可以交给 AI 的工作', 'Spot mismatches and explore new ways to work with AI.')}>
                 {t('伴学', 'Learn by doing')}
               </button>}
             </div>

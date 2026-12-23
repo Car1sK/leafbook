@@ -964,7 +964,7 @@ describe('Study Book Server API & concurrency invariants', () => {
       expect((await store.getBook(legacy.id))?.sources?.[0]?.provenance).toBe('user');
       const migrated = new DatabaseSync(store.dbPath);
       try {
-        expect(migrated.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()?.value).toBe('12');
+        expect(migrated.prepare("SELECT value FROM schema_meta WHERE key='schema_version'").get()?.value).toBe('13');
       } finally { migrated.close(); }
 
       const automatic = { ...source, provenance: 'auto-primary' as const, meta: { authorityLabel: '官方文档' } };

@@ -254,6 +254,7 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
     }
   };
 
+  ensureColumn('companion_entries', 'pair_id', 'TEXT');
   ensureColumn('companion_projects', 'explanation_language', "TEXT NOT NULL DEFAULT 'zh-CN' CHECK(explanation_language IN ('zh-CN', 'en'))");
   ensureColumn('books', 'draft_expires_at', 'INTEGER');
   ensureColumn('books', 'learning_mode', "TEXT DEFAULT 'deep'");
@@ -288,7 +289,7 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
       INSERT OR IGNORE INTO unused_originals (format,digest) VALUES (OLD.format,OLD.digest);
     END;
   `);
-  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '12')`).run();
+  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '13')`).run();
   addKanaTerms(db);
   return db;
 }

@@ -1,6 +1,9 @@
 import { ApiError, requestJson } from './api';
 import { t, uiLanguage, type Language } from './language';
 import type {
+  CompanionDepth,
+  CompanionSource,
+  MemoryPreview,
   CompanionProject,
   CompanionTarget,
   CompanionResult,
@@ -19,9 +22,22 @@ function call<T>(path: string, signal: AbortSignal, data?: object, method = data
   });
 }
 const projectPath = (id: string) => '/projects/' + encodeURIComponent(id);
-const entryPath = (project: string, id: string) => projectPath(project) + '/entries/' + encodeURIComponent(id);
+const entryPath = (project: string, id: string) =>
+  projectPath(project) + '/entries/' + encodeURIComponent(id);
+
+export type CompanionContextOptions = {
+  depth?: CompanionDepth;
+  memory?: string[];
+  avoid?: { method: string; application: string }[];
+  referenceId?: string;
+};
+export type SourceChoice = CompanionSource & { id: string };
 
 export const companionApi = {
+  memory: (data: { source: 'codex' } | { source: 'text'; text: string }, signal: AbortSignal) =>
+    call<MemoryPreview>('/memory', signal, data),
+  references: (query: string, signal: AbortSignal) =>
+    call<{ sources: SourceChoice[] }>('/references', signal, { query }),
   projects: (signal: AbortSignal) => call<{ projects: CompanionProject[] }>('/projects', signal),
   target: (signal: AbortSignal) => call<CompanionTarget>('/destination', signal),
   details: (id: string, signal: AbortSignal) =>
@@ -43,7 +59,8 @@ export const companionApi = {
     signal: AbortSignal,
   ) => call<TranscriptPreview>('/preview', signal, data),
   analyze: (
-    data: {
+    data: CompanionContextOptions & {
+      expandOnly?: boolean;
       ticket: string;
       projectId?: string;
       explanationLanguage?: Language;
@@ -58,8 +75,21 @@ export const companionApi = {
   ) => call<CompanionResult>('/analyze', signal, data),
   state: (project: string, id: string, state: CompanionState, signal: AbortSignal) =>
     call<{ entry: CompanionEntry }>(entryPath(project, id), signal, { state }, 'PATCH'),
-  ask: (project: string, id: string, ticket: string, question: string, signal: AbortSignal, explanationLanguage?: Language) =>
-    call<{ entry: CompanionEntry }>(entryPath(project, id) + '/ask', signal, { ticket, question, explanationLanguage }),
+  ask: (
+    project: string,
+    id: string,
+    ticket: string,
+    question: string,
+    signal: AbortSignal,
+    explanationLanguage?: Language,
+    referenceId?: string,
+  ) =>
+    call<{ entry: CompanionEntry }>(entryPath(project, id) + '/ask', signal, {
+      ticket,
+      question,
+      explanationLanguage,
+      referenceId,
+    }),
 };
 
 export function connectionChanged(error: unknown) {
@@ -67,12 +97,28 @@ export function connectionChanged(error: unknown) {
 }
 
 export const speaker = {
-  get user() { return t('我', 'You'); },
+  get user() {
+    return t('我', 'You');
+  },
   assistant: 'AI',
-  get text() { return t('对话片段', 'Excerpt'); },
+  get text() {
+    return t('对话片段', 'Excerpt');
+  },
 };
 export const pointType = {
-  get decision() { return t('方案取舍', 'Weighing trade-offs'); },
-  get knowledge() { return t('理解原理', 'How it works'); },
-  get evidence() { return t('核实依据', 'Checking the evidence'); },
+  get discovery() {
+    return t('发现', 'Discover');
+  },
+  get expansion() {
+    return t('拓展', 'Explore');
+  },
+  get decision() {
+    return t('方案取舍', 'Weighing trade-offs');
+  },
+  get knowledge() {
+    return t('理解原理', 'How it works');
+  },
+  get evidence() {
+    return t('核实依据', 'Checking the evidence');
+  },
 };

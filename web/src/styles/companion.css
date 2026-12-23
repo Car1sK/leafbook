@@ -254,3 +254,289 @@
     flex-basis: 100%;
   }
 }
+.companion-toolbar {
+  border-bottom: 1px solid var(--border-hairline);
+}
+.companion-modes {
+  display: flex;
+  gap: 16px;
+}
+.companion-modes button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 7px 9px;
+  color: var(--text-secondary);
+  font-size: 15px;
+  margin-bottom: -1px;
+}
+.companion-modes button:hover,
+.companion-modes button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.companion-modes button[aria-pressed='true'] {
+  font-weight: 650;
+}
+.companion-language,
+.companion-depth {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+.companion-language .text-input,
+.companion-depth .text-input {
+  flex: none;
+  width: auto;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.companion-intro {
+  margin: 2px 0;
+  color: var(--text-secondary);
+}
+.companion-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 2px 0;
+  border-block: 1px solid var(--border-hairline);
+}
+.companion-context details + details {
+  border-top: 1px solid var(--border-hairline);
+}
+.companion-depth {
+  justify-content: flex-start;
+  padding-block: 8px;
+}
+.companion summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.companion summary:hover,
+.companion details[open] > summary {
+  color: var(--accent);
+}
+.companion-context summary {
+  padding: 10px 2px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 550;
+}
+.companion-context summary::-webkit-details-marker {
+  display: none;
+}
+.companion-context summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 4px 3px 2px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.companion-context details[open] > summary::after {
+  transform: rotate(225deg);
+  margin-bottom: -3px;
+}
+.companion-context summary small {
+  margin-left: auto;
+  text-align: end;
+  font-weight: 400;
+  max-width: 49%;
+}
+.companion-context summary svg,
+.companion-option input {
+  flex: none;
+}
+.companion-details,
+.companion-source-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 2px 0 12px;
+}
+.companion-details textarea {
+  resize: vertical;
+  line-height: 1.6;
+}
+.companion-memory-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(350px, 44vh);
+  overflow-y: auto;
+}
+.companion-memory-list > div,
+.companion-source-choice {
+  padding: 8px 10px;
+  border-left: 2px solid var(--border-hairline);
+  background: var(--bg-reader);
+}
+.companion-memory-list > div + div {
+  border-top: 1px solid var(--border-hairline);
+}
+.companion-memory-list > div:has(:checked),
+.companion-source-choice:has(:checked) {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+.companion-memory-list textarea {
+  margin-top: 6px;
+}
+.companion-details .companion-option {
+  align-items: baseline;
+  gap: 8px;
+  line-height: 1.65;
+  font-size: 13.5px;
+}
+.companion-source-choice small {
+  max-height: 140px;
+  overflow-y: auto;
+}
+.companion a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.companion a svg {
+  vertical-align: middle;
+}
+.companion-kicker.is-proposal {
+  color: var(--text-secondary);
+}
+.companion-point p.companion-example {
+  margin-top: 0.85em;
+}
+.companion-point p.companion-limit {
+  color: var(--text-primary);
+  font-size: 14px;
+  margin-top: 0.8em;
+}
+.companion-name {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.companion-name .text-input {
+  flex: 1 1 150px;
+}
+.companion textarea {
+  resize: vertical;
+}
+@supports (field-sizing: content) {
+  .companion .companion-part textarea,
+  .companion .companion-memory-list textarea {
+    field-sizing: content;
+    min-height: 2.5em;
+    max-height: 11em;
+  }
+}
+.companion-quotes {
+  margin-bottom: 16px;
+  padding: 2px 14px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+}
+.companion-quotes blockquote {
+  border: 0;
+  margin: 0;
+  padding: 8px 0;
+  background: none;
+}
+.companion-quotes blockquote + blockquote {
+  border-top: 1px solid var(--border-hairline);
+}
+.companion-instruction {
+  margin: 18px 0 12px;
+  padding: 13px 16px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  background: var(--bg-reader);
+  font-size: 14px;
+}
+.companion-instruction .companion-row {
+  color: var(--accent);
+  margin-bottom: 9px;
+}
+.companion-instruction .primary-btn {
+  font-size: 13px;
+  padding: 7px 12px;
+}
+.companion-ask .primary-btn:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  opacity: 1;
+}
+.companion-actions .companion-mark {
+  align-self: center;
+  padding: 5px 7px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-color: var(--border-strong);
+}
+.companion-actions .companion-mark:hover {
+  text-decoration-color: currentColor;
+}
+.companion-reference {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.companion-reference small {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.companion-basis {
+  margin: -6px 0 13px;
+}
+.companion-basis blockquote {
+  margin-top: 7px;
+}
+.companion-quiet > svg {
+  flex: none;
+  color: var(--accent);
+  margin-top: 3px;
+}
+@media (max-width: 600px) {
+  .companion-toolbar {
+    gap: 6px;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+  .companion-language {
+    flex-basis: 100%;
+    justify-content: flex-start;
+    padding-bottom: 7px;
+  }
+  .companion-language .text-input {
+    flex: 1;
+    max-width: 180px;
+  }
+  .companion .companion-source-choice .companion-option {
+    min-width: 0;
+  }
+  .companion-details form .text-input {
+    flex: 1 1 140px;
+  }
+  .companion-modes {
+    gap: 8px;
+  }
+  .companion-modes button {
+    padding-inline: 4px;
+  }
+  .companion-project .text-input {
+    min-width: 100%;
+  }
+  .companion-ask .companion-row > input {
+    min-width: min(100%, 150px);
+  }
+  .companion .companion-instruction {
+    padding: 11px;
+  }
+}

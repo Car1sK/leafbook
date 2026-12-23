@@ -58,7 +58,23 @@ Choose **Test connection**, then **Save and enable**. If a question is waiting f
 
 Each book accepts up to 300 personal sources. Individual PDFs and PPTX files can be up to 30 MiB, with up to 3,000 pages per PDF. UTF-8 text and Markdown files can be up to 10 MiB. Convert legacy PowerPoint files to PPTX or PDF first.
 
-For a longer course, choose **Deep study** and continue section by section. **Quick lookup** covers a single question. **Learn by doing** analyzes selected turns of a project conversation. Review your selection for sensitive information before sending it.
+For a longer course, choose **Deep study** and continue section by section. **Quick lookup** covers a single question.
+
+## Learn by doing
+
+Choose **Learn by doing** on the shelf. Each project keeps its own language and history. It creates no tests or review tasks.
+
+**Discover** compares the result you requested with the AI’s plan. If you want each draft as soon as it is ready and the AI plans to save them all at the end, you can see the conflicting lines and copy a prompt asking for independent delivery. A chat that went well can still yield a useful idea under **Explore**.
+
+**Explore** suggests a new way to use AI, even without a question. For example, turn timestamped interviews into an index that links each edited quote back to a recording. Use **Try another direction** to review and edit a short excerpt before submitting it again.
+
+1. Paste a chat with `User:` and `AI:` labels, import a UTF-8 text or Markdown file, or use a local Codex chat ID. A web link cannot replace that ID.
+2. Optionally open **Agent memory** and read the local Codex summary or paste notes from another agent. Select and edit up to six notes. None are selected by default. You can also choose **Explore from memory alone**.
+3. The local preview masks some sensitive information. Check all text and the model destination before choosing **Analyze** or **Explore now**. Online requests can use provider credits. Previous ideas are compared within the project on this device. Share a list of methods and uses only if you want the model to see it.
+4. A source explains a method. Applying it to your project is a suggestion. Under **Public sources** or **Find a source**, check the keywords before choosing **Find sources**. Only those terms go to public websites and enabled search services. When you confirm, the model receives the selected passage. Checking an existing suggestion uses its method and proposed use without the original chat or agent notes.
+5. Each result has its own follow-ups. A question sends that result, its quotes and the question. You can link a local Codex chat. **Follow chat** checks for completed messages while the page is visible and offers a preview. It never submits automatically.
+
+Your device keeps results, quoted lines, sources, follow-ups, duplicate checks and any saved chat links and positions. Results can reflect the background you provided. LeafBook does not save a separate copy of the whole chat or memory file. Deleting a project leaves the original chat intact. A full data folder backup includes these records. Individual book exports and long-term review do not.
 
 ## Run from source
 
