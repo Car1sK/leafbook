@@ -1,5 +1,19 @@
 import { z } from 'zod';
+import { studyText, type StudyLanguages } from '../shared/language.js';
 import type { BookReferenceAnchor } from '../types.js';
+
+const authorityNames = new Map([
+  ['百科参考', 'Encyclopedia'],
+  ['开源教材', 'Open textbook'],
+  ['开放论文', 'Open-access paper'],
+  ['名校公开课', 'Open university course'],
+  ['官方文档', 'Official documentation'],
+  ['公开文档', 'Public documentation'],
+]);
+
+export function authorityText(label: string, study?: StudyLanguages) {
+  return studyText(study, label, authorityNames.get(label) ?? label);
+}
 
 export const referenceAnchorSchema = z.object({
   name: z.string().trim().min(1).max(200),

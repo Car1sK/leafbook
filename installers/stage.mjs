@@ -117,7 +117,7 @@ run(process.execPath, ['scripts/semantic-model.mjs']);
 copy('server/dist', join(app, 'server', 'dist'));
 writeFileSync(join(app, 'server', 'package.json'), JSON.stringify({ type: 'module', version, private: true }));
 copy('web/dist', join(app, 'web', 'dist'));
-for (const name of ['scope.pdf', 'practice.pdf', 'study-book.json']) {
+for (const name of ['scope.pdf', 'practice.pdf', 'study-book.json', 'study-book.en.json']) {
   copy('examples/bounds/' + name, join(app, 'examples', 'bounds', name));
 }
 copyDependencies();

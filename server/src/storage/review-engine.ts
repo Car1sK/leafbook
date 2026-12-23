@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { createEmptyCard, fsrs, Rating, type Card, type Grade, type State } from 'ts-fsrs';
+import { MissingItemError, uiText } from '../languages.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
 import type { ReviewCardItem } from '../types.js';
 
 export const DEFAULT_DAILY_REVIEW_CAP = 10;
@@ -12,7 +14,8 @@ const LIVE_CARDS = `FROM review_cards rc
   JOIN books b ON b.id = rc.book_id AND ${LONG_TERM_BOOK}
   JOIN chapters c ON c.book_id = rc.book_id AND c.id = rc.chapter_id
   JOIN nodes n ON n.book_id = rc.book_id AND n.chapter_id = rc.chapter_id AND n.id = rc.node_id`;
-const CARD_FIELDS = 'rc.*, b.title AS book_title, c.title AS chapter_title';
+const BOOK_LANGUAGE = "COALESCE(b.explanation_language, 'zh-CN') AS explanationLanguage";
+const CARD_FIELDS = `rc.*, b.title AS book_title, c.title AS chapter_title, ${BOOK_LANGUAGE}`;
 const CARD_BY_ID = `SELECT ${CARD_FIELDS} ${LIVE_CARDS} WHERE rc.id = ?`;
 const RATED_TODAY = 'rc.last_rated_at BETWEEN ? AND ?';
 
@@ -22,7 +25,7 @@ const scheduler = fsrs({
   enable_fuzz: true,
 });
 
-interface ReviewCardRow {
+interface ReviewCardRow extends StudyLanguages {
   id: string;
   book_id: string;
   book_title: string;
@@ -51,14 +54,14 @@ export function stableCardId(parts: string[]): string {
   return `rc_${hash}`;
 }
 
-function parsePromptJson(raw: string): ReviewCardItem['prompt'] {
+function parsePromptJson(row: ReviewCardRow): ReviewCardItem['prompt'] {
   try {
-    const parsed = JSON.parse(raw) as ReviewCardItem['prompt'];
+    const parsed = JSON.parse(row.prompt_json) as ReviewCardItem['prompt'];
     if (parsed && typeof parsed.question === 'string') return parsed;
   } catch {
     // fallback
   }
-  return { question: '请用自己的话回忆这个核心概念的原理与使用场景。' };
+  return { question: studyText(row, '请用自己的话回忆这个核心概念的原理与使用场景。', 'In your own words, how does this concept work and when would you use it?') };
 }
 
 function rowToItem(row: ReviewCardRow): ReviewCardItem {
@@ -71,7 +74,7 @@ function rowToItem(row: ReviewCardRow): ReviewCardItem {
     nodeId: row.node_id,
     concept: row.concept,
     cardType: row.card_type,
-    prompt: parsePromptJson(row.prompt_json),
+    prompt: parsePromptJson(row),
     ...(row.misconception ? { misconception: row.misconception } : {}),
     dueAt: row.due_at,
     stability: row.stability,
@@ -146,8 +149,8 @@ export class ReviewEngine {
     this.#db = db;
   }
 
-  #canSchedule(bookId: string): boolean {
-    return !!this.#db.prepare(`SELECT 1 FROM books b WHERE b.id = ? AND ${LONG_TERM_BOOK}`).get(bookId);
+  #scheduledBook(bookId: string): StudyLanguages | undefined {
+    return this.#db.prepare(`SELECT ${BOOK_LANGUAGE} FROM books b WHERE b.id = ? AND ${LONG_TERM_BOOK}`).get(bookId);
   }
 
   /**
@@ -166,21 +169,29 @@ export class ReviewEngine {
     selectedIndex: number;
     explanation?: string;
   }): string | undefined {
-    if (!this.#canSchedule(input.bookId)) return;
+    const book = this.#scheduledBook(input.bookId);
+    if (!book) return;
     const id = stableCardId(['quiz', input.bookId, input.chapterId, input.nodeId, input.questionHash]);
     const legacyId = stableCardId(['quiz', input.bookId, input.nodeId, input.questionHash]);
     const now = new Date();
     const nowIso = now.toISOString();
-    const chosenText = input.options[input.selectedIndex] ?? `选项 ${input.selectedIndex + 1}`;
-    const correctText = input.options[input.correctIndex] ?? `选项 ${input.correctIndex + 1}`;
-    const label = (text: string, index: number) =>
-      text.length <= 900 ? text : '选项 ' + String.fromCharCode(65 + index);
-    const misconception = `曾误选「${label(chosenText, input.selectedIndex)}」，正确要点为「${label(correctText, input.correctIndex)}」`;
+    const option = studyText(book, '选项 ', 'Option ');
+    const optionText = (index: number) => input.options[index] ?? option + (index + 1);
+    const label = (index: number) => {
+      const text = optionText(index);
+      return text.length <= 900 ? text : option + String.fromCharCode(65 + index);
+    };
+    const chosen = label(input.selectedIndex);
+    const correct = label(input.correctIndex);
+    const misconception = studyText(book,
+      `曾误选「${chosen}」，正确要点为「${correct}」`,
+      `You chose “${chosen}”. The correct answer is “${correct}”.`,
+    );
     const promptJson = JSON.stringify({
       question: input.question,
       options: input.options,
       correctIndex: input.correctIndex,
-      answer: correctText,
+      answer: optionText(input.correctIndex),
       ...(input.explanation ? { explanation: input.explanation } : {}),
     });
 
@@ -247,7 +258,8 @@ export class ReviewEngine {
     feedback: string;
     referenceExcerpt: string;
   }): string | undefined {
-    if (!this.#canSchedule(input.bookId)) return;
+    const book = this.#scheduledBook(input.bookId);
+    if (!book) return;
     const id = stableCardId(['feynman', input.bookId, input.chapterId, input.nodeId]);
     const now = new Date();
     const nowIso = now.toISOString();
@@ -256,7 +268,10 @@ export class ReviewEngine {
       : nowIso;
     const misconception = input.passed ? null : input.feedback.slice(0, 220);
     const promptJson = JSON.stringify({
-      question: `用自己的话向初学者讲清「${input.concept}」的核心原理与适用场景。`,
+      question: studyText(book,
+        `用自己的话向初学者讲清「${input.concept}」的核心原理与适用场景。`,
+        `In your own words, explain to a beginner how “${input.concept}” works and when to use it.`,
+      ),
       answer: input.referenceExcerpt.slice(0, 420),
       explanation: input.feedback.slice(0, 260),
     });
@@ -331,7 +346,8 @@ export class ReviewEngine {
     concept: string;
     summary: string;
   }): string | undefined {
-    if (!this.#canSchedule(input.bookId)) return;
+    const book = this.#scheduledBook(input.bookId);
+    if (!book) return;
     const id = stableCardId(['concept', input.bookId, input.chapterId, input.nodeId]);
     const existing = this.#db.prepare('SELECT id FROM review_cards WHERE id = ?').get(id);
     if (existing) return id;
@@ -341,7 +357,10 @@ export class ReviewEngine {
     const dueIso = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000).toISOString();
     const seeded = scheduler.repeat(createEmptyCard(now), now)[Rating.Good].card;
     const promptJson = JSON.stringify({
-      question: `回顾核心概念「${input.concept}」：它解决什么问题？关键机制是什么？`,
+      question: studyText(book,
+        `回顾核心概念「${input.concept}」：它解决什么问题？关键机制是什么？`,
+        `What problem does “${input.concept}” solve, and how does it work?`,
+      ),
       answer: input.summary.slice(0, 420),
     });
 
@@ -445,7 +464,7 @@ export class ReviewEngine {
     const row = getCard.get(cardId) as unknown as ReviewCardRow | undefined;
 
     if (!row) {
-      throw new Error('找不到对应的复习卡片。');
+      throw new MissingItemError('找不到对应的复习卡片。', 'Review card not found.');
     }
 
     const currentCard = rowToFsrsCard(row);
@@ -506,7 +525,7 @@ export class ReviewEngine {
     ];
 
     for (const row of rows) {
-      const prompt = parsePromptJson(row.prompt_json);
+      const prompt = parsePromptJson(row);
       const concept = `<b>[${ankiText(row.concept)}]</b>`;
       const frontParts = row.card_type === 'quiz' ? [] : [concept];
       frontParts.push(ankiText(prompt.question));
@@ -514,16 +533,16 @@ export class ReviewEngine {
         frontParts.push(prompt.options.map((opt, idx) => `${String.fromCharCode(65 + idx)}. ${ankiText(opt)}`).join('\n'));
       }
       const backParts = row.card_type === 'quiz' ? [concept] : [];
-      if (prompt.answer) backParts.push(`<b>要点：</b>${ankiText(prompt.answer)}`);
-      if (prompt.explanation) backParts.push(`<b>解析：</b>${ankiText(prompt.explanation)}`);
-      if (row.misconception) backParts.push(`<i>易错提醒：${ankiText(row.misconception)}</i>`);
+      if (prompt.answer) backParts.push(`<b>${studyText(row, '要点：', 'Key point: ')}</b>${ankiText(prompt.answer)}`);
+      if (prompt.explanation) backParts.push(`<b>${studyText(row, '解析：', 'Explanation: ')}</b>${ankiText(prompt.explanation)}`);
+      if (row.misconception) backParts.push(`<i>${studyText(row, '易错提醒：', 'Watch out: ')}${ankiText(row.misconception)}</i>`);
 
       const tagBook = row.book_title.replace(/\s+/g, '_').replace(/[^\w\u4e00-\u9fff_-]/g, '');
       const tagType = row.card_type;
       const tags = `StudyBook ${tagBook || 'book'} ${tagType}`;
 
       lines.push(
-        `${escapeTsvField(frontParts.join('\n'))}\t${escapeTsvField(backParts.join('\n') || '（见原书节点）')}\t${tags}`,
+        `${escapeTsvField(frontParts.join('\n'))}\t${escapeTsvField(backParts.join('\n') || studyText(row, '（见原书节点）', '(See the original section in the book.)'))}\t${tags}`,
       );
     }
 
@@ -536,7 +555,7 @@ export class ReviewEngine {
   invalidateConcepts() { this.#conceptRevision++; }
 
   conceptChoices(targetId: string, sourceId?: string) {
-    if (!this.#canSchedule(targetId)) return [];
+    if (!this.#scheduledBook(targetId)) return [];
     // Only short, named syllabus concepts from chapters with marked progress.
     // Do not fall back to a selection, question, node title, or review-card text.
     const rows = this.#db.prepare(`SELECT DISTINCT b.id, b.title, trim(k.value) AS label
@@ -560,7 +579,7 @@ export class ReviewEngine {
 
   // Model calls always provide a book ID. Only the local review overview may aggregate books.
   getBookProfile(bookId: string) {
-    if (!bookId) throw new Error('缺少当前书本。');
+    if (!bookId) throw new Error(uiText('缺少当前书本。', 'No book is selected.'));
     return this.getCrossBookProfile(bookId);
   }
 

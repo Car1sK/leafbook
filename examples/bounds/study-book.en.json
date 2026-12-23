@@ -1,0 +1,354 @@
+{
+  "id": "book_6f83c2c03829",
+  "title": "Data Structures Midterm Review (Sample)",
+  "overview": "Use a fictional exam outline and practice sheet to compare two binary searches. Check the original question, then decide which quiz answer the evidence supports.",
+  "learningMode": "review",
+  "explanationLanguage": "en",
+  "sources": [
+    {
+      "id": "src_751187183f034f18962869cc80d7c6c4",
+      "title": "Midterm exam outline",
+      "kind": "file",
+      "content": "<!-- page:1 -->\nDATA STRUCTURES / MIDTERM EXAMPLE / 01\n## Exam outline\nUse zero-based indexing for every question.\n## 01 BINARY SEARCH\nFind the first element at or above a target.\nContrast with a strict upper bound.\n## 02 SEARCH INTERVALS\nExplain why the interval shrinks at each step.\nAccount for equal values and empty ranges.\nOUT OF SCOPE\nDeletion in red-black trees.\nSTUDY BOOK / PRACTICE MATERIAL P. 01",
+      "charCount": 407,
+      "provenance": "user",
+      "origin": "scope.pdf",
+      "addedAt": "2026-12-16T03:16:19.688Z",
+      "meta": {
+        "docFormat": "pdf",
+        "pageCount": 1,
+        "hasExercises": false,
+        "referencesExcludedCount": 0,
+        "skeletonSummary": "Midterm exam outline\nDATA STRUCTURES / MIDTERM EXAMPLE / 01\np.1 ## Exam outline\np.1 ## 01 BINARY SEARCH\np.1 ## 02 SEARCH INTERVALS"
+      }
+    },
+    {
+      "id": "src_5cf677275bb84236a709edcd9fbd7830",
+      "title": "Binary search practice",
+      "kind": "file",
+      "content": "<!-- page:1 -->\nDATA STRUCTURES / NOTES EXAMPLE / 01\n## Binary search\nFor ascending data, start with the interval [lo, hi).\nUse lo = 0 and hi = n. Stop when lo equals hi.\nLOWER BOUND\nKeep a match in the search.\nFind the first value at least as large as x.\nUPPER BOUND\nSkip every match.\nFind the first value strictly greater than x.\nReturn n if no element satisfies the comparison.\nSTUDY BOOK / PRACTICE MATERIAL P. 01\n<!-- page:2 -->\nDATA STRUCTURES / PRACTICE EXAMPLE / 02\n## Two boundaries\nQuestion 1\nUse the sorted array below. Indices start at zero.\nIndex 0 1 2 3 4\n## Value 1 3 4 4 9\nTarget x = 4\nA Find the first index with a value at least 4.\nB Find the first index with a value greater than 4.\nShow which entries you keep or skip on equality.\nReport an index, not the value at that position.\nSTUDY BOOK / PRACTICE MATERIAL P. 02",
+      "charCount": 836,
+      "provenance": "user",
+      "origin": "practice.pdf",
+      "addedAt": "2026-12-16T03:16:19.688Z",
+      "meta": {
+        "docFormat": "pdf",
+        "pageCount": 2,
+        "hasExercises": true,
+        "referencesExcludedCount": 0,
+        "skeletonSummary": "Binary search practice\nDATA STRUCTURES / NOTES EXAMPLE / 01\np.1 ## Binary search\np.2 ## Two boundaries\np.2 ## Value 1 3 4 4 9"
+      }
+    }
+  ],
+  "createdAt": "2026-12-16T03:16:19.688Z",
+  "updatedAt": "2026-12-16T03:16:19.695Z",
+  "chapters": [
+    {
+      "id": "ch_1d9cdedd2f",
+      "index": 1,
+      "title": "Binary search boundaries",
+      "summary": "Compare the two searches and explain why the answer changes from index 2 to index 4.",
+      "keyConcepts": [
+        "Lower and upper bounds"
+      ],
+      "status": "ready",
+      "rootNodeId": "bounds",
+      "updatedAt": "2026-12-16T03:16:19.688Z",
+      "sourceRefs": [
+        "src_751187183f034f18962869cc80d7c6c4",
+        "src_5cf677275bb84236a709edcd9fbd7830"
+      ],
+      "nodes": {
+        "bounds": {
+          "quality": {
+            "quizzes": [
+              {
+                "key": "qh_b3e7af06",
+                "id": "qv_00000000000000000000000000000001",
+                "status": "conflict",
+                "reason": "The explanation points to B, but the quiz marks A as correct."
+              }
+            ]
+          },
+          "content": "### Does a value of 4 count?\n\nQuestion 1 uses the sorted array $[1, 3, 4, 4, 9]$. Indices start at zero. Both parts use the same target, 4. Only the comparison changes. [S2:p2]\n\n| Find the first value | Test | Index |\n|---|---|---|\n| At least 4 | $a_i \\ge 4$ | **2** |\n| Strictly greater than 4 | $a_i > 4$ | **4** |\n\n**Part A (lower bound)**  \nThe first midpoint is index 2, where the value is 4. A match counts. Keep index 2 as a candidate and check to the left. Both 1 and 3 are too small, so the answer is **2**.\n\n**Part B (upper bound)**  \nSkip both 4s and look to the right. The first larger value is 9. [S2:p1]\n\n**Report the index**  \nThe value 9 is at index **4**, so write **4** for Part B.\n\n~~~quiz\n{\"question\":\"In [1, 3, 4, 4, 9], what is the zero-based index of the first element strictly greater than 4?\",\"options\":[\"2\",\"4\",\"9\"],\"answerLetter\":\"A\",\"answerText\":\"2\",\"explanation\":\"Skip both 4s. The first larger value is 9 at index 4, so the correct answer is B.\"}\n~~~",
+          "status": "ready",
+          "citations": [
+            {
+              "tag": "S2:p2",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "Binary search practice",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 2,
+              "heading": "Question 1",
+              "snippet": "Use the sorted array below. Indices start at zero."
+            },
+            {
+              "tag": "S2:p1",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "Binary search practice",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 1,
+              "heading": "Binary search",
+              "snippet": "Keep a match in the search."
+            }
+          ],
+          "id": "bounds",
+          "parentId": null,
+          "childrenIds": [
+            "equality",
+            "indices",
+            "duplicate"
+          ],
+          "kind": "lecture",
+          "outlinePartId": "part_1",
+          "title": "Binary search boundaries",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z"
+        },
+        "equality": {
+          "content": "For the upper bound, we need $a_i > 4$. When the middle value is 4, we can rule out that position and everything to its left.\n\n### Follow the two matches\n\nIndices 2 and 3 both hold 4. Neither value passes the strict test. The first value that does is 9, at index 4. [S2:p2]\n\nFor the lower bound, a match at index 2 qualifies. We still need to check whether an earlier index also qualifies.",
+          "status": "ready",
+          "citations": [
+            {
+              "tag": "S2:p2",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "Binary search practice",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 2,
+              "heading": "Question 1",
+              "snippet": "Use the sorted array below. Indices start at zero."
+            }
+          ],
+          "turns": [
+            {
+              "content": "No value in this array is greater than 9. For the upper bound, return the array length, **5**, as specified in the notes. The last valid index is 4, so trying to read the element at index 5 would go out of bounds. [S2:p1]",
+              "status": "ready",
+              "citations": [
+                {
+                  "tag": "S2:p1",
+                  "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+                  "sourceIndex": 2,
+                  "sourceTitle": "Binary search practice",
+                  "sourceKind": "file",
+                  "sourceOrigin": "practice.pdf",
+                  "pageNum": 1,
+                  "heading": "Binary search",
+                  "snippet": "Keep a match in the search."
+                }
+              ],
+              "id": "t1",
+              "question": "What if the target is 9?",
+              "createdAt": "2026-12-16T03:16:19.688Z",
+              "updatedAt": "2026-12-16T03:16:19.688Z"
+            },
+            {
+              "content": "Yes. Start with $[0,n)$ in both cases. Only the test for moving right changes. For the lower bound, move right when $a_m < x$. For the upper bound, move right when $a_m \\le x$. In either search, set the right endpoint to $m$ if the test fails.",
+              "status": "ready",
+              "id": "t2",
+              "question": "Can I use the same loop for both searches?",
+              "createdAt": "2026-12-16T03:16:19.688Z",
+              "updatedAt": "2026-12-16T03:16:19.688Z"
+            }
+          ],
+          "id": "equality",
+          "parentId": "bounds",
+          "childrenIds": [
+            "interval"
+          ],
+          "kind": "leaf",
+          "title": "Which way do we go on a match?",
+          "question": "Which way do we go on a match?",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "Skip both 4s and look to the right",
+            "prefix": "",
+            "suffix": ""
+          }
+        },
+        "interval": {
+          "content": "A result of $n$ marks the insertion point just past the last element. Before reading the element at the returned index $i$, check that $i < n$.",
+          "status": "ready",
+          "turns": [],
+          "id": "interval",
+          "parentId": "equality",
+          "childrenIds": [],
+          "kind": "leaf",
+          "title": "Why return the length?",
+          "question": "Why return the length?",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "at index 4",
+            "prefix": "",
+            "suffix": ""
+          }
+        },
+        "indices": {
+          "content": "Number the five entries from left to right, starting with 0. Their indices are 0, 1, 2, 3, and 4. The last entry holds 9, so report its index, **4**.",
+          "status": "ready",
+          "turns": [],
+          "id": "indices",
+          "parentId": "bounds",
+          "childrenIds": [],
+          "kind": "leaf",
+          "title": "Should I give the index or the value?",
+          "question": "Should I give the index or the value?",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "Indices start at zero",
+            "prefix": "",
+            "suffix": ""
+          }
+        },
+        "duplicate": {
+          "content": "Suppose you find a 4 at index 3. Keep 3 as a possible answer and search to its left. Index 2 also holds 4, and every earlier value is smaller. The lower bound is **2**.",
+          "status": "ready",
+          "turns": [],
+          "id": "duplicate",
+          "parentId": "bounds",
+          "childrenIds": [],
+          "kind": "leaf",
+          "title": "How do I find the first match?",
+          "question": "How do I find the first match?",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z",
+          "anchor": {
+            "quote": "Keep index 2 as a candidate",
+            "prefix": "",
+            "suffix": ""
+          }
+        }
+      },
+      "outline": {
+        "review": {
+          "scopeSourceIds": [
+            "src_751187183f034f18962869cc80d7c6c4"
+          ],
+          "excluded": [
+            "Deletion in red-black trees"
+          ],
+          "methods": [
+            {
+              "questions": [
+                {
+                  "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+                  "label": "Question 1",
+                  "pageNum": 2
+                }
+              ],
+              "name": "Binary search boundaries",
+              "scope": [
+                "How equality affects lower and upper bounds"
+              ],
+              "queries": [
+                "binary search",
+                "Question 1"
+              ],
+              "sourceIds": [
+                "src_5cf677275bb84236a709edcd9fbd7830"
+              ]
+            }
+          ]
+        },
+        "parts": [
+          {
+            "id": "part_1",
+            "index": 1,
+            "title": "Binary search boundaries",
+            "goal": "Find both indices in Question 1 and explain what happens when the middle value equals the target.",
+            "nodeId": "bounds"
+          }
+        ],
+        "createdAt": "2026-12-16T03:16:19.688Z"
+      }
+    },
+    {
+      "id": "ch_97e6ea5e65",
+      "index": 2,
+      "title": "Search intervals and termination",
+      "summary": "Trace the last step of a binary search and see why the loop always stops.",
+      "keyConcepts": [
+        "Shrinking the search interval"
+      ],
+      "status": "ready",
+      "rootNodeId": "half",
+      "updatedAt": "2026-12-16T03:16:19.688Z",
+      "sourceRefs": [
+        "src_751187183f034f18962869cc80d7c6c4",
+        "src_5cf677275bb84236a709edcd9fbd7830"
+      ],
+      "nodes": {
+        "half": {
+          "content": "### Rule out at least one position per step\n\n**Set up the interval**  \nThe half-open interval $[l,r)$ includes $l$ and excludes $r$. Start with $l=0$ and $r=n$. Stop when $l=r$ and return $l$. [S2:p1]\n\n**Update the endpoints**  \nWhile $l < r$, take the midpoint $m=\\lfloor(l+r)/2\\rfloor$. If the value at $m$ is too small, set $l=m+1$. Otherwise, set $r=m$. The index $m$ can still be the final answer, but we only need to search earlier positions.\n\n**Try the last step**  \nThe interval $[2,3)$ contains just index 2, so $m=2$. Moving left gives $[2,2)$ and moving right gives $[3,3)$. Either way, the interval is empty and the loop stops.\n\n**Watch for an infinite loop**  \nIf you write $l=m$ when the value is too small, the interval stays at $[2,3)$. The next step checks the same element again.",
+          "status": "ready",
+          "citations": [
+            {
+              "tag": "S2:p1",
+              "sourceId": "src_5cf677275bb84236a709edcd9fbd7830",
+              "sourceIndex": 2,
+              "sourceTitle": "Binary search practice",
+              "sourceKind": "file",
+              "sourceOrigin": "practice.pdf",
+              "pageNum": 1,
+              "heading": "Binary search",
+              "snippet": "Keep a match in the search."
+            }
+          ],
+          "id": "half",
+          "parentId": null,
+          "childrenIds": [],
+          "kind": "lecture",
+          "outlinePartId": "part_1",
+          "title": "Search intervals and termination",
+          "createdAt": "2026-12-16T03:16:19.688Z",
+          "updatedAt": "2026-12-16T03:16:19.688Z"
+        }
+      },
+      "outline": {
+        "review": {
+          "scopeSourceIds": [
+            "src_751187183f034f18962869cc80d7c6c4"
+          ],
+          "excluded": [
+            "Deletion in red-black trees"
+          ],
+          "methods": [
+            {
+              "name": "Shrinking the search interval",
+              "scope": [
+                "Half-open intervals and the stopping condition"
+              ],
+              "queries": [
+                "search interval"
+              ],
+              "sourceIds": [
+                "src_5cf677275bb84236a709edcd9fbd7830"
+              ]
+            }
+          ]
+        },
+        "parts": [
+          {
+            "id": "part_1",
+            "index": 1,
+            "title": "Search intervals and termination",
+            "goal": "Show that each update shortens the interval, even when only one element remains.",
+            "nodeId": "half"
+          }
+        ],
+        "createdAt": "2026-12-16T03:16:19.688Z"
+      }
+    }
+  ],
+  "backupVersion": 1,
+  "quizAttempts": [],
+  "reviewCards": []
+}

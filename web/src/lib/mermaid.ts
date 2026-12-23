@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { t, uiLanguage } from './language';
 import type { ThemeId } from '../types';
 import katex from 'katex';
 import { mathOptions } from './cardMath';
@@ -117,8 +118,12 @@ export function readCurrentTheme(): ThemeId {
   return 'folio';
 }
 
+function diagramKey(code: string, theme: ThemeId) {
+  return `${theme}\0${uiLanguage()}\0${code.trim()}`;
+}
+
 export function getCachedMermaidSvg(code: string, theme: ThemeId): string | null {
-  return svgCache.get(`${theme}\0${code.trim()}`) ?? null;
+  return svgCache.get(diagramKey(code, theme)) ?? null;
 }
 
 export class MermaidChunkStaleError extends Error {
@@ -134,7 +139,7 @@ export class MermaidChunkStaleError extends Error {
  * - Full-width arrows (——>, —>) -> -->
  * - Full-width pipe edge labels (｜是｜) -> |是|
  */
-function sanitizeMermaidCode(raw: string): string {
+function sanitizeMermaidCode(raw: string, imageLabel: string): string {
   return raw
     .trim()
     .replace(/\r\n?/g, '\n')
@@ -144,7 +149,7 @@ function sanitizeMermaidCode(raw: string): string {
     .replace(/([{,\n]\s*["']?img["']?\s*:\s*)(?:"[^"]*"|'[^']*'|[^,}\n]+)/gi, '$1""')
     .replace(/<(?:img|image|source)\b[^>]*>/gi, tag => {
       const alt = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-      return (alt?.[1] ?? alt?.[2] ?? alt?.[3] ?? '图片').replace(/[<>"']/g, '');
+      return (alt?.[1] ?? alt?.[2] ?? alt?.[3] ?? imageLabel).replace(/[<>"']/g, '');
     })
     .replace(/[—–]{2,}>/g, '-->')
     .replace(/—>/g, '-->')
@@ -156,7 +161,7 @@ function sanitizeMermaidCode(raw: string): string {
 
 // Mermaid 内置的 KaTeX 不接收排版上限。先生成受限的 MathML，时序图用空公式
 // 标记让 Mermaid 按数学标签测量消息，否则它会把 MathML 当作普通文本。
-function renderDiagramMath(source: string) {
+function renderDiagramMath(source: string, mathError: string) {
   const marker = /^\s*sequenceDiagram\b/m.test(source) ? '$$$$' : '';
   return source.replace(/\$\$(.*?)\$\$/g, (_, expr: string) => {
     try {
@@ -164,7 +169,7 @@ function renderDiagramMath(source: string) {
       return marker + math.replace(/<annotation.*?<\/annotation>/g, '').replaceAll('"', "'");
     } catch {
       // 原文留在源码视图，避免把错误表达式当成标签或交给 Mermaid 再排版。
-      return '公式有误';
+      return mathError;
     }
   });
 }
@@ -882,16 +887,19 @@ function renderInFrame(script: string, code: string, theme: ThemeId): Promise<st
 
 export function renderMermaidSvg(code: string, theme: ThemeId): Promise<string> {
   const trimmed = code.trim();
-  const key = `${theme}\0${trimmed}`;
+  const key = diagramKey(trimmed, theme);
   const cached = svgCache.get(key);
   if (cached) return Promise.resolve(cached);
 
+  // A queued render can start after the reader switches languages.
+  const imageLabel = t('图片', 'Image');
+  const mathError = t('公式有误', 'Invalid formula');
   const task = renderQueue.then(async () => {
     const again = svgCache.get(key);
     if (again) return again;
     const {default: script} = await import('mermaid/dist/mermaid.min.js?raw')
       .catch(() => { throw new MermaidChunkStaleError(); });
-    const normalized = renderDiagramMath(sanitizeMermaidCode(trimmed));
+    const normalized = renderDiagramMath(sanitizeMermaidCode(trimmed, imageLabel), mathError);
     let svg: string;
     try {
       svg = await renderInFrame(script, normalized, theme);

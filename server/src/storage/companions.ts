@@ -2,11 +2,13 @@ import { CompanionError } from '../shared/companion.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CompanionEntry, CompanionPoint, CompanionProject, CompanionState } from '../shared/companion.js';
+import { isLanguage, languageOf, studyText, type Language } from '../shared/language.js';
 
 function project(row: Record<string, unknown>): CompanionProject {
   return {
     id: String(row.id),
     title: String(row.title),
+    explanationLanguage: isLanguage(row.explanation_language) ? row.explanation_language : 'zh-CN',
     updatedAt: String(row.updated_at),
     links: JSON.parse(String(row.links)),
   };
@@ -28,10 +30,17 @@ export class Companions {
   list() {
     return this.db.prepare('SELECT * FROM companion_projects ORDER BY updated_at DESC').all().map(project);
   }
-  find(id: string) {
+  find(id: string, expectedLanguage?: Language) {
     const found = this.db.prepare('SELECT * FROM companion_projects WHERE id=?').get(id);
-    if (!found) throw new CompanionError('找不到伴学项目，请刷新列表。');
-    return project(found);
+    if (!found) throw new CompanionError('找不到伴学项目，请刷新列表。', 'Project not found. Refresh the list.');
+    const value = project(found);
+    if (expectedLanguage && expectedLanguage !== value.explanationLanguage)
+      throw new CompanionError('项目讲解语言已更改，请刷新后再试。', 'The project language changed. Refresh and try again.');
+    return value;
+  }
+  setLanguage(id: string, language: Language) {
+    this.db.prepare('UPDATE companion_projects SET explanation_language=? WHERE id=?').run(language, id);
+    return this.find(id);
   }
   entries(id: string) {
     return this.db
@@ -50,14 +59,17 @@ export class Companions {
     point: CompanionPoint | null,
     link?: CompanionProject['links'][number],
     after?: string,
+    explanationLanguage?: Language,
   ) {
-    // Check existence again after the model call, so deletion wins over a late reply.
+    // A late reply must not recreate a deleted project or override a language change.
     const now = new Date().toISOString();
+    const date = now.slice(0, 10);
     const value: CompanionProject = id
-      ? this.find(id)
+      ? this.find(id, explanationLanguage)
       : {
           id: randomUUID(),
-          title: title || point?.title || '伴学项目 ' + now.slice(0, 10),
+          title: title || point?.title || studyText({ explanationLanguage }, `伴学项目 ${date}`, `Project ${date}`),
+          explanationLanguage: languageOf({ explanationLanguage }),
           links: [],
           updatedAt: now,
         };
@@ -77,10 +89,10 @@ export class Companions {
     try {
       this.db
         .prepare(
-          `INSERT INTO companion_projects(id,title,links,updated_at) VALUES (?,?,?,?)
+          `INSERT INTO companion_projects(id,title,links,updated_at,explanation_language) VALUES (?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET links=excluded.links, updated_at=excluded.updated_at`,
         )
-        .run(value.id, value.title, JSON.stringify(value.links), now);
+        .run(value.id, value.title, JSON.stringify(value.links), now, languageOf(value));
       if (!old)
         this.db
           .prepare('INSERT INTO companion_entries(id,project_id,created_at,fingerprint,insight) VALUES (?,?,?,?,?)')
@@ -94,7 +106,7 @@ export class Companions {
   }
   getEntry(id: string, itemId: string) {
     const row = this.db.prepare('SELECT * FROM companion_entries WHERE project_id=? AND id=?').get(id, itemId);
-    if (!row || !row.insight) throw new CompanionError('找不到这条伴学记录。');
+    if (!row || !row.insight) throw new CompanionError('找不到这条伴学记录。', 'This explanation could not be found.');
     return entry(row);
   }
   setState(id: string, itemId: string, state: CompanionState) {

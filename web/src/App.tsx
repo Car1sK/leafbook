@@ -7,8 +7,10 @@ import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { ReviewSessionModal } from './components/ReviewSessionModal';
 import { UpdateNotice, useAppUpdates } from './components/Updates';
 import { SettingsDrawer } from './components/SettingsDrawer';
-import { api } from './lib/api';
-import { CHATGPT_LIMIT_MESSAGE, hasModelConfig, needsLocalModel } from '../../server/src/shared/model-connection';
+import { api, ApiError } from './lib/api';
+import { InterfaceLanguage } from './components/LanguageControls';
+import { t, useLanguage } from './lib/language';
+import { isPlanLimit, hasModelConfig, needsLocalModel } from '../../server/src/shared/model-connection';
 import {
   THEME_OPTIONS,
   type Book,
@@ -62,30 +64,31 @@ function positionReaderToast(toast: HTMLElement) {
 }
 
 function getConnectionStatus(settings: PublicSettingsResponse | null): { connected: boolean; label: string; detail: string } {
-  if (!settings) return { connected: true, label: '', detail: 'AI 连接设置' };
+  if (!settings) return { connected: true, label: '', detail: t('AI 连接设置', 'Connection settings') };
   if (needsLocalModel(settings)) {
-    return { connected: false, label: '未配置', detail: '点击配置本机 Ollama，已保存的内容可离线阅读' };
+    return { connected: false, label: t('未配置', 'Set up AI'), detail: t('点击配置本机 Ollama，已保存的内容可离线阅读', 'Set up local Ollama. Saved lessons are available offline.') };
   }
   if (settings.providerMode === 'chatgpt') {
     const { session, selectedModel } = settings.chatgpt;
     if (session.status === 'connected' && session.sharing) {
-      return { connected: true, label: '', detail: `已连接 ChatGPT · ${selectedModel || '就绪'}` };
+      return { connected: true, label: '', detail: t(`已连接 ChatGPT · ${selectedModel || '就绪'}`, `Connected to ChatGPT · ${selectedModel || 'Ready'}`) };
     }
     if (session.status === 'connected' && !session.sharing) {
-      return { connected: false, label: '未开启共享', detail: '已登录 ChatGPT，但未开启额度共享' };
+      return { connected: false, label: t('未开启共享', 'Sharing off'), detail: t('已登录 ChatGPT，但未开启额度共享', 'Signed in to ChatGPT. Usage sharing is off.') };
     }
-    return { connected: false, label: '未登录', detail: '点击登录 ChatGPT、配置 API Key 或启用本机 Ollama' };
+    return { connected: false, label: t('未登录', 'Sign in'), detail: t('点击登录 ChatGPT、配置 API Key 或启用本机 Ollama', 'Sign in to ChatGPT, add an API key or use local Ollama.') };
   }
   if (settings.apiKey.needsActivation) {
-    return { connected: false, label: '未启用', detail: '请核对并启用已保存的模型服务' };
+    return { connected: false, label: t('未启用', 'Inactive'), detail: t('请核对并启用已保存的模型服务', 'Check and enable your saved model.') };
   }
   if (hasModelConfig(settings.apiKey)) {
-    return { connected: true, label: '', detail: `已启用 ${settings.apiKey.localOllama ? '本机 Ollama' : 'API'} · ${settings.apiKey.model}` };
+    return { connected: true, label: '', detail: `${t('已启用 ', '')}${settings.apiKey.localOllama ? t('本机 Ollama', 'Local Ollama') : 'API'} · ${settings.apiKey.model}` };
   }
-  return { connected: false, label: '未配置', detail: '点击配置 API Key、本机 Ollama 或 ChatGPT 登录' };
+  return { connected: false, label: t('未配置', 'Set up AI'), detail: t('点击配置 API Key、本机 Ollama 或 ChatGPT 登录', 'Set up an API key, local Ollama or ChatGPT.') };
 }
 
 export function App() {
+  useLanguage();
   const [theme, setTheme] = useState<ThemeId>(readInitialTheme);
   const [settings, setSettings] = useState<PublicSettingsResponse | null>(null);
   const [books, setBooks] = useState<BookSummary[]>([]);
@@ -108,13 +111,13 @@ export function App() {
   } | null>(null);
   const [jumpTarget, setJumpTarget] = useState<{ chapterId: string; nodeId?: string; nonce: number } | null>(null);
   const [headerTitle, setHeaderTitle] = useState('');
-  const [notice, setNotice] = useState<{ message: string } | null>(null);
+  const [notice, setNotice] = useState<{ message: string; code?: string } | null>(null);
   const toast = notice?.message;
   const toastRef = useRef<HTMLDivElement>(null);
   const conn = getConnectionStatus(settings);
   const updates = useAppUpdates();
-  const usageLink = toast?.includes(CHATGPT_LIMIT_MESSAGE) && settings?.chatgpt.usageUrl;
-  const showSettingsAction = toast && !conn.connected && /连接模型|密钥|API Key|账号登录|模型服务|配置模型/.test(toast);
+  const usageLink = isPlanLimit(toast, notice?.code) && settings?.chatgpt.usageUrl;
+  const showSettingsAction = toast && !conn.connected && notice?.code === 'model_required';
   const toastDuration = usageLink ? 10000 : showSettingsAction ? 8000 : 3800;
 
   const reviewRequest = useRef(0);
@@ -134,7 +137,7 @@ export function App() {
     }
   }, []);
 
-  const showToast = useCallback((message: string) => setNotice({ message }), []);
+  const showToast = useCallback((message: string, code?: string) => setNotice({ message, code }), []);
   const openSettings = () => {
     if (showSettingsAction) setNotice(null);
     setSettingsOpen(true);
@@ -189,7 +192,7 @@ export function App() {
       const res = await api.listBooks();
       setBooks(res.books);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '读取书架失败。');
+      showToast(error instanceof Error ? error.message : t('读取书架失败。', 'Could not load the bookshelf.'), error instanceof ApiError ? error.code : undefined);
     } finally {
       setBooksLoading(false);
     }
@@ -251,7 +254,7 @@ export function App() {
       setJumpTarget(target ? { ...target, nonce: Date.now() } : null);
       window.history.replaceState(null, '', `#/book/${encodeURIComponent(bookId)}`);
     } catch (error) {
-      if (request === navigation.current) showToast(error instanceof Error ? error.message : '打开书本失败。');
+      if (request === navigation.current) showToast(error instanceof Error ? error.message : t('打开书本失败。', 'Could not open the book.'));
     }
   }
 
@@ -297,8 +300,8 @@ export function App() {
               <button
                 type="button"
                 className="icon-btn"
-                title={sidebarOpen ? '收起目录' : '展开目录'}
-                aria-label={sidebarOpen ? '收起目录' : '展开目录'}
+                title={sidebarOpen ? t('收起目录', 'Hide contents') : t('展开目录', 'Show contents')}
+                aria-label={sidebarOpen ? t('收起目录', 'Hide contents') : t('展开目录', 'Show contents')}
                 onClick={() => setSidebarOpen((v) => !v)}
               >
                 <PanelLeft size={17} />
@@ -308,7 +311,7 @@ export function App() {
               </span>
             </>
           ) : (
-            <button type="button" className="topbar__brand" title="刷新书架" onClick={() => void loadBooks()}>
+            <button type="button" className="topbar__brand" title={t('刷新书架', 'Reload bookshelf')} onClick={() => void loadBooks()}>
               <BookMarked size={17} style={{ color: 'var(--accent)' }} />
               <span>LeafBook</span>
             </button>
@@ -320,11 +323,11 @@ export function App() {
             type="button"
             className="topbar__search-btn"
             onClick={() => setSearchOpen(true)}
-            title="全局全文搜索 (Ctrl+K)"
-            aria-label="全局全文搜索"
+            title={t('全局全文搜索 (Ctrl+K)', 'Search all books (Ctrl+K)')}
+            aria-label={t('全局全文搜索', 'Search all books')}
           >
             <Search size={13} />
-            <span>搜索</span>
+            <span>{t('搜索', 'Search')}</span>
             <kbd>Ctrl K</kbd>
           </button>
 
@@ -333,48 +336,48 @@ export function App() {
               type="button"
               className="topbar__review-btn"
               onClick={() => setReviewOpen(true)}
-              title={`今日待复习 ${reviewInfo.dueToday} 题`}
+              title={t(`今日待复习 ${reviewInfo.dueToday} 题`, `${reviewInfo.dueToday} due today`)}
             >
               <Flame size={13} />
-              <span>复习 {reviewInfo.dueToday}</span>
+              <span>{t('复习', 'Review')} {reviewInfo.dueToday}</span>
             </button>
           )}
 
           {activeBook && (
-            <nav className="mode-tabs" aria-label="视图切换">
+            <nav className="mode-tabs" aria-label={t('视图切换', 'Reading layout')}>
               <button
                 type="button"
                 className={`mode-tab split-only-btn${layoutMode === 'split' ? ' is-active' : ''}`}
                 onClick={() => setLayoutMode('split')}
               >
-                分栏
+                {t('分栏', 'Split')}
               </button>
               <button
                 type="button"
                 className={`mode-tab${layoutMode === 'read' ? ' is-active' : ''}`}
                 onClick={() => setLayoutMode('read')}
               >
-                阅读
+                {t('阅读', 'Read')}
               </button>
               <button
                 type="button"
                 className={`mode-tab${layoutMode === 'mindmap' ? ' is-active' : ''}`}
                 onClick={() => setLayoutMode('mindmap')}
               >
-                导图
+                {t('导图', 'Map')}
               </button>
             </nav>
           )}
 
           {/* Minimal 3-Dot Theme Switcher (Default: folio · 暖白) */}
-          <div className="theme-dots" role="group" aria-label="切换外观主题">
+          <div className="theme-dots" role="group" aria-label={t('切换外观主题', 'Change theme')}>
             {THEME_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 className={`theme-dot-btn${theme === opt.id ? ' is-active' : ''}`}
-                title={`${opt.name}：${opt.desc}`}
-                aria-label={`切换至${opt.name}`}
+                title={`${opt.name}${t('：', ': ')}${opt.desc}`}
+                aria-label={`${t('切换至', 'Switch to ')}${opt.name}`}
                 aria-pressed={theme === opt.id}
                 onClick={() => handleThemeChange(opt.id)}
               >
@@ -388,6 +391,7 @@ export function App() {
 
           <span className="topbar__divider" aria-hidden="true" />
 
+          <InterfaceLanguage compact />
           <UpdateNotice updates={updates} onOpen={openSettings} />
 
           {/* Quiet AI Settings & Connection Indicator (icon + status badge when healthy; expands warning text when unconfigured) */}
@@ -473,12 +477,12 @@ export function App() {
         <div ref={toastRef} className={activeBook ? 'toast toast--reader' : 'toast'} role="status" aria-live="polite">
           {usageLink ? (
             <span>
-              {toast.replace(CHATGPT_LIMIT_MESSAGE, 'ChatGPT 共享额度已用完。')}
-              <a href={usageLink} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', whiteSpace: 'nowrap' }}>管理套餐额度</a>
+              {t('ChatGPT 共享额度已用完。', 'ChatGPT usage limit reached. ')}
+              <a href={usageLink} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', whiteSpace: 'nowrap' }}>{t('管理套餐额度', 'Manage limits')}</a>
             </span>
           ) : <span>{toast}</span>}
           {showSettingsAction && (
-            <button type="button" className="toast-settings" onClick={openSettings}>打开设置</button>
+            <button type="button" className="toast-settings" onClick={openSettings}>{t('打开设置', 'Open settings')}</button>
           )}
         </div>
       )}

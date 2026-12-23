@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   Check,
@@ -66,55 +67,52 @@ export const MermaidCard = memo(function MermaidCard({
   codeText: string;
   deferRender?: boolean;
 }) {
+  const language = useLanguage();
   const theme = useLiveTheme();
   const [svg, setSvg] = useState<string | null>(() =>
     deferRender ? null : getCachedMermaidSvg(codeText, theme),
   );
-  const [error, setError] = useState<string | null>(null);
-  const [chunkStale, setChunkStale] = useState(false);
+  const [failure, setFailure] = useState<'stale' | 'parse' | 'display' | null>(null);
+  const error = failure === 'stale'
+    ? t('页面脚本已过期，刷新页面即可正常显示此图。', 'The diagram viewer is out of date. Reload the page to see this diagram.')
+    : failure === 'parse'
+      ? t('示意图语法暂未能解析，已保留原始定义', 'Couldn’t parse the diagram. The source is shown below.')
+      : failure === 'display'
+        ? t('示意图暂时无法显示，已保留原始定义', 'Couldn’t display the diagram. The source is shown below.')
+        : null;
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (deferRender) {
-      setError(null);
-      setChunkStale(false);
+      setFailure(null);
       return;
     }
     const cached = getCachedMermaidSvg(codeText, theme);
     if (cached) {
       setSvg(cached);
-      setError(null);
-      setChunkStale(false);
+      setFailure(null);
       return;
     }
     let cancelled = false;
-    setError(null);
-    setChunkStale(false);
+    setFailure(null);
     void renderMermaidSvg(codeText, theme)
       .then((rendered) => {
         if (!cancelled) {
           setSvg(rendered);
-          setError(null);
-          setChunkStale(false);
+          setFailure(null);
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
           setSvg(null);
-          if (err instanceof MermaidChunkStaleError) {
-            setChunkStale(true);
-            setError('页面脚本已过期，刷新页面即可正常显示此图。');
-          } else {
-            setChunkStale(false);
-            setError('示意图语法暂未能解析，已保留原始定义');
-          }
+          setFailure(err instanceof MermaidChunkStaleError ? 'stale' : 'parse');
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [codeText, theme, deferRender]);
+  }, [codeText, theme, deferRender, language]);
 
   async function handleCopy() {
     try {
@@ -128,10 +126,10 @@ export const MermaidCard = memo(function MermaidCard({
 
   if (deferRender) {
     return (
-      <div className="study-card study-card--skeleton" aria-label="正在绘制结构示意图">
+      <div className="study-card study-card--skeleton" aria-label={t('正在绘制结构示意图', 'Drawing diagram')}>
         <div className="study-card__head">
           <span className="study-card__label">
-            <Workflow size={13} /> 正在绘制结构示意图…
+            <Workflow size={13} /> {t('正在绘制结构示意图…', 'Drawing diagram…')}
           </span>
         </div>
         <div className="skeleton-lines" style={{ marginTop: 10 }}>
@@ -146,18 +144,18 @@ export const MermaidCard = memo(function MermaidCard({
     <figure className="study-card study-card--diagram">
       <div className="study-card__head">
         <span className="study-card__label">
-          <Workflow size={13} /> 结构示意图
+          <Workflow size={13} /> {t('结构示意图', 'Diagram')}
         </span>
         <div className="study-card__tools">
-          {chunkStale && (
+          {failure === 'stale' && (
             <button
               type="button"
               className="study-card__tool-btn"
               onClick={() => window.location.reload()}
-              title="刷新页面加载最新版渲染脚本"
+              title={t('刷新页面加载最新版渲染脚本', 'Reload the page to update the diagram viewer')}
             >
               <RotateCcw size={12} />
-              <span>刷新页面</span>
+              <span>{t('刷新页面', 'Reload')}</span>
             </button>
           )}
           {!error && (
@@ -165,20 +163,20 @@ export const MermaidCard = memo(function MermaidCard({
               type="button"
               className="study-card__tool-btn"
               onClick={() => setShowSource((v) => !v)}
-              title={showSource ? '查看示意图' : '查看 Mermaid 源码'}
+              title={showSource ? t('查看示意图', 'View diagram') : t('查看 Mermaid 源码', 'View Mermaid source')}
             >
               <Code2 size={12} />
-              <span>{showSource ? '看图' : '源码'}</span>
+              <span>{showSource ? t('看图', 'Diagram') : t('源码', 'Source')}</span>
             </button>
           )}
           <button
             type="button"
             className="study-card__tool-btn"
             onClick={() => void handleCopy()}
-            title="复制 Mermaid 源码"
+            title={t('复制 Mermaid 源码', 'Copy Mermaid source')}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? '已复制' : '复制'}</span>
+            <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
           </button>
         </div>
       </div>
@@ -193,8 +191,8 @@ export const MermaidCard = memo(function MermaidCard({
       ) : svg ? (
         <div className="study-diagram__canvas">
           {/* 图片模式不会把图中的链接、样式或脚本挂到阅读页。 */}
-          <img alt="结构示意图" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`}
-            onError={() => setError('示意图暂时无法显示，已保留原始定义')} />
+          <img alt={t('结构示意图', 'Diagram')} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`}
+            onError={() => setFailure('display')} />
         </div>
       ) : (
         <div className="skeleton-lines" style={{ padding: '14px 4px' }}>
@@ -217,9 +215,30 @@ interface QuizCardProps {
 
 type AnswerState =
   | { status: 'saving' | 'saved'; selected: number; reviewSkipped?: boolean }
-  | { status: 'failed'; selected: number; message: string };
+  | { status: 'failed'; selected: number; message?: string };
+
+// These fixed checks also form part of the stored quiz identity. Localize only the display.
+function quizCheckMessage(reason: string) {
+  switch (reason) {
+    case '标出的答案与选项内容不一致。': return t(reason, 'The answer key and option text disagree.');
+    case '题目含空白或重复选项。': return t(reason, 'Some options are blank or duplicated.');
+    case '相同题目给出了不同的正确选项。': return t(reason, 'The same question has different answer keys.');
+    case '答案缺少对应的选项字母或原文。': return t(reason, 'The answer is missing its option letter or text.');
+    case '旧题未经独立核对。': return t(reason, 'This older question hasn’t been independently checked.');
+    case '未收到有效的核验结果。': return t(reason, 'No valid verification result was returned.');
+    case '未能确定唯一答案。': return t(reason, 'Couldn’t identify a single correct answer.');
+    case '两次作答不一致，复核未能确认原答案。': return t(reason, 'The solutions disagree. A second check couldn’t confirm the original answer.');
+  }
+  const choice = /^解析选了 ([A-H])，题目标注的答案是 ([A-H])$/.exec(reason);
+  if (choice) return t(reason, `The explanation picks ${choice[1]}, but the answer key gives ${choice[2]}.`);
+  const calculation = /^([-+.×÷\d]+) 的结果应为 ([-+.\de]+)，文中写成了 ([-.\d]+)$/.exec(reason);
+  if (calculation) return t(reason, `${calculation[1]} equals ${calculation[2]}. The text gives ${calculation[3]}.`);
+  const review = /^复核选择了 ([A-H])。([\s\S]*)$/.exec(reason);
+  return review ? t(reason, `The second check chose ${review[1]}. ${review[2]}`) : reason;
+}
 
 export const QuizCard = memo(function QuizCard(props: QuizCardProps) {
+  useLanguage();
   // Keep the current question in view when just its answer or text changes.
   const [activeIdx, setActiveIdx] = useState(0);
   const { bookId, chapterId, nodeId, turnId, version } = props.quizContext ?? {};
@@ -244,7 +263,6 @@ function QuizQuestions({
     const entries = deferRender ? [] : parseQuizPayload(rawJson);
     const items = entries.flatMap(({ item }) => item ? [{
       ...item,
-      explanation: item.explanation || '正确答案如上所示。',
       ...quizIdentity(item, quizContext?.quality?.quizzes),
     }] : []);
     return { items, unparsed: entries.filter(entry => !entry.item).map(entry => entry.raw) };
@@ -282,10 +300,10 @@ function QuizQuestions({
           explanation: current.explanation,
           concept: quizContext.nodeTitle,
         });
-        if (!result?.attempt?.id) throw new Error('未收到保存确认。');
+        if (!result?.attempt?.id) throw new Error(t('未收到保存确认。', 'Save not confirmed.'));
         reviewSkipped = !!result.attempt.reviewSkipped;
       } catch (error) {
-        update({ status: 'failed', selected, message: error instanceof ApiError ? error.message : '请检查本地服务后重试。' });
+        update({ status: 'failed', selected, message: error instanceof ApiError ? error.message : undefined });
         return;
       }
     }
@@ -295,10 +313,10 @@ function QuizQuestions({
 
   if (deferRender) {
     return (
-      <div className="study-card study-card--skeleton" aria-label="正在生成随堂小测">
+      <div className="study-card study-card--skeleton" aria-label={t('正在生成随堂小测', 'Creating quiz')}>
         <div className="study-card__head">
           <span className="study-card__label">
-            <HelpCircle size={13} /> 正在准备随堂小测…
+            <HelpCircle size={13} /> {t('正在准备随堂小测…', 'Preparing quiz…')}
           </span>
         </div>
         <div className="skeleton-lines" style={{ marginTop: 10 }}>
@@ -328,13 +346,16 @@ function QuizQuestions({
   const corrected = !!history && history.correctIndex !== current.answerIndex;
   const correctIndex = history?.correctIndex ?? current.answerIndex;
   const isCorrect = history?.isCorrect ?? (answered && chosen === correctIndex);
-  const conflict = current.conflict ?? quizConflict(current) ?? (current.check?.status === 'conflict' ? current.check.reason || '两份解答不一致。' : undefined);
+  const conflict = current.conflict ?? quizConflict(current) ?? (current.check?.status === 'conflict'
+    ? current.check.reason || t('两份解答不一致。', 'The two solutions disagree.')
+    : undefined);
+  const correctLetter = String.fromCharCode(65 + correctIndex);
 
   return (
-    <div className="study-card study-card--quiz" role="region" aria-label="随堂互动小测">
+    <div className="study-card study-card--quiz" role="region" aria-label={t('随堂互动小测', 'Interactive quiz')}>
       <div className="study-card__head">
         <span className="study-card__label">
-          <HelpCircle size={13} /> 随堂小测{items.length > 1 ? ` · ${safeIdx + 1} / ${items.length}` : ''}
+          <HelpCircle size={13} /> {t('随堂小测', 'Quiz')}{items.length > 1 ? ` · ${safeIdx + 1} / ${items.length}` : ''}
         </span>
         <div className="study-card__tools">
           {current.hint && !answered && (
@@ -344,7 +365,7 @@ function QuizQuestions({
               onClick={() => setHintOpenByIdx((prev) => ({ ...prev, [safeIdx]: !prev[safeIdx] }))}
             >
               <Lightbulb size={12} />
-              <span>{hintOpenByIdx[safeIdx] ? '隐藏提示' : '提示'}</span>
+              <span>{hintOpenByIdx[safeIdx] ? t('隐藏提示', 'Hide hint') : t('提示', 'Hint')}</span>
             </button>
           )}
           {answered && (
@@ -354,7 +375,7 @@ function QuizQuestions({
               onClick={() => setAnswers(prev => ({ ...prev, [safeIdx]: null }))}
             >
               <RotateCcw size={12} />
-              <span>重做</span>
+              <span>{t('重做', 'Try again')}</span>
             </button>
           )}
         </div>
@@ -363,13 +384,13 @@ function QuizQuestions({
       <div className="study-quiz__question">{renderInlineCardText(current.question)}</div>
 
       {current.hint && hintOpenByIdx[safeIdx] && !answered && (
-        <div className="study-quiz__hint">提示：{renderInlineCardText(current.hint)}</div>
+        <div className="study-quiz__hint">{t('提示：', 'Hint · ')}{renderInlineCardText(current.hint)}</div>
       )}
 
-      {conflict && <QuizConflictPanel key={current.hash} reason={conflict} item={current} context={quizContext} />}
-      {!conflict && current.check?.status === 'unverified' && <div className="quiz-check-state" role="status" title={current.check.reason}>未完成核验，仍可作答</div>}
-      {!conflict && current.check?.status === 'confirmed' && <div className="quiz-check-state">答案由你确认</div>}
-      {quizContext?.ready === false && <div role="status" className="quiz-check-state">讲解尚未完成，暂不判分</div>}
+      {conflict && <QuizConflictPanel key={current.hash} reason={quizCheckMessage(conflict)} item={current} context={quizContext} />}
+      {!conflict && current.check?.status === 'unverified' && <div className="quiz-check-state" role="status" title={current.check.reason && quizCheckMessage(current.check.reason)}>{t('未完成核验，仍可作答', 'Unverified · You can still answer')}</div>}
+      {!conflict && current.check?.status === 'confirmed' && <div className="quiz-check-state">{t('答案由你确认', 'You confirmed this answer')}</div>}
+      {quizContext?.ready === false && <div role="status" className="quiz-check-state">{t('讲解尚未完成，暂不判分', 'Grading starts when the lesson is complete.')}</div>}
       <div className="study-quiz__options">
         {current.options.map((opt, idx) => {
           const letter = String.fromCharCode(65 + idx);
@@ -399,12 +420,14 @@ function QuizQuestions({
         })}
       </div>
 
-      {saving && <div className="study-quiz__hint" role="status">正在保存作答…</div>}
+      {saving && <div className="study-quiz__hint" role="status">{t('正在保存作答…', 'Saving answer…')}</div>}
       {answer?.status === 'failed' && (
         <div className="inline-alert inline-alert--error" role="alert">
-          <span>作答未保存。{answer.message}</span>
+          <span>{answer.message
+            ? t(`作答未保存。${answer.message}`, `Answer not saved. ${answer.message}`)
+            : t('作答未保存。请检查本地服务后重试。', 'Answer not saved. Check the local service and try again.')}</span>
           <button type="button" className="btn btn--ghost btn--xs" onClick={() => void handleSelectOption(answer.selected)}>
-            <RotateCcw size={12} /> 重试保存
+            <RotateCcw size={12} /> {t('重试保存', 'Retry save')}
           </button>
         </div>
       )}
@@ -413,13 +436,15 @@ function QuizQuestions({
         <div className={`study-quiz__explain${isCorrect ? ' is-correct' : ' is-wrong'}`}>
           <strong>
             {corrected || (history && conflict)
-              ? isCorrect ? '当时答对了' : '当时记录的答案是 ' + String.fromCharCode(65 + correctIndex)
-              : isCorrect ? '答对了' : `正确答案是 ${String.fromCharCode(65 + correctIndex)}`}
+              ? isCorrect ? t('当时答对了', 'Correct at the time') : t(`当时记录的答案是 ${correctLetter}`, `The answer key was ${correctLetter} at the time`)
+              : isCorrect ? t('答对了', 'Correct') : t(`正确答案是 ${correctLetter}`, `The correct answer is ${correctLetter}`)}
             {!isCorrect && quizContext && !quizContext.reviewPaused && answer?.status === 'saved' && !answer.reviewSkipped && (
-              <span className="study-quiz__fsrs-tag"> · 已加入复习</span>
+              <span className="study-quiz__fsrs-tag"> · {t('已加入复习', 'Added to review')}</span>
             )}
           </strong>
-          <p>{corrected || (history && conflict) ? '这里显示的是当时保存的作答记录。' : renderInlineCardText(current.explanation)}</p>
+          <p>{corrected || (history && conflict)
+            ? t('这里显示的是当时保存的作答记录。', 'This is the answer saved at the time.')
+            : renderInlineCardText(current.explanation || t('正确答案如上所示。', 'The correct answer is shown above.'))}</p>
         </div>
       )}
 
@@ -433,14 +458,14 @@ function QuizQuestions({
               disabled={saving}
               onClick={() => setActiveIdx(idx)}
             >
-              第 {idx + 1} 题
+              {t(`第 ${idx + 1} 题`, `Q${idx + 1}`)}
             </button>
           ))}
         </div>
       )}
       {unparsed.length > 0 && (
         <details className="study-quiz__hint">
-          <summary>查看无法判分的原题</summary>
+          <summary>{t('查看无法判分的原题', 'View original ungraded questions')}</summary>
           <pre className="study-diagram__source"><code>{JSON.stringify(unparsed, null, 2)}</code></pre>
         </details>
       )}
@@ -479,7 +504,7 @@ function parseRevealPayload(raw: string): ParsedRevealPayload | null {
       const answer = typeof obj.answer === 'string' ? obj.answer.trim() : '';
       if (title && answer) {
         const prompt = typeof obj.prompt === 'string' && obj.prompt.trim() ? obj.prompt.trim() : undefined;
-        const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : '思考与揭晓';
+        const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : t('思考与揭晓', 'Think and reveal');
         return { label, title, prompt, answer };
       }
     }
@@ -488,10 +513,10 @@ function parseRevealPayload(raw: string): ParsedRevealPayload | null {
     const parts = trimmed.split(/\n---+\n/);
     if (parts.length >= 2) {
       const headLines = parts[0]!.trim().split('\n');
-      const title = headLines[0]?.trim() || '先想一想';
+      const title = headLines[0]?.trim() || t('先想一想', 'Think it through');
       const prompt = headLines.slice(1).join('\n').trim() || undefined;
       const answer = parts.slice(1).join('\n---\n').trim();
-      if (answer) return { label: '思考与揭晓', title, prompt, answer };
+      if (answer) return { label: t('思考与揭晓', 'Think and reveal'), title, prompt, answer };
     }
   }
   return null;
@@ -504,15 +529,16 @@ export const RevealCard = memo(function RevealCard({
   rawText: string;
   deferRender?: boolean;
 }) {
-  const payload = useMemo(() => (deferRender ? null : parseRevealPayload(rawText)), [rawText, deferRender]);
+  const language = useLanguage();
+  const payload = useMemo(() => (deferRender ? null : parseRevealPayload(rawText)), [rawText, deferRender, language]);
   const [revealed, setRevealed] = useState(false);
 
   if (deferRender) {
     return (
-      <div className="study-card study-card--skeleton" aria-label="正在整理思考提示">
+      <div className="study-card study-card--skeleton" aria-label={t('正在整理思考提示', 'Preparing prompt')}>
         <div className="study-card__head">
           <span className="study-card__label">
-            <Lightbulb size={13} /> 正在整理思考提示…
+            <Lightbulb size={13} /> {t('正在整理思考提示…', 'Preparing prompt…')}
           </span>
         </div>
         <div className="skeleton-lines" style={{ marginTop: 10 }}>
@@ -553,7 +579,7 @@ export const RevealCard = memo(function RevealCard({
         onClick={() => setRevealed((v) => !v)}
       >
         {revealed ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <span>{revealed ? '收起解析' : '点击揭晓答案'}</span>
+        <span>{revealed ? t('收起解析', 'Hide explanation') : t('点击揭晓答案', 'Reveal answer')}</span>
       </button>
 
       {revealed && (

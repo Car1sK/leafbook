@@ -1,16 +1,24 @@
+import { t, useLanguage } from '../lib/language';
 import { ChevronDown, ListChecks } from 'lucide-react';
 import type { Book, Chapter } from '../types';
 import '../styles/review-map.css';
+import { hasReviewHeading } from '../../../server/src/shared/review-sections';
 
 export function hasEvidenceGap(content: string) {
-  return /^\*\*材料缺口[：:]?\*\*/m.test(content);
+  return hasReviewHeading(content, 'gap');
 }
 
 export function gapNotice(content: string) {
   if (!hasEvidenceGap(content)) return;
-  if (/^\*\*题目[：:]?\*\*/m.test(content))
-    return { title: '部分内容仍待核对', hint: '已保留其余讲解。可按缺口旁的说明核对原题。' };
-  return { title: '本轮未定位到足够的原文', hint: '请在「原文与源码」核对资料和检索进度，再重试本章。' };
+  if (hasReviewHeading(content, 'question'))
+    return {
+      title: t('部分内容仍待核对', 'Some details need checking'),
+      hint: t('已保留其余讲解。可按缺口旁的说明核对原题。', 'The rest of the explanation is intact. Follow the notes by each gap to check the original question.'),
+    };
+  return {
+    title: t('本轮未定位到足够的原文', 'Not enough source material found'),
+    hint: t('请在「原文与源码」核对资料和检索进度，再重试本章。', 'Check the files and indexing progress in Sources, then try this chapter again.'),
+  };
 }
 
 export function ReviewMap({
@@ -22,6 +30,7 @@ export function ReviewMap({
   current?: string;
   onOpen: (chapter: Chapter) => void;
 }) {
+  useLanguage();
   const chapters = book.chapters.filter(ch => !ch.archived && ch.outline?.review);
   const number = (id: string) => {
     const index = book.sources?.findIndex(s => s.id === id) ?? -1;
@@ -33,22 +42,22 @@ export function ReviewMap({
   const scope = [...new Set(guides.flatMap(g => g.scopeSourceIds))].map(number).filter(Boolean);
   return (
     <div className="review-map">
-      {!!conflicts.size && <div className="review-map__conflict">范围待确认 · {[...conflicts].join('、')}</div>}
+      {!!conflicts.size && <div className="review-map__conflict">{t(`范围待确认 · ${[...conflicts].join('、')}`, `Confirm exam coverage · ${[...conflicts].join(', ')}`)}</div>}
       <details>
         <summary>
           <ListChecks size={14} />
-          考点对照
+          {t('考点对照', 'Exam topics')}
           <ChevronDown size={13} />
         </summary>
         <div className="review-map__items">
           <p>
             {scope.length
-              ? '范围依据 · ' + scope.join('、')
+              ? t(`范围依据 · ${scope.join('、')}`, `Exam scope based on ${scope.join(', ')}`)
               : book.sources?.length
-                ? '按资料和复习目标归纳'
-                : '按复习目标归纳'}
+                ? t('按资料和复习目标归纳', 'Based on your sources and review goals')
+                : t('按复习目标归纳', 'Based on your review goals')}
           </p>
-          {!!excluded.length && <p>不考 · {excluded.join('、')}</p>}
+          {!!excluded.length && <p>{t(`不考 · ${excluded.join('、')}`, `Outside the exam scope · ${excluded.join(', ')}`)}</p>}
           {chapters.map(c => {
             const methods = c.outline!.review!.methods;
             const node = c.rootNodeId ? c.nodes[c.rootNodeId] : undefined;
@@ -72,10 +81,10 @@ export function ReviewMap({
                 onClick={() => onOpen(c)}
               >
                 <span>
-                  {c.index}. {topics.join('、')}
+                  {c.index}. {topics.join(t('、', ', '))}
                 </span>
-                {!!assigned.length && <small>对应题目 · {assigned.join('、')}</small>}
-                {node?.status === 'ready' && !!cited.length && <small>已引用 · {cited.join('、')}</small>}
+                {!!assigned.length && <small>{t(`对应题目 · ${assigned.join('、')}`, `Questions · ${assigned.join(', ')}`)}</small>}
+                {node?.status === 'ready' && !!cited.length && <small>{t(`已引用 · ${cited.join('、')}`, `Cited · ${cited.join(', ')}`)}</small>}
                 {node && hasEvidenceGap(node.content) && <small className="review-map__conflict">{gapNotice(node.content)?.title}</small>}
               </button>
             );

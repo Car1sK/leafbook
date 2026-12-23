@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Response as LocalResponse } from 'express';
+import { uiText } from '../languages.js';
 import type { UpdateAsset, UpdateSource } from '../shared/updates.js';
 import { fetchPublic, responseBytes } from './update-fetch.js';
 import { assetUrl } from './update-release.js';
@@ -27,7 +28,7 @@ async function fetchAsset(request: typeof fetch, official: string, source: Updat
       next.password ||
       (next.href !== official && !assetHosts.has(next.host))
     ) {
-      throw new Error('安装包跳转地址无效。');
+      throw new Error(uiText('安装包跳转地址无效。', 'The installer download redirected to an invalid address.'));
     }
     url = next.href;
   }
@@ -45,7 +46,7 @@ async function* verifiedBytes(
     received(chunk.length);
     yield chunk;
   }
-  if (hash.digest('hex') !== asset.sha256) throw new Error('安装包校验失败。');
+  if (hash.digest('hex') !== asset.sha256) throw new Error(uiText('安装包校验失败。', 'Installer verification failed.'));
 }
 
 export async function sendInstaller(

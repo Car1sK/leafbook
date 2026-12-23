@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { t, useLanguage } from '../lib/language';
 import { computeCombTreeLayout, getDirectTrunks } from '../lib/tree';
 import type { BranchStyle, Chapter, KnowledgeNode, ThemeId } from '../types';
 
@@ -71,6 +72,7 @@ type ExpandFlowNode = Node<ExpandNodeData, 'expand'>;
 type StudyFlowNode = TrunkFlowNode | LeafFlowNode | ExpandFlowNode;
 
 const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowNode>) {
+  const language = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.node.title);
@@ -108,7 +110,9 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
       className={`tree-trunk-card${isActiveTrunk ? ' is-active' : ''}${!isOnActiveBranch ? ' is-inactive-branch' : ''}${isError ? ' is-interrupted' : ''}`}
       style={{ width, height }}
       onMouseLeave={() => setMenuOpen(false)}
-      title={node.question || node.title}
+      title={language === 'en' && node.question && node.question !== node.title
+        ? `${node.title}\n${node.question}`
+        : node.question || node.title}
     >
       {!isRoot && !isForkChild && <Handle type="target" position={Position.Top} id="spine-in" />}
       {!isRoot && isForkChild && <Handle type="target" position={Position.Left} id="branch-in" />}
@@ -123,6 +127,7 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
             <input
               className="text-input"
               style={{ padding: '2px 5px', fontSize: 12 }}
+              aria-label={t('重命名本节', 'Rename section')}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onBlur={commitRename}
@@ -132,7 +137,7 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
         ) : (
           <span className="tree-trunk-card__title">{node.title}</span>
         )}
-        {isStreaming && <span className="tree-live-dot" title="生成中" />}
+        {isStreaming && <span className="tree-live-dot" title={t('生成中', 'Generating…')} />}
       </div>
 
       <div className="tree-trunk-card__foot">
@@ -140,24 +145,24 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
           {leafCount > 0
             ? masteredLeafCount > 0
               ? masteredLeafCount === leafCount
-                ? `${leafCount} 片叶 · 全懂`
-                : `${leafCount} 片叶 · 已懂 ${masteredLeafCount}`
-              : `${leafCount} 片概念叶`
+                ? t(`${leafCount} 片叶 · 全懂`, `All mastered (${leafCount})`)
+                : t(`${leafCount} 片叶 · 已懂 ${masteredLeafCount}`, `${masteredLeafCount}/${leafCount} mastered`)
+              : t(`${leafCount} 片概念叶`, leafCount === 1 ? '1 side question' : `${leafCount} side questions`)
             : hasForkChildren
-              ? '有分支'
+              ? t('有分支', 'Has branches')
               : isRoot
-                ? '主线起点'
+                ? t('主线起点', 'Main path start')
                 : isForkChild
-                  ? '平行分支'
-                  : '主线续节'}
+                  ? t('平行分支', 'Parallel branch')
+                  : t('主线续节', 'Main path')}
         </span>
-        {isError && <span className="tree-trunk-card__warn">中断</span>}
+        {isError && <span className="tree-trunk-card__warn">{t('中断', 'Interrupted')}</span>}
       </div>
 
       <button
         type="button"
         className="tree-node-more nodrag nopan"
-        aria-label="主干节点操作"
+        aria-label={t('主干节点操作', 'Section actions')}
         onClick={(e) => {
           e.stopPropagation();
           setMenuOpen((v) => !v);
@@ -169,22 +174,22 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
       {menuOpen && (
         <div className="rf-node-menu nodrag nopan" onClick={(e) => e.stopPropagation()}>
           <button type="button" onClick={() => { setMenuOpen(false); data.onForkFromTrunk(node.id); }}>
-            <GitBranch size={12} /> 从此分叉
+            <GitBranch size={12} /> {t('从此分叉', 'Branch here')}
           </button>
           <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}>
-            <Pencil size={12} /> 重命名
+            <Pencil size={12} /> {t('重命名', 'Rename')}
           </button>
           <button type="button" onClick={() => { setMenuOpen(false); data.onRegenerate(node.id); }}>
-            <RotateCcw size={12} /> 重新生成
+            <RotateCcw size={12} /> {t('重新生成', 'Regenerate')}
           </button>
           {data.canDemoteToLeaf && data.onDemoteTrunk && (
             <button type="button" onClick={() => { setMenuOpen(false); data.onDemoteTrunk!(node.id); }}>
-              <ArrowDownLeft size={12} /> 转为旁支
+              <ArrowDownLeft size={12} /> {t('转为旁支', 'Convert to side question')}
             </button>
           )}
           {!isRoot && (
             <button type="button" className="is-danger" onClick={() => { setMenuOpen(false); data.onDelete(node.id); }}>
-              <Trash2 size={12} /> 删除此节及全部下级
+              <Trash2 size={12} /> {t('删除此节及全部下级', 'Delete section and branches')}
             </button>
           )}
         </div>
@@ -194,6 +199,7 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
 });
 
 const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode>) {
+  useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.node.title);
@@ -222,17 +228,23 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
       onMouseLeave={() => setMenuOpen(false)}
       title={
         node.anchor?.quote
-          ? `${isDivergent ? '发散自' : '源自'}：「${node.anchor.quote}」${isMastered ? ' · 已掌握' : ''}`
-          : `${isDivergent ? '发散 · ' : ''}${node.title}${isMastered ? ' · 已掌握' : ''}`
+          ? t(
+              `${isDivergent ? '发散自' : '源自'}：「${node.anchor.quote}」${isMastered ? ' · 已掌握' : ''}`,
+              `${node.title}${isMastered ? ' · Mastered' : ''}\n${isDivergent ? 'Inspired by' : 'From'} “${node.anchor.quote}”`,
+            )
+          : t(
+              `${isDivergent ? '发散 · ' : ''}${node.title}${isMastered ? ' · 已掌握' : ''}`,
+              `${isDivergent ? 'Beyond this chapter · ' : ''}${node.title}${isMastered ? ' · Mastered' : ''}`,
+            )
       }
     >
       <Handle type="target" position={Position.Left} id="twig-in" />
       <Handle type="source" position={Position.Right} id="subtwig-out" />
 
       {!editing && isMastered ? (
-        <Check size={11} className="tree-leaf-pill__check" aria-label="已掌握" />
+        <Check size={11} className="tree-leaf-pill__check" aria-label={t('已掌握', 'Mastered')} />
       ) : !editing && isDivergent ? (
-        <Compass size={11} className="tree-leaf-pill__diverge-icon" aria-label="发散对话" />
+        <Compass size={11} className="tree-leaf-pill__diverge-icon" aria-label={t('发散对话', 'Beyond this chapter')} />
       ) : null}
 
       {editing ? (
@@ -240,6 +252,7 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
           <input
             className="text-input"
             style={{ padding: '1px 5px', fontSize: 12 }}
+            aria-label={t('重命名此概念叶', 'Rename side question')}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onBlur={commitRename}
@@ -250,12 +263,12 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
         <span className="tree-leaf-pill__label">{node.title}</span>
       )}
 
-      {isStreaming && <span className="tree-live-dot" title="生成中" />}
+      {isStreaming && <span className="tree-live-dot" title={t('生成中', 'Generating…')} />}
 
       <button
         type="button"
         className="tree-node-more nodrag nopan"
-        aria-label="叶节点操作"
+        aria-label={t('叶节点操作', 'Side question actions')}
         onClick={(e) => {
           e.stopPropagation();
           setMenuOpen((v) => !v);
@@ -268,12 +281,12 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
         <div className="rf-node-menu nodrag nopan" onClick={(e) => e.stopPropagation()}>
           {data.onPromoteLeaf && (
             <button type="button" onClick={() => { setMenuOpen(false); data.onPromoteLeaf!(node.id); }}>
-              <ArrowUpRight size={12} /> 收入主线
+              <ArrowUpRight size={12} /> {t('收入主线', 'Add to main path')}
             </button>
           )}
           {data.onMoveLeaf && (
             <button type="button" onClick={() => { setMenuOpen(false); data.onMoveLeaf!(node.id); }}>
-              <FolderInput size={12} /> 移动到…
+              <FolderInput size={12} /> {t('移动到…', 'Move to…')}
             </button>
           )}
           {data.onToggleLeafStyle && (
@@ -284,14 +297,14 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
                 data.onToggleLeafStyle!(node.id, isDivergent ? 'child' : 'divergent');
               }}
             >
-              <Compass size={12} /> {isDivergent ? '切回紧扣本节' : '切为开放联想'}
+              <Compass size={12} /> {isDivergent ? t('切回紧扣本节', 'Focus on section') : t('切为开放联想', 'Explore beyond')}
             </button>
           )}
           <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}>
-            <Pencil size={12} /> 重命名
+            <Pencil size={12} /> {t('重命名', 'Rename')}
           </button>
           <button type="button" className="is-danger" onClick={() => { setMenuOpen(false); data.onDelete(node.id); }}>
-            <Trash2 size={12} /> 删除此叶及全部下级
+            <Trash2 size={12} /> {t('删除此叶及全部下级', 'Delete question and branches')}
           </button>
         </div>
       )}
@@ -300,6 +313,7 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
 });
 
 const ClusterExpandChip = memo(function ClusterExpandChip({ data }: NodeProps<ExpandFlowNode>) {
+  useLanguage();
   return (
     <button
       type="button"
@@ -311,7 +325,7 @@ const ClusterExpandChip = memo(function ClusterExpandChip({ data }: NodeProps<Ex
       }}
     >
       <Handle type="target" position={Position.Left} id="twig-in" />
-      +{data.hiddenCount} 片概念叶
+      {t(`+${data.hiddenCount} 片概念叶`, `+${data.hiddenCount} more`)}
     </button>
   );
 });
@@ -362,6 +376,7 @@ function MindMapInner({
   onDeleteNode,
   onRegenerateNode,
 }: MindMapInnerProps) {
+  const language = useLanguage();
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const wrapperRef = useRef<HTMLDivElement>(null);
   const manuallyMoved = useRef(false);
@@ -483,9 +498,13 @@ function MindMapInner({
   const flowEdges: Edge[] = useMemo(
     () =>
       layout.edges.map((edge) => {
+        const source = chapter.nodes[edge.source]!.title;
+        const target = chapter.nodes[edge.target]?.title ?? t('更多旁支', 'More side questions');
+        const ariaLabel = t(`从「${source}」到「${target}」`, `From “${source}” to “${target}”`);
         if (edge.kind === 'spine') {
           return {
             id: edge.id,
+            ariaLabel,
             source: edge.source,
             sourceHandle: 'spine-out',
             target: edge.target,
@@ -501,6 +520,7 @@ function MindMapInner({
         if (edge.kind === 'branch') {
           return {
             id: edge.id,
+            ariaLabel,
             source: edge.source,
             sourceHandle: 'branch-out',
             target: edge.target,
@@ -517,6 +537,7 @@ function MindMapInner({
         return {
           id: edge.id,
           source: edge.source,
+          ariaLabel,
           sourceHandle: edge.kind === 'twig' ? 'twig-out' : 'subtwig-out',
           target: edge.target,
           targetHandle: 'twig-in',
@@ -530,7 +551,7 @@ function MindMapInner({
           },
         };
       }),
-    [layout.edges, theme],
+    [layout.edges, chapter.nodes, theme, language],
   );
 
   // React Flow may still be measuring a newly inserted node. Use the same
@@ -605,7 +626,7 @@ function MindMapInner({
     return (
       <div className="mindmap-empty">
         <GitBranch size={20} style={{ color: 'var(--text-muted)' }} />
-        <div>本章开始后，主线小节与旁支概念叶会显示在这里</div>
+        <div>{t('本章开始后，主线小节与旁支概念叶会显示在这里', 'Start this chapter to see the main path and your side questions here.')}</div>
       </div>
     );
   }
@@ -615,19 +636,23 @@ function MindMapInner({
       <button
         type="button"
         className="tree-fit-btn"
-        title="缩放以查看整棵知识树"
+        title={t('缩放以查看整棵知识树', 'Fit the whole knowledge tree in view')}
         onClick={() => {
           manuallyMoved.current = false;
           fitView(true);
         }}
       >
-        <Maximize2 size={12} /> 适配
+        <Maximize2 size={12} /> {t('适配', 'Fit')}
       </button>
 
       <ReactFlow
         nodes={flowNodes}
         edges={flowEdges}
         nodeTypes={nodeTypes}
+        ariaLabelConfig={{
+          'node.a11yDescription.default': t('按回车或空格选择节点，按 Esc 取消。', 'Press Enter or Space to select a node. Press Esc to cancel.'),
+          'edge.a11yDescription.default': t('按回车或空格选择连线，按 Esc 取消。', 'Press Enter or Space to select a connection. Press Esc to cancel.'),
+        }}
         onNodeClick={handleNodeClick}
         onMove={event => {
           if (event) manuallyMoved.current = true;

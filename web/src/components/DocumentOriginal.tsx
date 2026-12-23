@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, Minus, Plus, Upload } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
@@ -20,6 +21,7 @@ interface OriginalProps {
 }
 
 export function AttachOriginal({ bookId, source, onAttached, onToast }: OriginalProps) {
+  useLanguage();
   const format = uploadedDocumentFormat(source);
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -30,19 +32,21 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
   async function attach(file: File) {
     setBusy(true);
     try {
-      if (uploadFormat(file) !== kind) throw new Error('请选择原来的 ' + label + ' 文件。');
+      if (uploadFormat(file) !== kind) throw new Error(t(`请选择原来的 ${label} 文件。`, `Choose the original ${label} file.`));
       let result = await api.attachOriginal(bookId, source.id, kind, file);
       if ('confirmImageSlides' in result) {
-        const message = '这份旧课件没有可核对的文字，只能确认张数相同（' + result.confirmImageSlides + ' 张）。' +
-          '\n请确认「' + file.name + '」就是「' + source.title + '」的原件。';
+        const message = t(
+          `这份旧课件没有可核对的文字，只能确认张数相同（${result.confirmImageSlides} 张）。\n请确认「${file.name}」就是「${source.title}」的原件。`,
+          `This older presentation has no text to compare. Only the slide count matches (${result.confirmImageSlides}).\nIs “${file.name}” the original file for “${source.title}”?`,
+        );
         if (!window.confirm(message)) return;
         result = await api.attachOriginal(bookId, source.id, kind, file, true);
-        if ('confirmImageSlides' in result) throw new Error('资料已变化，请刷新后再补选原件。');
+        if ('confirmImageSlides' in result) throw new Error(t('资料已变化，请刷新后再补选原件。', 'The source has changed. Refresh and select the original file again.'));
       }
       onAttached(result.source);
-      onToast(label + ' 原件已保存在本机，原有引用已保留。');
+      onToast(t(`${label} 原件已保存在本机，原有引用已保留。`, `Original ${label} saved locally. Existing citations are intact.`));
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '无法保存原件，请重新选择。');
+      onToast(error instanceof Error ? error.message : t('无法保存原件，请重新选择。', 'Couldn’t save the original. Select the file again.'));
     } finally {
       setBusy(false);
     }
@@ -54,9 +58,9 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
       if (file) void attach(file);
     }} />
     <button type="button" className="link-btn pdf-attach" disabled={busy}
-      title={'选择当时上传的同一份 ' + label + '。保留原有编号和引用。'}
+      title={t(`选择当时上传的同一份 ${label}。保留原有编号和引用。`, `Select the same ${label} you uploaded before. Numbering and citations will stay intact.`)}
       onClick={() => input.current?.click()}>
-      <Upload size={12} />{busy ? '正在核对…' : '补选 ' + label + ' 原件'}
+      <Upload size={12} />{busy ? t('正在核对…', 'Checking…') : t(`补选 ${label} 原件`, `Attach original ${label}`)}
     </button>
   </>;
 }
@@ -64,6 +68,7 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
 const zoomSteps = [1, 1.25, 1.5, 2, 2.5, 3, 4];
 
 function OriginalPage({ pdf, number, zoom }: { pdf: PDFDocumentProxy; number: number; zoom: number }) {
+  const language = useLanguage();
   const scroll = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -91,7 +96,7 @@ function OriginalPage({ pdf, number, zoom }: { pdf: PDFDocumentProxy; number: nu
     let render: RenderTask | undefined;
     const canvas = document.createElement('canvas');
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'PDF 原件第 ' + number + ' 页');
+    canvas.setAttribute('aria-label', t(`PDF 原件第 ${number} 页`, `Original PDF, page ${number}`));
     setStatus('loading');
 
     async function paint() {
@@ -134,19 +139,20 @@ function OriginalPage({ pdf, number, zoom }: { pdf: PDFDocumentProxy; number: nu
       canvas.remove();
       canvas.width = canvas.height = 0;
     };
-  }, [pdf, number, width, zoom, attempt]);
+  }, [pdf, number, width, zoom, attempt, language]);
 
   return <div className="pdf-sheet" ref={scroll} aria-busy={status === 'loading'}>
-    {status === 'loading' && <div className="pdf-notice" role="status">正在显示原页…</div>}
+    {status === 'loading' && <div className="pdf-notice" role="status">{t('正在显示原页…', 'Rendering page…')}</div>}
     {status === 'failed' && <div className="pdf-notice" role="alert">
-      此页暂时无法显示。
-      <button type="button" className="link-btn" onClick={() => setAttempt(n => n + 1)}>重试</button>
+      {t('此页暂时无法显示。', 'Couldn’t display this page.')}
+      <button type="button" className="link-btn" onClick={() => setAttempt(n => n + 1)}>{t('重试', 'Retry')}</button>
     </div>}
     <div className="pdf-surface" ref={surface} hidden={status === 'failed'} />
   </div>;
 }
 
 export function DocumentOriginal({ citation, ...props }: OriginalProps & { citation?: NodeCitation | null }) {
+  useLanguage();
   const { bookId, source } = props;
   const [pdf, setPdf] = useState<PDFDocumentProxy>();
   const [failed, setFailed] = useState(false);
@@ -182,16 +188,16 @@ export function DocumentOriginal({ citation, ...props }: OriginalProps & { citat
     return () => controller.abort();
   }, [url, size, attempt, pptx]);
 
-  const name = (source.origin || source.title).split(/[\\/]/).pop() || '课件';
+  const name = (source.origin || source.title).split(/[\\/]/).pop() || t('课件', 'Presentation');
   const download = pptx && <a className="icon-btn" href={url} download={/\.pptx$/i.test(name) ? name : name + '.pptx'}
-    title="下载 PPTX 原件" aria-label="下载 PPTX 原件"><Download size={14}/></a>;
+    title={t('下载 PPTX 原件', 'Download original PPTX')} aria-label={t('下载 PPTX 原件', 'Download original PPTX')}><Download size={14}/></a>;
   if (failed || !size || (pptx && !pageCount)) return <div className="pdf-notice" role="alert">
-    <span>暂时无法打开原件。可以重试或查看提取文字。</span>
-    <button type="button" className="link-btn" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>重试</button>
+    <span>{t('暂时无法打开原件。可以重试或查看提取文字。', 'Couldn’t open the original. Try again or view the extracted text.')}</span>
+    <button type="button" className="link-btn" onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>{t('重试', 'Retry')}</button>
     <AttachOriginal {...props} onAttached={updated => { props.onAttached(updated); setFailed(false); setAttempt(n => n + 1); }} />
     {download}
   </div>;
-  if (!pageCount) return <div className="pdf-notice" role="status">正在打开 {label} 原件…</div>;
+  if (!pageCount) return <div className="pdf-notice" role="status">{t(`正在打开 ${label} 原件…`, `Opening original ${label}…`)}</div>;
 
   function jump(value: number) {
     if (Number.isInteger(value) && value >= 1 && value <= pageCount) {
@@ -202,27 +208,27 @@ export function DocumentOriginal({ citation, ...props }: OriginalProps & { citat
   const actualZoom = zoomSteps[zoom]!;
   const targetPage = citation?.pageNum;
   return <div className="pdf-original">
-    <div className="pdf-tools" aria-label={label + ' 原件阅读工具'}>
+    <div className="pdf-tools" aria-label={t(`${label} 原件阅读工具`, `${label} viewer controls`)}>
       <div>
-        <button type="button" className="icon-btn" aria-label={pptx ? '上一张' : '上一页'} disabled={page <= 1} onClick={() => jump(page-1)}><ChevronLeft size={16}/></button>
-        <input aria-label={label + ' 页码'} inputMode="numeric" value={entry} onChange={e => setEntry(e.target.value)}
+        <button type="button" className="icon-btn" aria-label={pptx ? t('上一张', 'Previous slide') : t('上一页', 'Previous page')} disabled={page <= 1} onClick={() => jump(page-1)}><ChevronLeft size={16}/></button>
+        <input aria-label={t(`${label} 页码`, pptx ? 'PPTX slide number' : 'PDF page number')} inputMode="numeric" value={entry} onChange={e => setEntry(e.target.value)}
           onFocus={e => e.currentTarget.select()} onKeyDown={e => {
             if (e.key === 'Enter') { e.preventDefault(); jump(Number(entry)); e.currentTarget.blur(); }
           }} onBlur={() => jump(Number(entry))}/>
         <span> / {pageCount}</span>
-        <button type="button" className="icon-btn" aria-label={pptx ? '下一张' : '下一页'} disabled={page >= pageCount} onClick={() => jump(page+1)}><ChevronRight size={16}/></button>
+        <button type="button" className="icon-btn" aria-label={pptx ? t('下一张', 'Next slide') : t('下一页', 'Next page')} disabled={page >= pageCount} onClick={() => jump(page+1)}><ChevronRight size={16}/></button>
       </div>
       {targetPage && page !== targetPage && targetPage <= pageCount &&
-        <button type="button" className="link-btn" onClick={() => jump(targetPage)}>回引用页</button>}
+        <button type="button" className="link-btn" onClick={() => jump(targetPage)}>{t('回引用页', pptx ? 'Cited slide' : 'Cited page')}</button>}
       <div>
-        <button type="button" className="icon-btn" aria-label="缩小原页" disabled={zoom === 0} onClick={() => setZoom(zoom-1)}><Minus size={14}/></button>
-        <button type="button" className="pdf-fit" title="适合栏宽" aria-label="适合栏宽" onClick={() => setZoom(0)}>{Math.round(actualZoom * 100)}%</button>
-        <button type="button" className="icon-btn" aria-label="放大原页" disabled={zoom === zoomSteps.length-1} onClick={() => setZoom(zoom+1)}><Plus size={14}/></button>
+        <button type="button" className="icon-btn" aria-label={t('缩小原页', 'Zoom out')} disabled={zoom === 0} onClick={() => setZoom(zoom-1)}><Minus size={14}/></button>
+        <button type="button" className="pdf-fit" title={t('适合栏宽', 'Fit to width')} aria-label={t('适合栏宽', 'Fit to width')} onClick={() => setZoom(0)}>{Math.round(actualZoom * 100)}%</button>
+        <button type="button" className="icon-btn" aria-label={t('放大原页', 'Zoom in')} disabled={zoom === zoomSteps.length-1} onClick={() => setZoom(zoom+1)}><Plus size={14}/></button>
         {download}
       </div>
     </div>
     {page > pageCount || page < 1
-      ? <div className="pdf-notice" role="alert">该引用的页码超出了原件范围。<button type="button" className="link-btn" onClick={() => jump(1)}>查看首页</button></div>
+      ? <div className="pdf-notice" role="alert">{t('该引用的页码超出了原件范围。', pptx ? 'The cited slide is out of range.' : 'The cited page is out of range.')}<button type="button" className="link-btn" onClick={() => jump(1)}>{t('查看首页', pptx ? 'First slide' : 'First page')}</button></div>
       : pptx ? <PptxSlide url={url} size={size} count={pageCount} page={page} zoom={actualZoom} onFileError={onFileError} />
       : pdf && <OriginalPage key={visit + ':' + page} pdf={pdf} number={page} zoom={actualZoom} />}
   </div>;

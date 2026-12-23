@@ -1,5 +1,8 @@
 import { documentFormat } from '../shared/document-format.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
+import { emptySlideText } from '../shared/page-text.js';
 import { numberedLine } from './exercise-markers.js';
+import { authorityText } from './reference-anchors.js';
 import { sourceLabel, withoutReferences } from './source-text.js';
 import type { BookSource, BookSourceMeta, SourceDocFormat } from '../types.js';
 
@@ -25,7 +28,7 @@ function docFormat(source: SkeletonSource): SourceDocFormat {
   return 'text';
 }
 
-export function buildSourceSkeleton(source: SkeletonSource): { summary: string; hasExercises: boolean } {
+export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguages): { summary: string; hasExercises: boolean } {
   const content = withoutReferences(source.content);
   const format = docFormat(source);
   const slides = format === 'pptx';
@@ -49,8 +52,11 @@ export function buildSourceSkeleton(source: SkeletonSource): { summary: string; 
   let hasPage = false;
   function finishSlide() {
     if (!slides || !hasPage) return;
-    const summary = [slideTitle || slideBody, notes && '讲师备注 ' + notes].filter(Boolean).join(' · ');
-    sections.push('p.' + page + ' ' + (summary || '本页未提取到文字'));
+    const body = slideBody === emptySlideText
+      ? studyText(study, emptySlideText, '(Image or formula slide with no selectable text)')
+      : slideBody;
+    const summary = [slideTitle || body, notes && studyText(study, '讲师备注 ', 'Speaker notes — ') + notes].filter(Boolean).join(' · ');
+    sections.push('p.' + page + ' ' + (summary || studyText(study, '本页未提取到文字', 'No text extracted from this slide')));
   }
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.trim();
@@ -104,14 +110,18 @@ export function buildSourceSkeleton(source: SkeletonSource): { summary: string; 
   }
   finishSlide();
   const representative = [...new Set([samples[0], samples[Math.floor(samples.length / 2)], samples.at(-1)])].filter(Boolean);
-  const summary = [source.title, abstracts.length ? '摘要 ' + abstracts.join(' ') : slides ? '' : intro,
-    ...sections, ...(paged && !sections.length ? representative : []), conclusions.length ? '结论与讨论 ' + conclusions.join(' ') : '',
-    examples.length ? '例题 / 样卷线索\n' + examples.join('\n') : ''].filter(Boolean).join('\n');
+  const summary = [
+    source.title,
+    abstracts.length ? studyText(study, '摘要 ', 'Abstract — ') + abstracts.join(' ') : slides ? '' : intro,
+    ...sections, ...(paged && !sections.length ? representative : []),
+    conclusions.length ? studyText(study, '结论与讨论 ', 'Conclusions and discussion — ') + conclusions.join(' ') : '',
+    examples.length ? studyText(study, '例题 / 样卷线索\n', 'Examples and sample exam questions\n') + examples.join('\n') : '',
+  ].filter(Boolean).join('\n');
   return { summary, hasExercises: exercise.test(source.title) || examples.length > 0 };
 }
 
-export function sourceMetaWithSkeleton(source: SkeletonSource): BookSourceMeta {
-  const skeleton = buildSourceSkeleton(source);
+export function sourceMetaWithSkeleton(source: SkeletonSource, study?: StudyLanguages): BookSourceMeta {
+  const skeleton = buildSourceSkeleton(source, study);
   return { ...source.meta, docFormat: docFormat(source),
     hasExercises: skeleton.hasExercises, skeletonSummary: clipEvenly(skeleton.summary, 4500) };
 }
@@ -122,7 +132,7 @@ export function outlineBudget(count = 0, normal = 20_000): number {
 
 type DigestSource = Omit<SkeletonSource, 'content'> & { content?: string };
 
-export function buildOutlineCorpusDigest(sources: DigestSource[] = [], options: {
+export function buildOutlineCorpusDigest(sources: DigestSource[] = [], options: StudyLanguages & {
   totalBudgetChars?: number; prioritizeUser?: boolean;
 } = {}): string {
   const budget = Math.max(0, options.totalBudgetChars ?? outlineBudget(sources.length));
@@ -132,15 +142,23 @@ export function buildOutlineCorpusDigest(sources: DigestSource[] = [], options: 
     const doc = { ...source, content: source.content ?? '' };
     const skeleton = meta?.skeletonSummary
       ? { summary: meta.skeletonSummary, hasExercises: meta.hasExercises }
-      : buildSourceSkeleton(doc);
+      : buildSourceSkeleton(doc, options);
     const kind = docFormat(doc);
-    const format = kind === 'pptx' ? 'PPTX ' + (meta?.slideCount ?? meta?.pageCount ?? '?') + ' 张'
-      : kind === 'pdf' ? 'PDF ' + (meta?.pageCount ?? '?') + ' 页' : kind === 'text' ? '文本' : kind;
+    const count = (kind === 'pptx' ? meta?.slideCount : undefined) ?? meta?.pageCount ?? '?';
+    const format = kind === 'pptx' ? 'PPTX ' + count + studyText(options, ' 张', count === 1 ? ' slide' : ' slides')
+      : kind === 'pdf' ? 'PDF ' + count + studyText(options, ' 页', count === 1 ? ' page' : ' pages')
+      : kind === 'text' ? studyText(options, '文本', 'text') : kind;
     const automatic = !!source.provenance && source.provenance !== 'user';
-    const label = sourceLabel(source.provenance, meta?.authorityLabel);
+    const authority = meta?.authorityLabel ? authorityText(meta.authorityLabel, options)
+      : source.provenance === 'auto-primary' ? 'Public primary source' : 'Encyclopedia';
+    const label = studyText(options, sourceLabel(source.provenance, meta?.authorityLabel).slice(0, 24),
+      automatic ? 'Verified · ' + authority.slice(0, 24) : 'Provided by the reader');
     // Preserve both ends of long titles, especially numbered filenames with a common prefix.
     const name = source.title.length <= 48 ? source.title : source.title.slice(0, 30) + '…' + source.title.slice(-17);
-    const heading = '[S' + (index + 1) + '] ' + name + '（' + format + '，' + label.slice(0, 24) + (skeleton.hasExercises ? '，含例题' : '') + '）';
+    const heading = '[S' + (index + 1) + '] ' + name + studyText(options,
+      '（' + format + '，' + label + (skeleton.hasExercises ? '，含例题' : '') + '）',
+      ' (' + format + ', ' + label + (skeleton.hasExercises ? ', includes exercises' : '') + ')',
+    );
     const body = skeleton.summary.startsWith(source.title + '\n') ? skeleton.summary.slice(source.title.length + 1) : skeleton.summary;
     return { index, heading, body, automatic, length: Math.min(4500, heading.length + 1 + body.length) };
   });

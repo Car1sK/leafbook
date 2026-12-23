@@ -1,7 +1,22 @@
 import type { BookSourceProvenance } from '../types.js';
+import { uiText } from '../languages.js';
 
 import { MAX_SOURCE_CHARS } from '../source-limits.js';
 export { MAX_SOURCE_CHARS };
+
+// Only these messages are safe to pass on from parsers and network reads.
+export class SourceError extends Error {
+  constructor(readonly zh: string, readonly en: string) {
+    super(uiText(zh, en));
+  }
+}
+
+export function sourceLimitError(limit: number, isUser: boolean) {
+  return new SourceError(
+    `每本书最多放 ${limit} 份${isUser ? '用户' : '自动'}资料，请减少后再试。`,
+    `Each book can have up to ${limit} ${isUser ? 'user-provided' : 'automatically added'} sources. Remove some sources and try again.`,
+  );
+}
 
 export function sourceLabel(provenance?: BookSourceProvenance, authorityLabel?: string): string {
   if (!provenance || provenance === 'user') return '用户提供';
@@ -21,7 +36,10 @@ export function cleanExtractedText(raw: string, maxChars = MAX_SOURCE_CHARS): st
 
 export function cleanPagedText(raw: string): string {
   const text = cleanExtractedText(raw, Infinity);
-  if (text.length > MAX_SOURCE_CHARS) throw new Error('资料文字超过单份 200 万字上限，请按章节拆分后上传，以保留每一页原文和页码。');
+  if (text.length > MAX_SOURCE_CHARS) throw new SourceError(
+    '资料文字超过单份 200 万字上限，请按章节拆分后上传，以保留每一页原文和页码。',
+    'This source exceeds the 2 million character limit. Split it by chapter before uploading to preserve the text and page numbers.',
+  );
   return text;
 }
 

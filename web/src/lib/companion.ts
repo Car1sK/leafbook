@@ -1,4 +1,5 @@
-import { requestJson } from './api';
+import { ApiError, requestJson } from './api';
+import { t, uiLanguage, type Language } from './language';
 import type {
   CompanionProject,
   CompanionTarget,
@@ -13,7 +14,7 @@ function call<T>(path: string, signal: AbortSignal, data?: object, method = data
   return requestJson<T>('/api/companion' + path, {
     method,
     signal,
-    headers: { 'x-leafbook-companion': '1' },
+    headers: { 'x-leafbook-companion': '1', 'x-leafbook-language': uiLanguage() },
     body: data ? JSON.stringify(data) : undefined,
   });
 }
@@ -25,6 +26,8 @@ export const companionApi = {
   target: (signal: AbortSignal) => call<CompanionTarget>('/destination', signal),
   details: (id: string, signal: AbortSignal) =>
     call<{ project: CompanionProject; entries: CompanionEntry[] }>(projectPath(id), signal),
+  setLanguage: (id: string, explanationLanguage: Language, signal: AbortSignal) =>
+    call<{ project: CompanionProject }>(projectPath(id), signal, { explanationLanguage }, 'PATCH'),
   remove: (id: string, signal: AbortSignal) => call(projectPath(id), signal, {}, 'DELETE'),
   unlink: (id: string, thread: string, signal: AbortSignal) =>
     call<{ project: CompanionProject }>(
@@ -43,6 +46,7 @@ export const companionApi = {
     data: {
       ticket: string;
       projectId?: string;
+      explanationLanguage?: Language;
       title?: string;
       messages: TranscriptMessage[];
       threadId?: string;
@@ -54,9 +58,21 @@ export const companionApi = {
   ) => call<CompanionResult>('/analyze', signal, data),
   state: (project: string, id: string, state: CompanionState, signal: AbortSignal) =>
     call<{ entry: CompanionEntry }>(entryPath(project, id), signal, { state }, 'PATCH'),
-  ask: (project: string, id: string, ticket: string, question: string, signal: AbortSignal) =>
-    call<{ entry: CompanionEntry }>(entryPath(project, id) + '/ask', signal, { ticket, question }),
+  ask: (project: string, id: string, ticket: string, question: string, signal: AbortSignal, explanationLanguage?: Language) =>
+    call<{ entry: CompanionEntry }>(entryPath(project, id) + '/ask', signal, { ticket, question, explanationLanguage }),
 };
 
-export const speaker = { user: '我', assistant: 'AI', text: '对话片段' };
-export const pointType = { decision: '方案取舍', knowledge: '理解原理', evidence: '核实依据' };
+export function connectionChanged(error: unknown) {
+  return error instanceof ApiError && error.code === 'connection_changed';
+}
+
+export const speaker = {
+  get user() { return t('我', 'You'); },
+  assistant: 'AI',
+  get text() { return t('对话片段', 'Excerpt'); },
+};
+export const pointType = {
+  get decision() { return t('方案取舍', 'Weighing trade-offs'); },
+  get knowledge() { return t('理解原理', 'How it works'); },
+  get evidence() { return t('核实依据', 'Checking the evidence'); },
+};

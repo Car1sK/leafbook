@@ -1,3 +1,4 @@
+import { uiText } from '../languages.js';
 import { CompanionError } from '../shared/companion.js';
 import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
@@ -12,10 +13,17 @@ type Request = (
 const maxTurns = 30;
 const maxChars = 100_000;
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
-const cancelled = '已取消读取 Codex 对话。';
-const protocolError = '无法读取这段 Codex 对话，请核对编号、更新 Codex 或直接粘贴对话。';
+const cancelled = () => new CompanionError(uiText('已取消读取 Codex 对话。', 'Reading the Codex conversation was canceled.'));
+const protocolError = () => uiText(
+  '无法读取这段 Codex 对话，请核对编号、更新 Codex 或直接粘贴对话。',
+  'Could not read this Codex conversation. Check the conversation ID, update Codex, or paste the conversation here.',
+);
 
-class ReadError extends CompanionError {}
+class ReadError extends CompanionError {
+  constructor(message = protocolError()) {
+    super(message);
+  }
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -28,7 +36,12 @@ async function* responses(stdout: Readable) {
   let partial = '';
   for await (const chunk of stdout.setEncoding('utf8')) {
     remaining -= Buffer.byteLength(chunk);
-    if (remaining < 0) throw new ReadError('这段 Codex 对话过大，请直接粘贴需要的部分。');
+    if (remaining < 0) {
+      throw new ReadError(uiText(
+        '这段 Codex 对话过大，请直接粘贴需要的部分。',
+        'This Codex conversation is too large. Paste just the part you need.',
+      ));
+    }
     let start = 0;
     for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
       const line = partial + chunk.slice(start, end);
@@ -36,7 +49,7 @@ async function* responses(stdout: Readable) {
       start = end + 1;
       if (!line.trim()) continue;
       const reply: unknown = JSON.parse(line);
-      if (!record(reply)) throw new ReadError(protocolError);
+      if (!record(reply)) throw new ReadError();
       if (typeof reply.method === 'string' && reply.id === undefined) continue;
       yield reply;
     }
@@ -72,11 +85,11 @@ function visibleAnswer(item: Record<string, unknown>) {
 }
 
 function turnMessages(threadId: string, turn: unknown): Message[] | undefined {
-  if (!record(turn) || typeof turn.id !== 'string' || !Array.isArray(turn.items)) throw new ReadError(protocolError);
-  if (turn.threadId !== undefined && turn.threadId !== threadId) throw new ReadError(protocolError);
+  if (!record(turn) || typeof turn.id !== 'string' || !Array.isArray(turn.items)) throw new ReadError();
+  if (turn.threadId !== undefined && turn.threadId !== threadId) throw new ReadError();
   if (turn.status === 'inProgress' || turn.status === 'failed' || turn.status === 'interrupted') return;
-  if (turn.status !== 'completed') throw new ReadError(protocolError);
-  if (turn.itemsView !== undefined && turn.itemsView !== 'full') throw new ReadError(protocolError);
+  if (turn.status !== 'completed') throw new ReadError();
+  if (turn.itemsView !== undefined && turn.itemsView !== 'full') throw new ReadError();
   // Older models did not set phase. Only infer a final answer at the very end
   // of a completed turn, never from a preamble before a tool or another item.
   let final = turn.items.at(-1);
@@ -118,13 +131,13 @@ async function page(request: Request, threadId: string, cursor: string | null, l
   if (!result && cursor === null) {
     const legacy = await request('thread/read', { threadId, includeTurns: true });
     const thread = legacy?.thread;
-    if (!record(thread) || thread.id !== threadId || !Array.isArray(thread.turns)) throw new ReadError(protocolError);
+    if (!record(thread) || thread.id !== threadId || !Array.isArray(thread.turns)) throw new ReadError();
     return { data: thread.turns.reverse(), nextCursor: null };
   }
-  if (!result || (result.threadId !== undefined && result.threadId !== threadId)) throw new ReadError(protocolError);
+  if (!result || (result.threadId !== undefined && result.threadId !== threadId)) throw new ReadError();
   const { data, nextCursor = null } = result;
   if (!Array.isArray(data) || (nextCursor !== null && (typeof nextCursor !== 'string' || !nextCursor))) {
-    throw new ReadError(protocolError);
+    throw new ReadError();
   }
   return { data, nextCursor };
 }
@@ -138,7 +151,7 @@ async function history(request: Request, threadId: string, after?: string): Prom
   let remaining = maxChars;
   do {
     const { data, nextCursor } = await page(request, threadId, cursor, Math.min(10, maxTurns - turns));
-    if (nextCursor && seen.has(nextCursor)) throw new ReadError(protocolError);
+    if (nextCursor && seen.has(nextCursor)) throw new ReadError();
     for (const turn of data) {
       const items = turnMessages(threadId, turn);
       if (!items) continue;
@@ -170,9 +183,12 @@ export async function readCodexConversation(
   after?: string,
 ): Promise<Conversation> {
   if (typeof threadId !== 'string' || !uuid.test(threadId)) {
-    throw new CompanionError('请填写有效的 Codex 对话编号，或直接粘贴对话。');
+    throw new CompanionError(uiText(
+      '请填写有效的 Codex 对话编号，或直接粘贴对话。',
+      'Enter a valid Codex conversation ID or paste the conversation here.',
+    ));
   }
-  if (signal?.aborted) throw new CompanionError(cancelled);
+  if (signal?.aborted) throw cancelled();
   threadId = threadId.toLowerCase();
   const child = startCodexReader();
   const replies = responses(child.stdout);
@@ -188,10 +204,10 @@ export async function readCodexConversation(
   }, 15_000);
   let id = 0;
   const request: Request = async (method, params) => {
-    if (child.stdout.destroyed) throw new ReadError(protocolError);
+    if (child.stdout.destroyed) throw new ReadError();
     child.stdin.write(JSON.stringify({ method, params, id: ++id }) + '\n');
     const { value } = await replies.next();
-    if (!value || value.id !== id || 'method' in value) throw new ReadError(protocolError);
+    if (!value || value.id !== id || 'method' in value) throw new ReadError();
     // Only JSON-RPC "method not found" permits the older full read.
     if (
       method === 'thread/turns/list' &&
@@ -201,7 +217,7 @@ export async function readCodexConversation(
     ) {
       return null;
     }
-    if (!record(value.result) || value.error) throw new ReadError(protocolError);
+    if (!record(value.result) || value.error) throw new ReadError();
     return value.result;
   };
   try {
@@ -212,10 +228,15 @@ export async function readCodexConversation(
     child.stdin.write('{"method":"initialized"}\n');
     return await history(request, threadId, after);
   } catch (error) {
-    if (signal?.aborted) throw new CompanionError(cancelled);
-    if (timedOut) throw new CompanionError('读取 Codex 对话超时，请重试或直接粘贴对话。');
+    if (signal?.aborted) throw cancelled();
+    if (timedOut) {
+      throw new CompanionError(uiText(
+        '读取 Codex 对话超时，请重试或直接粘贴对话。',
+        'Reading the Codex conversation timed out. Try again or paste the conversation here.',
+      ));
+    }
     if (error instanceof ReadError) throw error;
-    throw new CompanionError(protocolError);
+    throw new CompanionError(protocolError());
   } finally {
     signal?.removeEventListener('abort', stop);
     clearTimeout(timeout);
@@ -224,7 +245,10 @@ export async function readCodexConversation(
     try {
       child.kill('SIGKILL');
     } catch {
-      throw new CompanionError('无法关闭本次 Codex 读取进程，请直接粘贴对话。');
+      throw new CompanionError(uiText(
+        '无法关闭本次 Codex 读取进程，请直接粘贴对话。',
+        'Could not stop the Codex reader. Paste the conversation here instead.',
+      ));
     }
   }
 }

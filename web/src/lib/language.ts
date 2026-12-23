@@ -17,8 +17,11 @@ export function uiLanguage(): Language {
 export function defaultExplanationLanguage(): Language {
   return newBookLanguage(preferences);
 }
+export function languagePreferences(): Readonly<LanguagePreferences> {
+  return preferences;
+}
 export function useLanguage() {
-  useSyncExternalStore(subscribe, () => preferences);
+  useSyncExternalStore(subscribe, languagePreferences, languagePreferences);
   return uiLanguage();
 }
 export function setLanguagePreferences(prefs: LanguagePreferences) {

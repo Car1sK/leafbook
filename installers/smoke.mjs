@@ -54,8 +54,11 @@ async function launch(previous) {
     const { instanceId, ok } = await json('/api/health');
     assert(ok && instanceId);
     assert.match(await (await get('/')).text(), /<title>LeafBook<\/title>/);
-    const {chatgpt} = await json('/api/settings');
+    const {chatgpt, apiKey, systemLanguage, uiLanguage} = await json('/api/settings');
+    assert.equal(systemLanguage, 'en');
+    assert.equal(uiLanguage, 'system');
     assert.equal(chatgpt.available, false);
+    assert.equal(apiKey.configured, false);
     const installed = JSON.parse(readFileSync(join(root, 'app', 'server', 'package.json'), 'utf8'));
     assert.equal(installed.version, manifest.version);
     const updates = await json('/api/updates');
@@ -69,14 +72,32 @@ async function launch(previous) {
     assert.equal(books.length, 1);
     const book = books[0];
     assert(book.isExample);
+    assert.equal(book.explanationLanguage, 'en');
+    const sample = JSON.parse(read('app', 'examples', 'bounds', 'study-book.en.json'));
+    assert.equal(book.title, sample.title);
+    assert.equal(book.generatedChapterCount, 2);
     if (previous) assert.equal(book.id, previous.id);
-    const sources = (await json('/api/books/' + book.id)).book.sources;
+    const { book: opened } = await json('/api/books/' + book.id);
+    assert.equal(opened.explanationLanguage, 'en');
+    const { sources, chapters } = opened;
+    assert.equal(chapters[0].nodes.bounds.content, sample.chapters[0].nodes.bounds.content);
+    assert.equal(chapters[0].nodes.bounds.quality.quizzes[0].status, 'conflict');
+    assert.equal(chapters[0].nodes.equality.turns.length, 2);
     assert.deepEqual(sources.map(x=>x.origin).sort(), ['practice.pdf','scope.pdf']);
     for (const s of sources) {
+      const path = '/api/books/' + book.id + '/sources/' + s.id;
+      const { source } = await json(path);
+      const expected = sample.sources.find(item => item.origin === s.origin);
+      assert.equal(source.content, expected.content);
+      assert.equal(source.meta.pageCount, expected.meta.pageCount);
       const pdf = read('app','examples','bounds',s.origin);
-      const original = await get('/api/books/' + book.id + '/sources/' + s.id + '/original.pdf');
+      const original = await get(path + '/original.pdf');
       assert(Buffer.from(await original.arrayBuffer()).equals(pdf));
     }
+    const again = await get('/api/books/example', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    assert.equal((await again.json()).book.id, book.id);
     const reportedPort = execFileSync(node, [...args, '--print-port'], { ...options, encoding: 'utf8', timeout: 15000 });
     assert.equal(Number(reportedPort.trim()), port);
     assert(existsSync(join(data,'study-book.db')));
@@ -91,11 +112,15 @@ async function launch(previous) {
 
 try {
   mkdirSync(prefs);
-  writeFileSync(join(prefs, 'settings.json'), JSON.stringify({ proxyMode: 'direct', providerMode:'api-key' }));
+  writeFileSync(join(prefs, 'settings.json'), JSON.stringify({ proxyMode: 'direct', providerMode:'api-key', uiLanguage: 'system' }));
   const sqlite = "new (require('node:sqlite').DatabaseSync)(':memory:').exec('CREATE VIRTUAL TABLE pages USING fts5(text)')";
   execFileSync(node, ['--no-warnings=ExperimentalWarning','-e', sqlite], options);
   for (const file of ['LICENSE','runtime/LICENSE','THIRD_PARTY_NOTICES.md','app/web/dist/THIRD-PARTY-NOTICES.txt']) {
     assert(read(file).length > 50, file);
+  }
+  for (const file of ['study-book.json', 'study-book.en.json', 'scope.pdf', 'practice.pdf']) {
+    const original = readFileSync(join(import.meta.dirname, '..', 'examples', 'bounds', file));
+    assert(read('app', 'examples', 'bounds', file).equals(original), 'Packaged sample differs: ' + file);
   }
   const first = await launch();
   if (process.platform !== 'linux') {
@@ -104,7 +129,7 @@ try {
     writeFileSync(join(components, 'chatgpt.sb-login'), 'untrusted test file');
   }
   await launch(first);
-  console.log('OK: installed LeafBook', manifest.version, process.platform, process.arch, 'SQLite/FTS5, page, examples, both PDFs, user profile and restart');
+  console.log('OK: installed LeafBook', manifest.version, process.platform, process.arch, 'SQLite/FTS5, page, both samples, offline en_US library, both PDFs and reuse after restart');
 } finally {
   rmSync(home, { recursive: true, force: true, maxRetries: 3 });
 }

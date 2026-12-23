@@ -1,3 +1,4 @@
+import { t } from './language';
 import type { KnowledgeNode, NodeCitation } from '../types';
 import { codeFence, containerPrefix, INLINE_CODE, type CodeFence } from './markdown-math';
 
@@ -54,7 +55,7 @@ function citationGroup(items: NodeCitation[]) {
     const end = pages[i]!;
     ranges.push(start === end ? String(start) : `${start}–${end}`);
   }
-  return { citations, label: `S${first.sourceIndex} · p.${ranges.join('、')}` };
+  return { citations, label: `S${first.sourceIndex} · p.${ranges.join(t('、', ', '))}` };
 }
 
 function citationRuns(text: string, verified: ReadonlyMap<string, NodeCitation>) {

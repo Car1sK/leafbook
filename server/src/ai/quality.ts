@@ -1,6 +1,7 @@
 import { checkQuizGroup } from './quiz-check.js';
 import { contradictoryQuestions, newQuizId, quizzesIn, type QuizRef } from './quiz-blocks.js';
 import { hashQuizQuestion, type QuizCheck } from '../shared/quiz.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
 import { quizConflict } from '../shared/quality-rules.js';
 import type { AIProviderManager, StreamTextParams, StreamTextResult } from './provider.js';
 import type { TokenUsage } from '../types.js';
@@ -68,10 +69,20 @@ export function qualitySession(
 }
 export type QualitySession = ReturnType<typeof qualitySession>;
 
+// The parser's original conflict string is part of quizKey. Only localize the check.
+function parserConflict(reason: string | undefined, study?: StudyLanguages) {
+  if (reason === '标出的答案与选项内容不一致。')
+    return studyText(study, reason, 'The marked answer does not match the option text.');
+  if (reason === '题目含空白或重复选项。')
+    return studyText(study, reason, 'The question contains blank or duplicate options.');
+  return reason;
+}
+
 export async function checkNewQuizzes(
   rows: QuizRef[],
   evidence: string,
   session: QualitySession,
+  study?: StudyLanguages,
 ): Promise<QuizCheck[]> {
   const ids = new Map<string, string>();
   const distinct = [...new Map(rows.map(row => [row.key, row])).values()];
@@ -82,16 +93,16 @@ export async function checkNewQuizzes(
     const multiple = conflicts.has(hashQuizQuestion(item.question, item.options));
     const values = raw as Record<string, unknown>;
     const conflict =
-      item.conflict ??
-      quizConflict(item) ??
+      parserConflict(item.conflict, study) ??
+      quizConflict(item, study) ??
       (multiple
-        ? '相同题目给出了不同的正确选项。'
+        ? studyText(study, '相同题目给出了不同的正确选项。', 'The same question has different marked answers.')
         : (typeof values.answerLetter === 'string') !== (typeof values.answerText === 'string')
-          ? '答案缺少对应的选项字母或原文。'
+          ? studyText(study, '答案缺少对应的选项字母或原文。', 'The answer is missing its option letter or exact text.')
           : undefined);
     return { id, ...item, conflict };
   });
-  const checks = await checkQuizGroup(tasks, evidence, session.send, session.signal);
+  const checks = await checkQuizGroup(tasks, evidence, session.send, session.signal, study);
   return checks.map(({ id, ...check }) => ({
     ...check,
     key: ids.get(id)!,
@@ -99,8 +110,14 @@ export async function checkNewQuizzes(
   }));
 }
 
-export function newQuizChecks(text: string, evidence: string, session: QualitySession, notify: () => void) {
+export function newQuizChecks(
+  text: string,
+  evidence: string,
+  session: QualitySession,
+  notify: () => void,
+  study?: StudyLanguages,
+) {
   const rows = quizzesIn(text);
   if (rows.length) notify();
-  return checkNewQuizzes(rows, evidence, session);
+  return checkNewQuizzes(rows, evidence, session, study);
 }

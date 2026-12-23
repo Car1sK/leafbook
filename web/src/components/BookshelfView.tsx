@@ -24,7 +24,9 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { CHATGPT_LIMIT_MESSAGE, hasModelConfig, needsLocalModel } from '../../../server/src/shared/model-connection';
+import { defaultExplanationLanguage, studyText, t, uiLanguage, useLanguage, type StudyLanguages } from '../lib/language';
+import { StudyLanguageFields } from './LanguageControls';
+import { CHATGPT_LIMIT_MESSAGE, CHATGPT_LIMIT_EN, isPlanLimit, hasModelConfig, needsLocalModel } from '../../../server/src/shared/model-connection';
 import { MAX_SOURCES_PER_BOOK, sourceMatches, useSourceDraft } from '../lib/sourceFiles';
 import { RestoreBookButton } from './RestoreBookButton';
 import { SourcePageStatus } from './SourcePageStatus';
@@ -51,17 +53,21 @@ interface DraftSource {
 }
 
 function formatShortChars(n: number): string {
+  if (uiLanguage() === 'en') {
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k chars`;
+    return n === 1 ? '1 char' : `${n} chars`;
+  }
   if (n >= 10000) return `${(n / 10000).toFixed(1)} 万字`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k 字`;
   return `${n} 字`;
 }
 
 function anchorKindLabel(kind: BookReferenceAnchor['kind']): string {
-  if (kind === 'course') return '公开课';
-  if (kind === 'docs') return '官方文档';
-  if (kind === 'paper') return '论文';
-  if (kind === 'standard') return '标准';
-  return '教材';
+  if (kind === 'course') return t('公开课', 'Open course');
+  if (kind === 'docs') return t('官方文档', 'Official docs');
+  if (kind === 'paper') return t('论文', 'Paper');
+  if (kind === 'standard') return t('标准', 'Standard');
+  return t('教材', 'Textbook');
 }
 
 interface ReviewBannerInfo {
@@ -96,6 +102,9 @@ function isAiReady(settings: PublicSettingsResponse | null): boolean {
 function formatUpdatedAt(iso: string): string {
   try {
     const d = new Date(iso);
+    if (uiLanguage() === 'en') {
+      return d.toLocaleString('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
     return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   } catch {
     return '';
@@ -115,6 +124,8 @@ export function BookshelfView({
   onOpenSettings,
   onOpenReview,
 }: BookshelfViewProps) {
+  useLanguage();
+  const [languages, setLanguages] = useState<StudyLanguages>({});
   const [title, setTitle] = useState('');
   const [background, setBackground] = useState('');
   const [goal, setGoal] = useState('');
@@ -122,6 +133,11 @@ export function BookshelfView({
   const [wantsCompanion, setCompanion] = useState(()=>window.location.hash==='#/companion');
   const companion = wantsCompanion && companionReady;
   const [learningMode, setLearningMode] = useState<LearningMode>('deep');
+  const study: StudyLanguages = {
+    explanationLanguage: languages.explanationLanguage ?? defaultExplanationLanguage(),
+    ...(learningMode === 'review' && languages.examAnswerLanguage?.trim()
+      ? { examAnswerLanguage: languages.examAnswerLanguage.trim() } : {}),
+  };
   const [showExtra, setShowExtra] = useState(false);
   const [fileFilter, setFileFilter] = useState('');
   const [manualMode, setManualMode] = useState(false);
@@ -138,21 +154,22 @@ export function BookshelfView({
   const [preferredReference, setPreferredReference] = useState('');
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [issue, setError] = useState<string | { text: () => string } | null>(null);
+  const error = typeof issue === 'string' ? issue : issue?.text();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [openingExample, setOpeningExample] = useState(false);
-  const [exampleError, setExampleError] = useState('');
-  const example = books.find(book => book.isExample);
+  const [exampleError, setExampleError] = useState<string | null>(null);
+  const example = books.find(book => book.isExample && (book.exampleLanguage ?? 'zh-CN') === uiLanguage());
   const uploads = useSourceDraft(setError);
 
   async function openExample() {
     if (openingExample) return;
     setOpeningExample(true);
-    setExampleError('');
+    setExampleError(null);
     try {
       onBookCreated((await api.openExample()).book);
     } catch (err) {
-      setExampleError(err instanceof Error ? err.message : '示例书未能打开，请重试。');
+      setExampleError(err instanceof Error ? err.message : '');
     } finally {
       setOpeningExample(false);
     }
@@ -165,13 +182,13 @@ export function BookshelfView({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const ready = isAiReady(settings);
-  const connectHelp = settings && needsLocalModel(settings)
-    ? '请在设置中启用本机 Ollama。已保存的书本仍可离线阅读。'
+  const connectHelp = () => settings && needsLocalModel(settings)
+    ? t('请在设置中启用本机 Ollama。已保存的书本仍可离线阅读。', 'Enable local Ollama in Settings. You can still read saved books offline.')
     : settings?.apiKey.needsActivation
-      ? '已保存的模型服务尚未启用，请在设置中核对后点「保存并启用」。'
+      ? t('已保存的模型服务尚未启用，请在设置中核对后点「保存并启用」。', 'Your saved model is inactive. Check the connection in Settings and select “Save and enable”.')
       : settings?.chatgpt.available
-        ? '请先在设置中登录 ChatGPT，或配置 API Key / 本机 Ollama。'
-        : '请先在设置中配置 API Key 或本机 Ollama。';
+        ? t('请先在设置中登录 ChatGPT，或配置 API Key / 本机 Ollama。', 'In Settings, sign in to ChatGPT or set up an API key or local Ollama.')
+        : t('请先在设置中配置 API Key 或本机 Ollama。', 'Set up an API key or local Ollama in Settings.');
   const hasFreshDiscovery = Boolean(discoveryResult && discoveredForTitle && discoveredForTitle === title.trim());
 
   function resetDiscoveryState() {
@@ -187,6 +204,7 @@ export function BookshelfView({
   }
 
   function handleTitleChange(nextTitle: string) {
+    if (!title && nextTitle && !languages.explanationLanguage) setLanguages({ ...languages, explanationLanguage: study.explanationLanguage });
     setTitle(nextTitle);
     if (discoveredForTitle && nextTitle.trim() !== discoveredForTitle) {
       resetDiscoveryState();
@@ -206,6 +224,7 @@ export function BookshelfView({
     try {
       const res = await api.discoverSources(
         {
+          explanationLanguage: study.explanationLanguage,
           title: clean,
           preferredReference: prefRef?.trim() || undefined,
         },
@@ -222,7 +241,7 @@ export function BookshelfView({
       return res;
     } catch (err) {
       if (controller.signal.aborted || discoverSeqRef.current !== seq) return null;
-      setDiscoveryError(err instanceof Error ? err.message : '匹配公开资料失败，可以直接生成目录。');
+      setDiscoveryError(err instanceof Error ? err.message : '');
       return null;
     } finally {
       if (discoverSeqRef.current === seq) {
@@ -269,7 +288,8 @@ export function BookshelfView({
       const trimmed = prev.trim();
       if (!trimmed) return preset;
       if (trimmed.includes(preset)) return trimmed;
-      return `${trimmed}；${preset}`.slice(0, 600);
+      const separator = /[.!?]$/.test(trimmed) ? ' ' : '. ';
+      return studyText(study, `${trimmed}；${preset}`, `${trimmed}${separator}${preset}`).slice(0, 600);
     });
   }
 
@@ -284,11 +304,11 @@ export function BookshelfView({
   async function handleRunQuickDiagnostic() {
     const cleanTitle = title.trim();
     if (!cleanTitle) {
-      setError('请先输入想学的主题，再做摸底。');
+      setError({ text: () => t('请先输入想学的主题，再做摸底。', 'Enter a topic before taking the quiz.') });
       return;
     }
     if (!ready) {
-      setError('当前尚未连接可用的 AI 模型，请先配置连接。');
+      setError({ text: () => t('当前尚未连接可用的 AI 模型，请先配置连接。', 'Connect an AI model in Settings first.') });
       return;
     }
     setDiagLoading(true);
@@ -299,6 +319,7 @@ export function BookshelfView({
     }
     try {
       const res = await api.generateDiagnosticQuestions({
+        explanationLanguage: study.explanationLanguage,
         title: cleanTitle,
         background: background.trim() || undefined,
         goal: goal.trim() || undefined,
@@ -306,7 +327,7 @@ export function BookshelfView({
       setDiagQuestions(res.questions);
       setDiagAnswers({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : '生成摸底题失败，请重试。');
+      setError(err instanceof Error ? err.message : { text: () => t('生成摸底题失败，请重试。', 'Could not generate the quiz. Try again.') });
     } finally {
       setDiagLoading(false);
     }
@@ -317,7 +338,7 @@ export function BookshelfView({
     const cleanTitle = title.trim();
     if (!cleanTitle) return;
     if (!ready) {
-      setError(connectHelp);
+      setError({ text: connectHelp });
       return;
     }
 
@@ -338,7 +359,8 @@ export function BookshelfView({
         });
       const diagSummary =
         answeredDiag.length > 0
-          ? answeredDiag.map((a) => `${a.topicTag}：${a.selectedText}`).join('；')
+          ? answeredDiag.map((a) => studyText(study, `${a.topicTag}：${a.selectedText}`, `${a.topicTag}: ${a.selectedText}`))
+              .join(studyText(study, '；', '\n'))
           : undefined;
 
       const autoDrafts: DraftSource[] =
@@ -363,6 +385,7 @@ export function BookshelfView({
 
       const res = await api.generateOutline(
         {
+          ...study,
           title: cleanTitle,
           background: background.trim() || undefined,
           goal: goal.trim() || undefined,
@@ -391,6 +414,7 @@ export function BookshelfView({
         controller.signal,
       );
       setTitle('');
+      setLanguages({});
       setBackground('');
       setGoal('');
       setFocusDirective('');
@@ -402,10 +426,10 @@ export function BookshelfView({
       onBookCreated(res.book);
     } catch (err) {
       if (controller.signal.aborted) {
-        setError('已取消目录生成。');
+        setError({ text: () => t('已取消目录生成。', 'Outline generation canceled.') });
       } else {
         await uploads.handleDraftChange(err);
-        setError(err instanceof Error ? err.message : '生成目录失败，请重试。');
+        setError(err instanceof Error ? err.message : { text: () => t('生成目录失败，请重试。', 'Could not generate the outline. Try again.') });
       }
     } finally {
       abortRef.current = null;
@@ -426,22 +450,27 @@ export function BookshelfView({
         .map((l) => l.trim())
         .filter(Boolean);
       if (lines.length === 0) {
-        setError('请至少输入一行章节标题，每行一章。');
+        setError({ text: () => t('请至少输入一行章节标题，每行一章。', 'Enter at least one chapter title, one per line.') });
         return;
       }
       setGenerating(true);
       try {
         const res = await api.createManualBook({
+          ...study,
           title: cleanTitle,
           background: background.trim() || undefined,
           goal: goal.trim() || undefined,
           focusDirective: focusDirective.trim() || undefined,
-          overview: goal.trim() || `围绕「${cleanTitle}」自主规划的知识书本。`,
+          overview: goal.trim() || studyText(study, `围绕「${cleanTitle}」自主规划的知识书本。`, `A custom study guide to ${cleanTitle}.`),
           learningMode,
           sourceDraft: uploads.sourceDraft,
-          chapters: lines.map((line) => ({ title: line, summary: '点击进入本章生成详细讲解。' })),
+          chapters: lines.map((line) => ({
+            title: line,
+            summary: studyText(study, '点击进入本章生成详细讲解。', 'Open this chapter to generate a detailed lesson.'),
+          })),
         });
         setTitle('');
+        setLanguages({});
         setBackground('');
         setGoal('');
         setFocusDirective('');
@@ -451,7 +480,7 @@ export function BookshelfView({
         onBookCreated(res.book);
       } catch (err) {
         await uploads.handleDraftChange(err);
-        setError(err instanceof Error ? err.message : '建书失败。');
+        setError(err instanceof Error ? err.message : { text: () => t('建书失败。', 'Could not create the book.') });
       } finally {
         setGenerating(false);
       }
@@ -459,7 +488,7 @@ export function BookshelfView({
     }
 
     if (!ready) {
-      setError(connectHelp);
+      setError({ text: connectHelp });
       return;
     }
 
@@ -478,39 +507,48 @@ export function BookshelfView({
       setConfirmDeleteId(null);
       onBookDeleted(bookId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除书本失败。');
+      setError(err instanceof Error ? err.message : { text: () => t('删除书本失败。', 'Could not delete the book.') });
     }
   }
 
   const modeTitle =
     learningMode === 'review'
-      ? '这次考试要复习什么？'
+      ? t('这次考试要复习什么？', 'What’s on your exam?')
       : learningMode === 'fast'
-        ? '建一本主题速查手册'
-        : '想系统学点什么？';
+        ? t('建一本主题速查手册', 'Create a quick reference guide')
+        : t('想系统学点什么？', 'What would you like to learn?');
   const modeSub =
     learningMode === 'review'
-      ? '从零基础学做题，先读懂题目和原理，再看卷面怎么写。不加入长期复习。'
+      ? t('从零基础学做题，先读懂题目和原理，再看卷面怎么写。不加入长期复习。', 'Understand the question and the ideas behind it, then learn how to write your answer. Exam questions stay out of long-term review.')
       : learningMode === 'fast'
-        ? '直给核心结论、对比表与可运行示例，省去铺垫，方便随时查阅。'
-        : '按章节推进主线，在接缝随时开分支、划词挂旁支追问，不把对话聊跑偏。';
+        ? t('直给核心结论、对比表与可运行示例，省去铺垫，方便随时查阅。', 'Get key takeaways, comparison tables and runnable examples for quick reference.')
+        : t('按章节推进主线，在接缝随时开分支、划词挂旁支追问，不把对话聊跑偏。', 'Follow the main path chapter by chapter. Branch off between sections or highlight text to ask a side question without losing your place.');
   const topicPlaceholder =
     learningMode === 'review'
-      ? '例如：统计学期末，按考纲复习，用样卷示范解法…'
-      : '例如：信息论入门、Transformer 架构原理、现代宏观经济学…';
+      ? t('例如：统计学期末，按考纲复习，用样卷示范解法…', 'E.g. Statistics final, using the syllabus and worked practice questions…')
+      : t('例如：信息论入门、Transformer 架构原理、现代宏观经济学…', 'E.g. Information theory, Transformer architecture, modern macroeconomics…');
 
   const directivePresets = [
-    { label: '仅限上传材料', value: '仅限上传材料范围' },
-    { label: '推导与原例题', value: '保留公式推导与原例题检测' },
-    { label: '论文横向对比', value: '多篇论文方法与结论横向对比' },
+    {
+      label: t('仅限上传材料', 'Uploads only'),
+      value: studyText(study, '仅限上传材料范围', 'Use only the uploaded materials'),
+    },
+    {
+      label: t('推导与原例题', 'Derivations and examples'),
+      value: studyText(study, '保留公式推导与原例题检测', 'Keep formula derivations and use the original examples to test my understanding'),
+    },
+    {
+      label: t('论文横向对比', 'Compare papers'),
+      value: studyText(study, '多篇论文方法与结论横向对比', 'Compare the methods and findings across papers'),
+    },
   ];
 
   const renderSourceChips = () =>
     draftSources.length > 0 ? (
       <div className="draft-sources-chips">
         {draftSources.length > 8 && (
-          <input type="search" className="text-input source-filter" aria-label="筛选待导入资料"
-            value={fileFilter} placeholder="按标题或编号筛选" onChange={e => setFileFilter(e.target.value)}
+          <input type="search" className="text-input source-filter" aria-label={t('筛选待导入资料', 'Filter sources to import')}
+            value={fileFilter} placeholder={t('按标题或编号筛选', 'Filter by title or number')} onChange={e => setFileFilter(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} />
         )}
         {draftSources.map((src, idx) => {
@@ -520,11 +558,11 @@ export function BookshelfView({
               <FileText size={12} />
               <span className="draft-source-label">{(learningMode === 'review' || draftSources.length > 8) && `S${idx + 1} · `}{src.title}</span>
               {src.meta?.hasExercises && (
-                <span className="draft-source-chip__badge">含例题</span>
+                <span className="draft-source-chip__badge">{t('含例题', 'Examples')}</span>
               )}
               <button
                 type="button"
-                aria-label={`移除 ${src.title}`}
+                aria-label={t(`移除 ${src.title}`, `Remove ${src.title}`)}
                 disabled={generating || parsingFile}
                 onClick={() => void uploads.remove(src.id)}
               >
@@ -545,7 +583,7 @@ export function BookshelfView({
       <div className="directive-block__head">
         <label className="field-label" htmlFor="book-focus-directive">
           <SlidersHorizontal size={12} className="directive-block__icon" />
-          限定范围与要求
+          {t('限定范围与要求', 'Scope and requirements')}
         </label>
         <div className="directive-preset-row">
           {directivePresets.map((preset) => (
@@ -568,7 +606,7 @@ export function BookshelfView({
         maxLength={600}
         value={focusDirective}
         onChange={(e) => setFocusDirective(e.target.value)}
-        placeholder="选填：指定侧重点、排除内容或考纲要求（例：只讲核心推导，不扩写历史背景）"
+        placeholder={t('选填：指定侧重点、排除内容或考纲要求（例：只讲核心推导，不扩写历史背景）', 'Optional focus, exclusions or exam topics, e.g. cover key derivations and skip the history')}
         disabled={generating || parsingFile}
       />
     </div>
@@ -586,22 +624,23 @@ export function BookshelfView({
           {parsingFile ? <Loader2 size={13} className="spin" /> : <Upload size={13} />}
           {uploads.progress || buttonText}
         </button>
-        {uploads.progress && <button type="button" className="link-btn" onClick={uploads.stop}>停止导入</button>}
+        {uploads.progress && <button type="button" className="link-btn" onClick={uploads.stop}>{t('停止导入', 'Stop import')}</button>}
         <span className="sources-hint" role="status">
-          {draftSources.length ? `已导入 ${draftSources.length} / ${MAX_SOURCES_PER_BOOK} 份` : compactHint}
+          {draftSources.length ? t(`已导入 ${draftSources.length} / ${MAX_SOURCES_PER_BOOK} 份`, `${draftSources.length} / ${MAX_SOURCES_PER_BOOK} sources imported`) : compactHint}
         </span>
         {draftSources.length > 1 && !parsingFile && (
           <button type="button" className="link-btn" disabled={generating} onClick={() => {
-            if (window.confirm(`取消选择这 ${draftSources.length} 份资料？本机原文件会保留。`)) {
+            if (window.confirm(t(`取消选择这 ${draftSources.length} 份资料？本机原文件会保留。`, `Deselect all ${draftSources.length} sources? The original files will stay on this device.`))) {
               uploads.clear();
               setFileFilter('');
               setError(null);
             }
-          }}>清空选择</button>
+          }}>{t('清空选择', 'Clear selection')}</button>
         )}
         {uploads.pending && !parsingFile && (
           <button type="button" className="link-btn" disabled={generating || parsingFile} onClick={uploads.resume}>
-            继续使用上次上传的 {uploads.pending} 份资料
+            {t(`继续使用上次上传的 ${uploads.pending} 份资料`,
+              uploads.pending === 1 ? 'Reuse the last upload' : `Reuse ${uploads.pending} previous uploads`)}
           </button>
         )}
       </div>
@@ -614,19 +653,23 @@ export function BookshelfView({
       <div className="bookshelf-container">
         {/* Today's Warm-up Review Strip (FSRS capped, zero avalanche) */}
         {reviewInfo && reviewInfo.totalCards > 0 && (
-          <section className="bookshelf-warmup" aria-label="今日复习">
+          <section className="bookshelf-warmup" aria-label={t('今日复习', 'Daily review')}>
             <div className="bookshelf-warmup__left">
               <Flame size={16} className="bookshelf-warmup__icon" />
               <div>
                 <strong>
                   {reviewInfo.dueToday > 0
-                    ? `今日复习：${reviewInfo.dueToday} 题待巩固`
-                    : `今日复习已完成（共 ${reviewInfo.completedToday} 题）`}
+                    ? t(`今日复习：${reviewInfo.dueToday} 题待巩固`,
+                        reviewInfo.dueToday === 1 ? '1 card due today' : `${reviewInfo.dueToday} cards due today`)
+                    : t(`今日复习已完成（共 ${reviewInfo.completedToday} 题）`,
+                        reviewInfo.completedToday === 1 ? 'Daily review complete (1 card)' : `Daily review complete (${reviewInfo.completedToday} cards)`)}
                 </strong>
                 <span>
                   {reviewInfo.deferredCount > 0
-                    ? `其余 ${reviewInfo.deferredCount} 张已自动顺延，每天只复习少量题目`
-                    : `复习库共有 ${reviewInfo.totalCards} 张卡片`}
+                    ? t(`其余 ${reviewInfo.deferredCount} 张已自动顺延，每天只复习少量题目`,
+                        reviewInfo.deferredCount === 1 ? '1 card was deferred to keep today’s review short.' : `${reviewInfo.deferredCount} cards were deferred to keep today’s review short.`)
+                    : t(`复习库共有 ${reviewInfo.totalCards} 张卡片`,
+                        reviewInfo.totalCards === 1 ? '1 card in your deck' : `${reviewInfo.totalCards} cards in your deck`)}
                 </span>
               </div>
             </div>
@@ -636,9 +679,9 @@ export function BookshelfView({
                 style={{ textDecoration: 'none', padding: '5px 10px', fontSize: 12.5 }}
                 href={api.exportAnkiTsvUrl()}
                 download
-                title="导出为 Anki TSV 卡片"
+                title={t('导出为 Anki TSV 卡片', 'Export Anki cards as TSV')}
               >
-                <Download size={12} /> 导出 Anki
+                <Download size={12} /> {t('导出 Anki', 'Export to Anki')}
               </a>
               <button
                 type="button"
@@ -646,49 +689,51 @@ export function BookshelfView({
                 style={{ padding: '6px 13px', fontSize: 12.5 }}
                 onClick={onOpenReview}
               >
-                {reviewInfo.dueToday > 0 ? '开始今日复习' : '查看复习卡组'}
+                {reviewInfo.dueToday > 0 ? t('开始今日复习', 'Start review') : t('查看复习卡组', 'View deck')}
               </button>
             </div>
           </section>
         )}
 
         {/* Create New Book Panel */}
-        <section className="create-panel" aria-label={companion?'边做边学':'新建学习书本'}>
+        <section className="create-panel" aria-label={companion ? t('边做边学', 'Learn by doing') : t('新建学习书本', 'Create a book')}>
           <div className="create-panel__head">
             <div className="create-panel__heading">
-              <h1>{companion?'边做边学':modeTitle}</h1>
-              <p className="create-panel__sub">{companion?'从项目对话里找出值得弄懂的一步，帮你判断方案、定位问题或验收结果。':modeSub}</p>
+              <h1>{companion ? t('边做边学', 'Learn by doing') : modeTitle}</h1>
+              <p className="create-panel__sub">{companion
+                ? t('从项目对话里找出值得弄懂的一步，帮你判断方案、定位问题或验收结果。', 'Explore a step from a project conversation to evaluate a plan, track down a problem or check the result.')
+                : modeSub}</p>
             </div>
-            <div className="mode-pill-group mode-pill-group--shelf" role="group" aria-label="默认学习档位">
+            <div className="mode-pill-group mode-pill-group--shelf" role="group" aria-label={t('默认学习档位', 'Default study mode')}>
               <button
                 type="button"
                 className={!companion && learningMode === 'deep' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('deep')}
-                title="深学：按章节分步讲透，支持随堂小测与长期复习"
+                title={t('深学：按章节分步讲透，支持随堂小测与长期复习', 'Deep study covers each chapter step by step, with quizzes and long-term review.')}
               >
-                深学
+                {t('深学', 'Deep study')}
               </button>
               <button
                 type="button"
                 className={!companion && learningMode === 'review' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('review')}
-                title="复习：紧扣上传的考纲、讲义与样卷备考，不加入长期复习"
+                title={t('复习：紧扣上传的考纲、讲义与样卷备考，不加入长期复习', 'Exam review uses your syllabus, notes and practice exams. Questions stay out of long-term review.')}
               >
-                复习
+                {t('复习', 'Exam review')}
               </button>
               <button
                 type="button"
                 className={!companion && learningMode === 'fast' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('fast')}
-                title="速查：直给核心结论、对比表与代码示例，适合快速查阅"
+                title={t('速查：直给核心结论、对比表与代码示例，适合快速查阅', 'Quick lookup gives you key takeaways, comparison tables and code examples.')}
               >
-                速查
+                {t('速查', 'Quick lookup')}
               </button>
               {companionReady && <button type="button" className={companion?'is-active':''} aria-pressed={companion}
                 disabled={generating || parsingFile || discovering || diagLoading}
                 onClick={()=>{ setCompanion(true);window.history.replaceState(null,'','#/companion'); }}
-                title="从与 AI 的真实对话中学习怎样做判断">
-                伴学
+                title={t('从与 AI 的真实对话中学习怎样做判断', 'Practice making decisions with real AI conversations.')}>
+                {t('伴学', 'Learn by doing')}
               </button>}
             </div>
           </div>
@@ -720,7 +765,7 @@ export function BookshelfView({
                   className="secondary-btn"
                   onClick={() => abortRef.current?.abort()}
                 >
-                  <Loader2 size={15} className="spin" /> 取消生成
+                  <Loader2 size={15} className="spin" /> {t('取消生成', 'Cancel generation')}
                 </button>
               ) : discovering ? (
                 <button
@@ -728,15 +773,18 @@ export function BookshelfView({
                   className="secondary-btn"
                   onClick={() => void executeGenerateOutline({ skipDiscovery: true })}
                 >
-                  <Loader2 size={15} className="spin" /> 跳过找资料，直接生成
+                  <Loader2 size={15} className="spin" /> {t('跳过找资料，直接生成', 'Skip and generate')}
                 </button>
               ) : (
                 <button type="submit" disabled={parsingFile} className="primary-btn create-submit-btn">
                   {manualMode ? <Plus size={16} /> : <Sparkles size={15} />}
-                  {manualMode ? '创建书本' : hasFreshDiscovery ? '确认并生成目录' : '生成书本目录'}
+                  {manualMode ? t('创建书本', 'Create book') : hasFreshDiscovery ? t('确认并生成目录', 'Confirm and generate') : t('生成书本目录', 'Generate outline')}
                 </button>
               )}
             </div>
+
+            <StudyLanguageFields value={languages} onChange={setLanguages} review={learningMode === 'review'}
+              disabled={generating || diagLoading || discovering} />
 
             {!manualMode && learningMode !== 'review' && (
               <div className="create-panel__foot">
@@ -747,8 +795,9 @@ export function BookshelfView({
                     onClick={() => setShowExtra((v) => !v)}
                   >
                     {showExtra ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                    补充背景、要求或资料
-                    {draftSources.length > 0 ? `（${draftSources.length}）` : ''}
+                    {draftSources.length > 0
+                      ? t(`补充背景、要求或资料（${draftSources.length}）`, `Details and sources (${draftSources.length})`)
+                      : t('补充背景、要求或资料', 'Add details or sources')}
                   </button>
                   <button
                     type="button"
@@ -757,11 +806,11 @@ export function BookshelfView({
                     onClick={() => void handleRunQuickDiagnostic()}
                   >
                     {diagLoading ? <Loader2 size={13} className="spin" /> : <Compass size={13} />}
-                    {diagQuestions.length > 0 ? '重出摸底题' : '先做 3 题摸底'}
+                    {diagQuestions.length > 0 ? t('重出摸底题', 'New quiz') : t('先做 3 题摸底', 'Take a 3-question quiz')}
                   </button>
                   <label
                     className="discover-opt-toggle"
-                    title="默认关闭。勾选后会在建书前联网查找公开教材、文档和论文，确认后再挂载进本书。"
+                    title={t('默认关闭。勾选后会在建书前联网查找公开教材、文档和论文，确认后再挂载进本书。', 'Off by default. Search online for public textbooks, documents and papers before creating your book. Only confirmed sources are added.')}
                   >
                     <input
                       type="checkbox"
@@ -773,7 +822,7 @@ export function BookshelfView({
                         if (!checked) resetDiscoveryState();
                       }}
                     />
-                    <span>自动匹配公开资料</span>
+                    <span>{t('自动匹配公开资料', 'Auto-match public sources')}</span>
                   </label>
                 </div>
                 <button
@@ -781,14 +830,14 @@ export function BookshelfView({
                   className="link-btn create-manual-switch"
                   onClick={() => setManualMode(true)}
                 >
-                  手动输目录
+                  {t('手动输目录', 'Enter outline manually')}
                 </button>
               </div>
             )}
 
             {!manualMode && autoDiscover && (
               <p className="shelf-discover-empty-note">
-                开启后，会将书名发往当前模型、维基百科、OpenAlex、arXiv（及已启用的补充搜索）查找公开资料，不会上传你的本地文件。
+                {t('开启后，会将书名发往当前模型、维基百科、OpenAlex、arXiv（及已启用的补充搜索）查找公开资料，不会上传你的本地文件。', 'This sends the book title to your model, Wikipedia, OpenAlex, arXiv and any additional search service you enabled. The search won’t upload local files.')}
               </p>
             )}
 
@@ -796,15 +845,15 @@ export function BookshelfView({
               <>
                 <div className="review-setup-strip">
                   {renderUploadBlock(
-                    `支持 PDF、PPTX、Markdown 等，每本最多 ${MAX_SOURCES_PER_BOOK} 份`,
-                    '上传考纲 / 样卷 / 讲义 / 论文',
+                    t(`支持 PDF、PPTX、Markdown 等，每本最多 ${MAX_SOURCES_PER_BOOK} 份`, `Syllabi, practice exams, notes or papers in PDF, PPTX, Markdown and more. Up to ${MAX_SOURCES_PER_BOOK} files per book.`),
+                    t('上传考纲 / 样卷 / 讲义 / 论文', 'Upload exam materials'),
                   )}
                   {renderDirectiveBlock()}
                 </div>
                 <div className="create-panel__foot create-panel__foot--quiet">
                   <label
                     className="discover-opt-toggle"
-                    title="复习模式默认只用你上传的材料。勾选后会用书名向当前模型与公开库联网查找资料。"
+                    title={t('复习模式默认只用你上传的材料。勾选后会用书名向当前模型与公开库联网查找资料。', 'Exam review uses only your uploads by default. Enable this to send the book title to the current model and public databases to find more sources.')}
                   >
                     <input
                       type="checkbox"
@@ -816,14 +865,14 @@ export function BookshelfView({
                         if (!checked) resetDiscoveryState();
                       }}
                     />
-                    <span>同时联网补充公开资料</span>
+                    <span>{t('同时联网补充公开资料', 'Also search for public sources')}</span>
                   </label>
                   <button
                     type="button"
                     className="link-btn create-manual-switch"
                     onClick={() => setManualMode(true)}
                   >
-                    手动输目录
+                    {t('手动输目录', 'Enter outline manually')}
                   </button>
                 </div>
               </>
@@ -833,7 +882,7 @@ export function BookshelfView({
               <div className="shelf-diagnostic-box">
                 <div className="shelf-diagnostic-box__head">
                   <span>
-                    <Compass size={13} /> 快速摸底（勾选后生成目录将跳过你已掌握的基础）
+                    <Compass size={13} /> {t('快速摸底（勾选后生成目录将跳过你已掌握的基础）', 'Answer these questions to skip familiar basics in your outline.')}
                   </span>
                   <button
                     type="button"
@@ -844,7 +893,7 @@ export function BookshelfView({
                       setDiagAnswers({});
                     }}
                   >
-                    跳过
+                    {t('跳过', 'Skip')}
                   </button>
                 </div>
                 <div className="diagnostic-modal__questions">
@@ -879,7 +928,7 @@ export function BookshelfView({
               <div className="shelf-discover-status" role="status" aria-live="polite">
                 <div className="shelf-discover-status__left">
                   <Loader2 size={14} className="spin" />
-                  <span>正在查找参考教材，并核实可公开访问的文档与讲义…</span>
+                  <span>{t('正在查找参考教材，并核实可公开访问的文档与讲义…', 'Finding textbooks and checking public access to documents and course notes…')}</span>
                 </div>
                 <button
                   type="button"
@@ -887,15 +936,15 @@ export function BookshelfView({
                   style={{ fontSize: 12 }}
                   onClick={() => void executeGenerateOutline({ skipDiscovery: true })}
                 >
-                  跳过等待，直接生成
+                  {t('跳过等待，直接生成', 'Skip and generate')}
                 </button>
               </div>
             )}
 
-            {!manualMode && discoveryError && !discovering && (
+            {!manualMode && discoveryError !== null && !discovering && (
               <div className="shelf-discover-status is-warn">
                 <div className="shelf-discover-status__left">
-                  <span>{discoveryError}</span>
+                  <span>{discoveryError || t('匹配公开资料失败，可以直接生成目录。', 'Could not find public sources. You can still generate the outline.')}</span>
                 </div>
                 <button
                   type="button"
@@ -903,16 +952,16 @@ export function BookshelfView({
                   style={{ padding: '5px 12px', fontSize: 12 }}
                   onClick={() => void executeGenerateOutline({ skipDiscovery: true })}
                 >
-                  直接生成目录
+                  {t('直接生成目录', 'Generate outline now')}
                 </button>
               </div>
             )}
 
             {!manualMode && hasFreshDiscovery && discoveryResult && !discovering && (
-              <div className="shelf-discover-card" aria-label="参照体系与公开资料确认">
+              <div className="shelf-discover-card" aria-label={t('参照体系与公开资料确认', 'Review references and public sources')}>
                 <div className="shelf-discover-card__head">
                   <span className="shelf-discover-card__title">
-                    <BookMarked size={14} /> 确认参考资料
+                    <BookMarked size={14} /> {t('确认参考资料', 'Review sources')}
                   </span>
                   <button
                     type="button"
@@ -920,14 +969,14 @@ export function BookshelfView({
                     style={{ fontSize: 12 }}
                     onClick={resetDiscoveryState}
                   >
-                    收起
+                    {t('收起', 'Collapse')}
                   </button>
                 </div>
 
                 <div className="shelf-discover-section">
                   <div className="shelf-discover-section__label">
-                    <span>目录参考教材</span>
-                    <span className="shelf-discover-section__hint">仅用于对齐章节顺序与术语，未上传原件不会虚构页码</span>
+                    <span>{t('目录参考教材', 'Outline references')}</span>
+                    <span className="shelf-discover-section__hint">{t('仅用于对齐章节顺序与术语，未上传原件不会虚构页码', 'These guide chapter order and terminology. Page numbers require an uploaded original.')}</span>
                   </div>
                   {confirmedAnchors.length > 0 ? (
                     <>
@@ -939,7 +988,7 @@ export function BookshelfView({
                             <span className="discover-anchor-chip__role">· {anchor.role}</span>
                             <button
                               type="button"
-                              aria-label={`移除参照 ${anchor.name}`}
+                              aria-label={t(`移除参照 ${anchor.name}`, `Remove reference “${anchor.name}”`)}
                               onClick={() => handleRemoveAnchor(idx)}
                             >
                               <X size={11} />
@@ -953,7 +1002,7 @@ export function BookshelfView({
                     </>
                   ) : (
                     <p className="shelf-discover-empty-note">
-                      {discoveryResult.referenceNote || '该主题暂无公认经典教材，将按清晰递进逻辑为你编排目录。'}
+                      {discoveryResult.referenceNote || t('该主题暂无公认经典教材，将按清晰递进逻辑为你编排目录。', 'No standard textbook was found for this topic. The outline will progress from basic to advanced concepts.')}
                     </p>
                   )}
 
@@ -963,7 +1012,7 @@ export function BookshelfView({
                       type="text"
                       value={preferredReference}
                       onChange={(e) => setPreferredReference(e.target.value)}
-                      placeholder="指定想参照的教材、课程或文档（如：MIT 18.06 讲义、Godot 4.3 官方文档）"
+                      placeholder={t('指定想参照的教材、课程或文档（如：MIT 18.06 讲义、Godot 4.3 官方文档）', 'Preferred book, course or document, e.g. MIT 18.06 notes or Godot 4.3 docs')}
                       disabled={generating || discovering}
                     />
                     <button
@@ -973,7 +1022,7 @@ export function BookshelfView({
                       disabled={generating || discovering || !title.trim()}
                       onClick={() => void runDiscovery(title, preferredReference)}
                     >
-                      <RefreshCw size={12} /> 按此重匹配
+                      <RefreshCw size={12} /> {t('按此重匹配', 'Search again')}
                     </button>
                   </div>
                 </div>
@@ -981,10 +1030,10 @@ export function BookshelfView({
                 <div className="shelf-discover-section">
                   <div className="shelf-discover-section__label">
                     <span>
-                      已核实可公开获取的资料
                       {discoveryResult.candidates.length > 0
-                        ? `（已选 ${selectedCandidateIds.size} / ${discoveryResult.candidates.length}）`
-                        : ''}
+                        ? t(`已核实可公开获取的资料（已选 ${selectedCandidateIds.size} / ${discoveryResult.candidates.length}）`,
+                            `Verified public sources (${selectedCandidateIds.size} of ${discoveryResult.candidates.length} selected)`)
+                        : t('已核实可公开获取的资料', 'Verified public sources')}
                     </span>
                     {discoveryResult.candidates.length > 0 && selectedCandidateIds.size > 0 && (
                       <button
@@ -993,7 +1042,7 @@ export function BookshelfView({
                         style={{ fontSize: 12 }}
                         onClick={() => setSelectedCandidateIds(new Set())}
                       >
-                        全部跳过资料
+                        {t('全部跳过资料', 'Deselect all')}
                       </button>
                     )}
                   </div>
@@ -1024,7 +1073,7 @@ export function BookshelfView({
                                   </span>
                                   <span className="discover-cand-row__title">{cand.title}</span>
                                   <span className="discover-cand-row__meta">
-                                    {cand.pageCount ? `${cand.pageCount} 页` : formatShortChars(cand.charCount)} · {cand.domain}
+                                    {cand.pageCount ? t(`${cand.pageCount} 页`, cand.pageCount === 1 ? '1 page' : `${cand.pageCount} pages`) : formatShortChars(cand.charCount)} · {cand.domain}
                                   </span>
                                 </div>
                                 {cand.excerpt && (
@@ -1037,8 +1086,8 @@ export function BookshelfView({
                               href={cand.url}
                               target="_blank"
                               rel="noreferrer"
-                              title={`在新标签页查看来源：${cand.url}`}
-                              aria-label={`查看 ${cand.title} 原网页`}
+                              title={t(`在新标签页查看来源：${cand.url}`, `Open ${cand.url} in a new tab`)}
+                              aria-label={t(`查看 ${cand.title} 原网页`, `View the original page for “${cand.title}”`)}
                             >
                               <ExternalLink size={12} />
                             </a>
@@ -1049,7 +1098,7 @@ export function BookshelfView({
                   ) : (
                     <p className="shelf-discover-empty-note">
                       <Globe size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
-                      {discoveryResult.notice || '暂未抓到可公开访问的网页，将按上方参照体系为你编排目录；进书后随时可以上传 PDF 或粘贴链接。'}
+                      {discoveryResult.notice || t('暂未抓到可公开访问的网页，将按上方参照体系为你编排目录；进书后随时可以上传 PDF 或粘贴链接。', 'No public pages were found. The outline will use the references above. You can upload a PDF or paste a link after opening the book.')}
                     </p>
                   )}
                 </div>
@@ -1060,8 +1109,9 @@ export function BookshelfView({
                 <div className="shelf-discover-card__foot">
                   <span className="sources-hint">
                     {draftSources.length > 0
-                      ? `已同时保留你上传的 ${draftSources.length} 份资料（优先采用）`
-                      : '勾选的资料会挂载进本书，正文引文可点击核对原文'}
+                      ? t(`已同时保留你上传的 ${draftSources.length} 份资料（优先采用）`,
+                          draftSources.length === 1 ? 'Your uploaded source takes priority.' : `Your ${draftSources.length} uploaded sources take priority.`)
+                      : t('勾选的资料会挂载进本书，正文引文可点击核对原文', 'Selected sources will be added to the book. Click a citation to check the original.')}
                   </span>
                   <div className="shelf-discover-card__actions">
                     <button
@@ -1071,7 +1121,7 @@ export function BookshelfView({
                       disabled={generating || parsingFile}
                       onClick={() => void executeGenerateOutline({ skipDiscovery: true })}
                     >
-                      跳过公开资料建书
+                      {t('跳过公开资料建书', 'Skip public sources')}
                     </button>
                     <button
                       type="button"
@@ -1080,7 +1130,7 @@ export function BookshelfView({
                       disabled={generating || parsingFile}
                       onClick={() => void executeGenerateOutline({ skipDiscovery: false })}
                     >
-                      <Sparkles size={13} /> 确认并生成目录
+                      <Sparkles size={13} /> {t('确认并生成目录', 'Confirm and generate')}
                     </button>
                   </div>
                 </div>
@@ -1091,33 +1141,33 @@ export function BookshelfView({
               <div className="create-extra-grid">
                 {renderDirectiveBlock()}
                 <div>
-                  <label className="field-label" htmlFor="book-bg">我目前的基础</label>
+                  <label className="field-label" htmlFor="book-bg">{t('我目前的基础', 'What I already know')}</label>
                   <input
                     id="book-bg"
                     className="text-input"
                     type="text"
                     value={background}
                     onChange={(e) => setBackground(e.target.value)}
-                    placeholder="例如：会写 Python，对线性代数有基本印象"
+                    placeholder={t('例如：会写 Python，对线性代数有基本印象', 'E.g. I know Python and some linear algebra')}
                     disabled={generating || parsingFile}
                   />
                 </div>
                 <div>
-                  <label className="field-label" htmlFor="book-goal">想重点搞懂的方向</label>
+                  <label className="field-label" htmlFor="book-goal">{t('想重点搞懂的方向', 'What I want to learn')}</label>
                   <input
                     id="book-goal"
                     className="text-input"
                     type="text"
                     value={goal}
                     onChange={(e) => setGoal(e.target.value)}
-                    placeholder="例如：重直觉和推导，少讲纯工程调包"
+                    placeholder={t('例如：重直觉和推导，少讲纯工程调包', 'E.g. Focus on intuition and derivations, with less on using libraries')}
                     disabled={generating || parsingFile}
                   />
                 </div>
                 <div className="shelf-source-attach">
                   {renderUploadBlock(
-                    '支持 .pdf / .pptx / .md / 源码，进书后也可继续补充',
-                    '上传参考资料（可多选）',
+                    t('支持 .pdf / .pptx / .md / 源码，进书后也可继续补充', 'PDF, PPTX, Markdown or source code. You can add more later.'),
+                    t('上传参考资料（可多选）', 'Upload sources'),
                   )}
                 </div>
               </div>
@@ -1127,14 +1177,14 @@ export function BookshelfView({
               <div className="manual-toc-block">
                 <div className="manual-toc-block__head">
                   <label className="field-label" htmlFor="manual-chapters" style={{ marginBottom: 0 }}>
-                    手动输入章节目录（每行一章）
+                    {t('手动输入章节目录（每行一章）', 'Chapter titles, one per line')}
                   </label>
                   <button
                     type="button"
                     className="link-btn"
                     onClick={() => setManualMode(false)}
                   >
-                    切回 AI 生成目录
+                    {t('切回 AI 生成目录', 'Generate with AI')}
                   </button>
                 </div>
                 <textarea
@@ -1143,11 +1193,11 @@ export function BookshelfView({
                   rows={4}
                   value={manualChaptersText}
                   onChange={(e) => setManualChaptersText(e.target.value)}
-                  placeholder={'不确定性与意外程度\n香农熵与信息量\n无损压缩的极限\n相对熵与交叉熵'}
+                  placeholder={t('不确定性与意外程度\n香农熵与信息量\n无损压缩的极限\n相对熵与交叉熵', 'Uncertainty and surprise\nShannon entropy and information content\nLimits of lossless compression\nRelative entropy and cross-entropy')}
                 />
                 {renderUploadBlock(
-                  '支持 .pdf / .pptx / .md，进书后也可随时再补资料',
-                  '上传参考资料（选填）',
+                  t('支持 .pdf / .pptx / .md，进书后也可随时再补资料', 'PDF, PPTX or Markdown. You can add more later.'),
+                  t('上传参考资料（选填）', 'Upload sources (optional)'),
                 )}
               </div>
             )}
@@ -1155,24 +1205,26 @@ export function BookshelfView({
 
           {!ready && !manualMode && (
             <div className="inline-banner">
-              <span>{example && !settings?.apiKey.needsActivation ? '示例书可直接离线阅读；需要生成新内容时再配置模型连接。' : connectHelp}</span>
+              <span>{example && !settings?.apiKey.needsActivation ? t('示例书可直接离线阅读；需要生成新内容时再配置模型连接。', 'Read the sample book offline. Connect a model when you’re ready to generate new content.') : connectHelp()}</span>
               <button type="button" className="secondary-btn" onClick={onOpenSettings}>
-                <Settings size={14} /> 配置连接
+                <Settings size={14} /> {t('配置连接', 'Connect a model')}
               </button>
             </div>
           )}
 
           {error && (
             <div className="inline-banner is-error">
-              <span>{error}</span>
-              {error === CHATGPT_LIMIT_MESSAGE && settings?.chatgpt.usageUrl && (
+              <span>{isPlanLimit(error)
+                ? t(CHATGPT_LIMIT_MESSAGE, CHATGPT_LIMIT_EN)
+                : error}</span>
+              {isPlanLimit(error) && settings?.chatgpt.usageUrl && (
                 <a className="secondary-btn" href={settings.chatgpt.usageUrl} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink size={14} /> 管理套餐额度
+                  <ExternalLink size={14} /> {t('管理套餐额度', 'Manage usage')}
                 </a>
               )}
               {!ready && (
                 <button type="button" className="secondary-btn" onClick={onOpenSettings}>
-                  打开连接设置
+                  {t('打开连接设置', 'Connection settings')}
                 </button>
               )}
             </div>
@@ -1181,26 +1233,28 @@ export function BookshelfView({
         </section>
 
         {/* Bookshelf Grid */}
-        <section aria-label="我的书架">
+        <section aria-label={t('我的书架', 'Bookshelf')}>
           <div className="shelf-header" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <h2>我的书架</h2>
-            <span className="shelf-count" style={{ marginRight: 'auto' }}>共 {books.length} 本</span>
+            <h2>{t('我的书架', 'Bookshelf')}</h2>
+            <span className="shelf-count" style={{ marginRight: 'auto' }}>{t(`共 ${books.length} 本`, books.length === 1 ? '1 book' : `${books.length} books`)}</span>
             {!loading && !example && (
               <button type="button" className="secondary-btn" onClick={() => void openExample()} disabled={openingExample}>
-                <BookOpen size={14} /> {openingExample ? '正在打开…' : '打开示例书'}
+                <BookOpen size={14} /> {openingExample ? t('正在打开…', 'Opening…') : t('打开示例书', 'Open sample book')}
               </button>
             )}
             <RestoreBookButton onRestored={onBookCreated} />
           </div>
 
-          {exampleError && <div className="inline-banner is-error" role="alert">{exampleError}</div>}
+          {exampleError !== null && <div className="inline-banner is-error" role="alert">
+            {exampleError || t('示例书未能打开，请重试。', 'Could not open the sample book. Try again.')}
+          </div>}
           {loading ? (
-            <div className="empty-shelf">正在读取本机书架…</div>
+            <div className="empty-shelf">{t('正在读取本机书架…', 'Loading your bookshelf…')}</div>
           ) : books.length === 0 ? (
             <div className="empty-shelf">
               <BookOpen size={24} style={{ color: 'var(--text-muted)' }} />
-              <div style={{ marginTop: 8, fontWeight: 600 }}>书架还是空的</div>
-              <p>在上方输入主题，生成目录后就会保存在本机；也可以先打开示例书体验主线分支、旁支追问与原页溯源。</p>
+              <div style={{ marginTop: 8, fontWeight: 600 }}>{t('书架还是空的', 'Your bookshelf is empty')}</div>
+              <p>{t('在上方输入主题，生成目录后就会保存在本机；也可以先打开示例书体验主线分支、旁支追问与原页溯源。', 'Enter a topic above and generate an outline to save a book on this device. Or open the sample book to explore the main path, ask side questions and check original pages.')}</p>
             </div>
           ) : (
             <div className="books-grid">
@@ -1222,7 +1276,7 @@ export function BookshelfView({
                     <div className="book-card__title-wrap">
                       <h3 className="book-card__title">{book.isExample ? book.title.replace(/（示例）$/, '') : book.title}</h3>
                       {(book.isExample || book.learningMode === 'review') && (
-                        <span className="book-card__mode-tag">{book.isExample ? '离线示例' : '复习'}</span>
+                        <span className="book-card__mode-tag">{book.isExample ? t('离线示例', 'Offline sample') : t('复习', 'Exam review')}</span>
                       )}
                     </div>
                     {confirmDeleteId === book.id ? (
@@ -1233,7 +1287,7 @@ export function BookshelfView({
                           style={{ padding: '3px 8px', fontSize: 12 }}
                           onClick={() => void handleDeleteBook(book.id)}
                         >
-                          确认删
+                          {t('确认删', 'Delete')}
                         </button>
                         <button
                           type="button"
@@ -1241,15 +1295,15 @@ export function BookshelfView({
                           style={{ padding: '3px 8px', fontSize: 12 }}
                           onClick={() => setConfirmDeleteId(null)}
                         >
-                          取消
+                          {t('取消', 'Cancel')}
                         </button>
                       </div>
                     ) : (
                       <button
                         type="button"
                         className="icon-btn"
-                        title="删除这本书"
-                        aria-label={`删除 ${book.title}`}
+                        title={t('删除这本书', 'Delete this book')}
+                        aria-label={t(`删除 ${book.title}`, `Delete “${book.title}”`)}
                         onClick={(e) => {
                           e.stopPropagation();
                           setConfirmDeleteId(book.id);
@@ -1259,14 +1313,17 @@ export function BookshelfView({
                       </button>
                     )}
                   </div>
-                  <p className="book-card__overview">{book.overview || '点击进入查看章节目录与知识树。'}</p>
+                  <p className="book-card__overview">{book.overview || t('点击进入查看章节目录与知识树。', 'Open the book to view its outline and knowledge tree.')}</p>
                   <div className="book-card__foot">
                     <span className="book-card__stats">
-                      <span>已生成 {book.generatedChapterCount} / {book.chapterCount} 章</span>
-                      <span>{book.totalNodes} 节点</span>
-                      {(book.sourceCount ?? 0) > 0 && <span>{book.sourceCount} 份资料</span>}
+                      <span>{t(`已生成 ${book.generatedChapterCount} / ${book.chapterCount} 章`,
+                        book.chapterCount === 1
+                          ? `${book.generatedChapterCount} / 1 chapter generated`
+                          : `${book.generatedChapterCount} / ${book.chapterCount} chapters generated`)}</span>
+                      <span>{t(`${book.totalNodes} 节点`, book.totalNodes === 1 ? '1 node' : `${book.totalNodes} nodes`)}</span>
+                      {(book.sourceCount ?? 0) > 0 && <span>{t(`${book.sourceCount} 份资料`, book.sourceCount === 1 ? '1 source' : `${book.sourceCount} sources`)}</span>}
                       {(book.masteredNodeCount ?? book.masteredLeafCount ?? 0) > 0 && (
-                        <span>已吃透 {book.masteredNodeCount ?? book.masteredLeafCount} 处</span>
+                        <span>{t(`已吃透 ${book.masteredNodeCount ?? book.masteredLeafCount} 处`, `${book.masteredNodeCount ?? book.masteredLeafCount} mastered`)}</span>
                       )}
                     </span>
                     <time dateTime={book.updatedAt}>{formatUpdatedAt(book.updatedAt)}</time>

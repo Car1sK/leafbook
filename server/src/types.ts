@@ -63,6 +63,7 @@ export interface DiscoveredSourceCandidate {
 }
 
 export interface DiscoverSourcesResponse {
+  searchUnavailable?: boolean;
   referenceAnchors: BookReferenceAnchor[];
   referenceNote?: string;
   candidates: DiscoveredSourceCandidate[];

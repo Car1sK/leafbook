@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { uiText } from '../languages.js';
 import { getNodeRole } from '../ai/prompts.js';
 import type { Chapter, KnowledgeNode } from '../types.js';
 import { buildFtsIndexText } from './sqlite-db.js';
@@ -17,7 +18,7 @@ export function syncNodeFts(db: DatabaseSync, bookId: string, chapterId: string,
 export function writeChapterChanges(db: DatabaseSync, bookId: string, before: Chapter[], after: Chapter[]): void {
   const old = new Map(before.map(c => [c.id, c]));
   const ids = new Set(after.map(c => c.id));
-  if (ids.size !== after.length) throw new Error('目录中不能重复使用同一章节。');
+  if (ids.size !== after.length) throw new Error(uiText('目录中不能重复使用同一章节。', 'A chapter can appear only once in the outline.'));
   for (const id of old.keys()) {
     if (ids.has(id)) continue;
     db.prepare('DELETE FROM nodes_fts WHERE book_id = ? AND chapter_id = ?').run(bookId, id);
@@ -58,7 +59,7 @@ export function writeChapterChanges(db: DatabaseSync, bookId: string, before: Ch
       db.prepare('DELETE FROM nodes WHERE book_id = ? AND chapter_id = ? AND id = ?').run(bookId, chapter.id, nid);
     }
     for (const [id, node] of Object.entries(chapter.nodes)) {
-      if (id !== node.id) throw new Error('节点编号与目录记录不一致。');
+      if (id !== node.id) throw new Error(uiText('节点编号与目录记录不一致。', 'The node ID does not match the outline.'));
       const prior = prev?.nodes[id];
       if (prior && isDeepStrictEqual(prior, node)) continue;
       saveNode.run(node.id, bookId, chapter.id, node.parentId ?? null, JSON.stringify(node.childrenIds ?? []),

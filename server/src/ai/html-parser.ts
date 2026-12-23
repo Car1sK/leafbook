@@ -1,5 +1,6 @@
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes as Html } from 'parse5';
 import { MAX_SOURCE_CHARS } from '../source-limits.js';
+import { SourceError } from './source-text.js';
 
 export const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_DEPTH = 256;
@@ -38,11 +39,14 @@ const blocks = new Set([
 
 function parsePage(html: string) {
   if (Buffer.byteLength(html) > MAX_HTML_BYTES) {
-    throw new Error(`网页超过 ${MAX_HTML_BYTES / 1024 / 1024}MB 限制，请复制正文后粘贴。`);
+    const limit = MAX_HTML_BYTES / 1024 / 1024;
+    throw new SourceError(`网页超过 ${limit}MB 限制，请复制正文后粘贴。`,
+      `This page exceeds the ${limit} MB limit. Copy and paste the text instead.`);
   }
   let depth = 0,
     parts = 0;
-  const tooComplex = () => new Error('网页结构过于复杂，请复制正文后粘贴。');
+  const tooComplex = () => new SourceError('网页结构过于复杂，请复制正文后粘贴。',
+    'This page is too complex to process. Copy and paste the text instead.');
   // Bound the tree during construction, including discarded subtrees and implied tags.
   return parse(html, {
     treeAdapter: {

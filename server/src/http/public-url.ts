@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
+import { SourceError } from '../ai/source-text.js';
 
 const special = new BlockList();
 for (const [network, prefix] of [
@@ -44,9 +45,9 @@ const internalName = /(?:^|\.)(localhost|local|internal|lan|localdomain|home|hom
 
 export async function resolvePublicUrl(url: URL): Promise<LookupFunction> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error('仅支持抓取 http:// 或 https:// 网页链接。');
+    throw new SourceError('仅支持抓取 http:// 或 https:// 网页链接。', 'Only http:// and https:// links are supported.');
   }
-  if (url.username || url.password) throw new Error('网页链接不能包含用户名或密码。');
+  if (url.username || url.password) throw new SourceError('网页链接不能包含用户名或密码。', 'Remove the username and password from the link.');
 
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const family = isIP(host);
@@ -57,21 +58,23 @@ export async function resolvePublicUrl(url: URL): Promise<LookupFunction> {
       internalName.test(name) ||
       name.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))
   ) {
-    throw new Error('仅允许抓取公共网页，请检查域名。');
+    throw new SourceError('仅允许抓取公共网页，请检查域名。', 'Only public web pages are allowed. Check the domain name.');
   }
 
   const records = family
     ? [{ address: host, family }]
     : await lookup(host, { all: true }).catch(() => {
-        throw new Error('无法解析网页域名，请检查网址或网络。');
+        throw new SourceError('无法解析网页域名，请检查网址或网络。', 'Could not resolve the domain name. Check the URL or your network connection.');
       });
   if (!records.length || records.some(r => isPrivateOrLoopbackIp(r.address))) {
-    throw new Error('仅允许抓取公共网页，已拦截本机、内网或保留地址。');
+    throw new SourceError('仅允许抓取公共网页，已拦截本机、内网或保留地址。',
+      'Only public web pages are allowed. Local, private and reserved addresses are blocked.');
   }
 
   // 保留原域名用于 Host 和 TLS，只给这一次直连提供已经全部验证过的地址。
   return (hostname, options, callback) => {
-    if (hostname !== host) return callback(new Error('连接目标与已验证的域名不一致。'), '');
+    if (hostname !== host) return callback(new SourceError('连接目标与已验证的域名不一致。',
+      'The connection target does not match the verified domain.'), '');
     if (options.all) return callback(null, records);
     callback(null, records[0]!.address, records[0]!.family);
   };
@@ -79,7 +82,8 @@ export async function resolvePublicUrl(url: URL): Promise<LookupFunction> {
 
 export function parseWebUrl(rawUrl: string): URL {
   const url = URL.parse(rawUrl);
-  if (!url) throw new Error('请输入合法的网页链接（需以 http:// 或 https:// 开头）。');
+  if (!url) throw new SourceError('请输入合法的网页链接（需以 http:// 或 https:// 开头）。',
+    'Enter a valid URL starting with http:// or https://.');
   return url;
 }
 

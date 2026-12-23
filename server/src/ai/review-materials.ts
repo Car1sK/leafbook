@@ -1,6 +1,7 @@
 import { answerHeading, answerBook, answerFile, numberedLine } from './exercise-markers.js';
 import { createHash } from 'node:crypto';
 import type { BookSource } from '../types.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
 import { hasBodyLine, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
 import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
 import { buildChunksForSource } from './source-chunks.js';
@@ -12,7 +13,6 @@ export type ReviewSource = Pick<BookSource, 'title'> &
     reviewExcerpt?: string;
   };
 
-import type { StudyLanguages } from '../shared/language.js';
 export interface ReviewRequest extends StudyLanguages {
   title: string;
   goal?: string;
@@ -30,7 +30,7 @@ const classes = /课件|讲义|课堂|讲课|笔记|第.{1,5}讲|lecture|slides?
 const scopeMarker =
   /考试范围|考试重点|考核范围|复习范围|命题范围|必考(?:内容|考点)?|(?:主要|只|仅)考(?:查)?|考点(?:清单|如下|包括)?\s*[:：]|(?:exam|test|midterm|final)\s+(?:scope|topics?|coverage|covers?|includes?)|topics?\s+(?:on|for)\s+(?:the\s+)?(?:exam|test|midterm|final)/i;
 const noMarker =
-  /不讲|略过|不(?:在考试范围|考(?:查|察|核)?|要求|包含|包括|列入)|排除(?:项)?|无需掌握|非考点|不是考点|not\s+(?:be\s+)?(?:covered|included|examined|tested|on the exam|required)|out of scope|exclud(?:ed?|es|ing)|will not cover|does not include/i;
+  /不讲|略过|不(?:在考试范围|考(?:查|察|核)?|要求|包含|包括|列入)|排除(?:项)?|无需掌握|非考点|不是考点|\b(?:not\s+(?:be\s+)?(?:covered|included|examined|tested|on the exam|required)|out of scope|exclud(?:ed?|es|ing)|exclusions?|will not cover|does not include)\b/i;
 const logistics =
   /^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|联系方式|开卷|闭卷|exam (?:date|time|format)|duration|location|instructor|date|room|office hours)\b|^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|总分|满分|分值)/i;
 const otherExercises =
@@ -233,7 +233,7 @@ export function scopePoints(raw: string, scopeFile = false) {
     .replace(/\*\*/g, '')
     .replace(/(?:^|[\s,，；;。])(?=\d{1,3}[.、)）]\s*(?!\d))/gm, '\n')
     .replace(
-      /([，,。;；])\s*(?=不考|排除|必考|考查|只考|考试范围|[Ee]xclud|[Nn]ot (?:tested|included))/g,
+      /(?:[，,。;；]|\.(?=\s))\s*(?=不考|排除|必考|考查|只考|考试范围|exclud|exclusions?\b|not (?:tested|included)|out of scope|(?:exam|test) (?:scope|topics?))/gi,
       '\n',
     );
   // Isolate each clause before determining the sign. In particular, "A, B, C
@@ -241,7 +241,8 @@ export function scopePoints(raw: string, scopeFile = false) {
   const lines = text
     .split(/[\r\n；;]+/)
     .flatMap((line) =>
-      noMarker.test(line) && (scopeMarker.test(line) || /[，,]/.test(line))
+      noMarker.test(line) && (scopeMarker.test(line) || /[，,]/.test(line)) &&
+        !/^(?:exclude(?:d)?|excluding|exclusions?|out of scope|not (?:tested|included))\b/i.test(cleanPoint(line))
         ? line.split(/(?:，|,(?!\d)|。|、(?=[^、，,]*不考)|\s+but\s+)/i)
         : [line],
     );
@@ -366,6 +367,7 @@ function stems(text: string, n: number, full: boolean, slides: boolean) {
 
 export type ReviewInventory = ReturnType<typeof reviewInventory>;
 export function reviewInventory(input: ReviewRequest) {
+  const t = (zh: string, en: string) => studyText(input, zh, en);
   const docs = input.sources ?? [];
   const named = namedSourceNumbers(
     docs,
@@ -416,7 +418,7 @@ export function reviewInventory(input: ReviewRequest) {
         : [];
     const skeleton = source.meta?.skeletonSummary ?? '';
     const summary = alias
-      ? 'S' + n + ' 与 S' + alias + ' 内容相同，合并取材。'
+      ? t('S' + n + ' 与 S' + alias + ' 内容相同，合并取材。', 'S' + n + ' duplicates S' + alias + '. Use it only once.')
       : questions.length
         ? [
             ...questions.map((q) => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')),
@@ -482,7 +484,7 @@ export function reviewInventory(input: ReviewRequest) {
     .map((t, i) => ({ ...t, id: 'K' + (i + 1) }));
   const digest = buildOutlineCorpusDigest(
     entries.map((e) => e.digest),
-    { totalBudgetChars: outlineBudget(docs.length) },
+    { explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(docs.length) },
   );
   const missedStems = entries
     .filter((e) => e.user && e.named && !e.alias)
@@ -491,15 +493,19 @@ export function reviewInventory(input: ReviewRequest) {
         .filter((q) => !digest.includes(q.excerpt))
         .map((q) => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')),
     );
+  // References and search phrases stay in their source language. Localize
+  // only the annotations shown to the planner.
+  const reference = (ref: string) => ref === '读者' ? t('读者', 'Reader') : ref;
   const notes = [
-    ...required.map((t) => t.id + ' · ' + t.ref + ' · ' + t.label),
-    ...excluded.map((t) => '排除 · ' + t.ref + ' · ' + t.label),
-    ...conflicts.map((t) => '范围冲突，暂不列入必讲：' + t),
+    ...required.map((item) => item.id + ' · ' + reference(item.ref) + ' · ' + item.label),
+    ...excluded.map((item) => t('排除 · ', 'Excluded · ') + reference(item.ref) + ' · ' + item.label),
+    ...conflicts.map((item) => t('范围冲突，暂不列入必讲：', 'Conflicting scope, omit for now — ') + item),
     ...missedStems,
-    ...scopeDocs.map((e) => '范围原文 S' + e.n + '：' + e.body.slice(0, 2200)),
-    ...entries.filter((e) => e.named).map((e) => '读者点名 S' + e.n + ' · ' + e.digest.title),
+    ...scopeDocs.map((e) => t('范围原文 S', 'Original scope S') + e.n + t('：', ' — ') + e.body.slice(0, 2200)),
+    ...entries.filter((e) => e.named).map((e) => t('读者点名 S', 'Requested source S') + e.n + ' · ' + e.digest.title),
   ];
   return {
+    ...(input.explanationLanguage ? { explanationLanguage: input.explanationLanguage } : {}),
     entries,
     scopeDocs,
     required,

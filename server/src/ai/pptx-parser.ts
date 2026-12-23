@@ -1,19 +1,23 @@
 import { posix } from 'node:path';
 import { emptySlideText } from '../shared/page-text.js';
-import { elements, invalid, parseXml, presentationSlides, relationships, type Xml } from '../shared/pptx-parts.js';
+import { elements, invalid as invalidParts, parseXml, presentationSlides, relationships, type Xml } from '../shared/pptx-parts.js';
 import { crc32, inflateRawSync } from 'node:zlib';
 import type { BookSourceMeta } from '../types.js';
 import { parseDocument } from './document-parser.js';
 import { sourceMetaWithSkeleton } from './source-skeleton.js';
-import { cleanPagedText, MAX_SOURCE_CHARS } from './source-text.js';
+import { cleanPagedText, MAX_SOURCE_CHARS, SourceError } from './source-text.js';
 import { PPTX_EXPANDED_BYTES as MAX_BYTES } from '../source-limits.js';
 
 const MAX_XML_BYTES = 8 * 1024 * 1024;
-const tooLarge = () => new Error('PPTX 解压后的内容超过 50 MiB 上限，请压缩媒体或拆分课件后上传。');
+const invalid = () => new SourceError(invalidParts().message,
+  'The PPTX file is damaged or missing required content. Export it again and upload the new file.');
+const tooLarge = () => new SourceError('PPTX 解压后的内容超过 50 MiB 上限，请压缩媒体或拆分课件后上传。',
+  'The uncompressed PPTX exceeds the 50 MiB limit. Compress the media or split the presentation before uploading.');
 
 export function openArchive(buffer: Buffer) {
   if (buffer.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))) {
-    throw new Error('检测到旧版 .ppt 二进制格式，暂不支持直接解析；请在 PowerPoint 或 WPS 中「另存为 .pptx」或导出 PDF 后上传。');
+    throw new SourceError('检测到旧版 .ppt 二进制格式，暂不支持直接解析；请在 PowerPoint 或 WPS 中「另存为 .pptx」或导出 PDF 后上传。',
+      'This file uses the older .ppt format. Open it in PowerPoint or WPS and save it as .pptx or export it as PDF before uploading.');
   }
   let end = buffer.length - 22;
   const min = Math.max(0, end - 65535);
@@ -44,7 +48,8 @@ export function openArchive(buffer: Buffer) {
   function bytesForPart(name: string) {
     const entry = entries.get(name);
     if (!entry) throw invalid();
-    if (entry.size > MAX_XML_BYTES) throw new Error('课件中单个 XML 文件超过 8 MiB，请简化复杂页面或拆分课件后上传。');
+    if (entry.size > MAX_XML_BYTES) throw new SourceError('课件中单个 XML 文件超过 8 MiB，请简化复杂页面或拆分课件后上传。',
+      'An XML file in this presentation exceeds 8 MiB. Simplify complex slides or split the presentation before uploading.');
     const off = entry.offset;
     if (off + 30 > start || buffer.readUInt32LE(off) !== 0x04034b50 || buffer.readUInt16LE(off + 8) !== entry.method) throw invalid();
     const localNameEnd = off + 30 + buffer.readUInt16LE(off + 26);
@@ -119,6 +124,20 @@ export function extractPptxTextWithMeta(buffer: Buffer, title = '') {
 }
 
 export function parsePptx(buffer: Buffer, title: string) {
+  try {
+    return parseSlides(buffer, title);
+  } catch (error) {
+    // The shared XML reader also runs in the browser and has no server request context.
+    if (error instanceof SourceError || !(error instanceof Error)) throw error;
+    if (error.message === invalidParts().message) throw invalid();
+    const xmlLimit = '课件单个 XML 文件的内容过于复杂，请简化页面、拆分课件或转为 PDF 后上传。';
+    if (error.message === xmlLimit) throw new SourceError(xmlLimit,
+      'An XML file in this presentation is too complex. Simplify the slides, split the presentation or export it as PDF before uploading.');
+    throw error;
+  }
+}
+
+function parseSlides(buffer: Buffer, title: string) {
   const archive = openArchive(buffer);
   const slides = presentationSlides(archive.entries, archive.read);
   let hasText = false;
@@ -140,7 +159,8 @@ export function parsePptx(buffer: Buffer, title: string) {
     if (body) hasText = true;
     const page = '<!-- page:' + (i + 1) + ' -->\n' + (body || emptySlideText);
     length += page.length;
-    if (length > MAX_SOURCE_CHARS) throw new Error('课件文字超过单份 200 万字上限，请分成多份课件后上传。');
+    if (length > MAX_SOURCE_CHARS) throw new SourceError('课件文字超过单份 200 万字上限，请分成多份课件后上传。',
+      'This presentation exceeds the 2 million character limit. Split it into smaller files before uploading.');
     pages.push(page);
   }
   const slideCount = slides.length;

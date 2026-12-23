@@ -40,7 +40,7 @@ export async function listenLocal(explicitPort?: number) {
       if (!(error instanceof Error && 'code' in error && (error.code === 'EADDRINUSE' || error.code === 'EACCES'))) {
         throw error;
       }
-      if (port >= last) throw new Error(`端口 ${port} 不可用，请指定其他端口。`);
+      if (port >= last) throw new Error(`端口 ${port} 不可用，请指定其他端口。 Port ${port} is unavailable. Choose another port.`);
     }
   }
 }
@@ -90,7 +90,10 @@ async function readEndpoint(dataDir: string): Promise<number | undefined> {
     const health = await response.json() as { ok?: boolean; app?: string; instanceId?: string; protocol?:number };
     if (health.ok === true && health.app === 'study-book' && health.instanceId === instanceId) {
       if (health.protocol !== LOCAL_PROTOCOL) {
-        throw new IncompatibleOwner('此书库正在使用旧版或不兼容的服务。请先关闭原启动窗口，再从当前目录启动。');
+        throw new IncompatibleOwner(
+          '此书库正在使用旧版或不兼容的服务。请先关闭原启动窗口，再从当前目录启动。 ' +
+          'An incompatible version of LeafBook is using this library. Close the original launch window and restart from this folder.',
+        );
       }
       return port;
     }

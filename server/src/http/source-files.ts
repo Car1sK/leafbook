@@ -3,10 +3,12 @@ import { extractPdfTextWithMeta } from '../ai/pdf-parser.js';
 import { extractPptxTextWithMeta } from '../ai/pptx-parser.js';
 import { decodedSourceName, sourceTitle } from '../ai/source-name.js';
 import { cleanPagedText } from '../ai/source-text.js';
+import { uiText } from '../languages.js';
 import { originalFormats, type OriginalFormat } from '../shared/document-format.js';
 import { DOCUMENT_UPLOAD_MB, TEXT_UPLOAD_MB } from '../source-limits.js';
 import type { BookStore } from '../storage/book-store.js';
 import type { NewSource } from '../storage/source-library.js';
+import { MissingOriginalError } from '../storage/source-originals.js';
 
 type Format = OriginalFormat | 'text';
 type SourceParams = { bookId: string; sourceId: string };
@@ -24,7 +26,8 @@ function upload(format: Format): RequestHandler {
   return (req, res, next) => raw(req, res, error => {
     if (error) return next(error);
     if (req.body === undefined) {
-      res.status(415).json({ error: { code: 'unsupported_media_type', message: '请按所选文件类型上传。', retryable: false } });
+      const message = uiText('请按所选文件类型上传。', 'Upload a file that matches the selected file type.');
+      res.status(415).json({ error: { code: 'unsupported_media_type', message, retryable: false } });
       return;
     }
     next();
@@ -35,11 +38,15 @@ async function readUpload(req: Request, format: Format): Promise<NewSource> {
   const origin = decodedSourceName(req.get('x-file-name'), format === 'text' ? 'document.txt' : 'document.' + format);
   const title = sourceTitle(origin.replace(/\.[^.]+$/, ''), '文档');
   const bytes = req.body;
-  if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('文件为空或格式不支持。');
+  if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error(uiText('文件为空或格式不支持。', 'The file is empty or its format is unsupported.'));
   if (format === 'text') {
-    if (bytes.includes(0)) throw new Error('请用 UTF-8 文本、PDF 或 PPTX 格式导入。');
-    const content = cleanPagedText(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (content.length < 10) throw new Error('文件文字太少，请确认内容。');
+    const invalid = () => new Error(uiText('请用 UTF-8 文本、PDF 或 PPTX 格式导入。', 'Choose a UTF-8 text file, PDF or PPTX.'));
+    if (bytes.includes(0)) throw invalid();
+    let text: string;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch { throw invalid(); }
+    const content = cleanPagedText(text);
+    if (content.length < 10) throw new Error(uiText('文件文字太少，请确认内容。', 'The file contains too little text. Check its contents and try again.'));
     return { title, kind: 'file', origin, content, meta: { lineCount: content.split('\n').length } };
   }
   const parse = format === 'pdf' ? extractPdfTextWithMeta : extractPptxTextWithMeta;
@@ -73,11 +80,16 @@ export function mountSourceUploads(app: Express, store: BookStore, fail: (res: R
     });
     app.post<SourceParams>(originalPath(format), raw, async (req, res) => {
       try {
-        if (!Buffer.isBuffer(req.body)) throw new Error('请选择 ' + format.toUpperCase() + ' 原件。');
+        if (!Buffer.isBuffer(req.body)) throw new Error(uiText('请选择 ' + format.toUpperCase() + ' 原件。',
+          `Select the original ${format.toUpperCase()} file.`));
         res.json(await store.attachOriginalFile(req.params.bookId, req.params.sourceId, format, req.body, req.query.confirmImages === '1'));
       } catch (error) { fail(res, error); }
     });
   }
+}
+
+function notFound(res: Response, message: string) {
+  res.status(404).json({ error: { code: 'not_found', message, retryable: false } });
 }
 
 export function mountSourceFiles(app: Express, store: BookStore, fail: (res: Response, error: unknown) => void) {
@@ -104,7 +116,8 @@ export function mountSourceFiles(app: Express, store: BookStore, fail: (res: Res
     app.get<SourceParams>(originalPath(format), (req, res) => {
       try {
         const original = store.getOriginalFile(req.params.bookId, req.params.sourceId, format);
-        if (!original) throw new Error('找不到该资料的 ' + format.toUpperCase() + ' 原件。');
+        if (!original) return notFound(res, uiText('找不到该资料的 ' + format.toUpperCase() + ' 原件。',
+          `The original ${format.toUpperCase()} file for this source was not found.`));
         res.set({
           'Content-Type': mediaTypes[format],
           'Content-Disposition': format === 'pdf' ? 'attachment; filename="source.pdf"' : 'attachment',
@@ -119,16 +132,20 @@ export function mountSourceFiles(app: Express, store: BookStore, fail: (res: Res
           }
           res.removeHeader('Content-Disposition');
           res.removeHeader('Content-Type');
-          fail(res, new Error('找不到 ' + format.toUpperCase() + ' 原件，请重新补选文件。'));
+          notFound(res, uiText('找不到 ' + format.toUpperCase() + ' 原件，请重新补选文件。',
+            `The original ${format.toUpperCase()} file was not found. Select it again.`));
         });
-      } catch (error) { fail(res, error); }
+      } catch (error) {
+        if (error instanceof MissingOriginalError) return notFound(res, error.message);
+        fail(res, error);
+      }
     });
   }
 
   app.get('/api/books/:bookId/sources/:sourceId', async (req, res) => {
     try {
       const source = await store.getBookSource(req.params.bookId, req.params.sourceId);
-      if (!source) throw new Error('找不到该资料，可能已被移除。');
+      if (!source) return notFound(res, uiText('找不到该资料，可能已被移除。', 'Source not found. It may have been removed.'));
       res.set('Cache-Control', 'no-store').json({ source });
     } catch (error) { fail(res, error); }
   });

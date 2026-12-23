@@ -3,6 +3,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import type { BookSource, PageFigure } from '../types.js';
 import type { OriginalFormat } from '../shared/document-format.js';
 import { figureNotice, figureRowPrefix, withoutPagePlaceholders } from '../shared/page-text.js';
+import { uiText } from '../languages.js';
 
 export type FigureFile = { path: string; format: OriginalFormat; digest: string; size: number };
 export interface FigureReader {
@@ -38,7 +39,8 @@ export class SourceFigures {
     this.pending ??= yieldTurn()
       .then(() => this.run())
       .catch(() => {
-        if (!this.stopped) console.warn('[LeafBook] 图表文字索引未完成，仍可查看原页和检索正文。');
+        if (!this.stopped) console.warn(uiText('[LeafBook] 图表文字索引未完成，仍可查看原页和检索正文。',
+          '[LeafBook] Could not finish indexing text in figures. You can still view the original pages and search the document text.'));
       })
       .finally(() => {
         this.pending = undefined;
@@ -100,7 +102,8 @@ export class SourceFigures {
       } catch {
         if (this.stopped) return;
         this.failed.add(link.digest);
-        console.warn('[LeafBook] 一份原件的图表未能读取，原文未改动。');
+        console.warn(uiText('[LeafBook] 一份原件的图表未能读取，原文未改动。',
+          '[LeafBook] Could not read the figures in one file. The original text is unchanged.'));
       }
       await yieldTurn();
     }

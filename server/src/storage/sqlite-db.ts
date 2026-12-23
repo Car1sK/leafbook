@@ -254,6 +254,7 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
     }
   };
 
+  ensureColumn('companion_projects', 'explanation_language', "TEXT NOT NULL DEFAULT 'zh-CN' CHECK(explanation_language IN ('zh-CN', 'en'))");
   ensureColumn('books', 'draft_expires_at', 'INTEGER');
   ensureColumn('books', 'learning_mode', "TEXT DEFAULT 'deep'");
   ensureColumn('books', 'focus_directive', 'TEXT');

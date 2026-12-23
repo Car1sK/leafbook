@@ -2,7 +2,9 @@ import { isIP } from 'node:net';
 import { win32 } from 'node:path';
 import { sourceContentHash } from '../ai/local-files.js';
 import { isPrivateOrLoopbackIp } from '../ai/source-context.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
 import type { Book, BookSource, Chapter, NodeCitation } from '../types.js';
+import { interruptedMessages } from './answers.js';
 
 // 分享时只保留公开的文档定位参数。签名服务可自定义参数名，不能靠穷举密钥名识别。
 function publicParameters(query: string): string {
@@ -34,11 +36,11 @@ const rootFile = /(?<![\p{L}\p{N}._/])\/[^\s\\/:<>"|]+\.\w+/u;
 const locations = new RegExp([webAddress, localPath, rootFile].map(pattern => pattern.source).join('|'), 'giu');
 
 // 标题也会进入资料摘要和历史引文。只处理来源说明，不改资料正文、学习笔记或回答。
-export function sharedLabel(text: string): string {
+export function sharedLabel(text: string, study?: StudyLanguages): string {
   return text.replace(locations, match => {
-    if (/^https?:/i.test(match)) return publicLink(match) ?? '网页';
-    if (/[\\/]$/.test(match) || /[\\/](?:Users|home)[\\/][^\\/]+$/i.test(match)) return '本地文件';
-    return win32.basename(match) || '文件';
+    if (/^https?:/i.test(match)) return publicLink(match) ?? studyText(study, '网页', 'Web page');
+    if (/[\\/]$/.test(match) || /[\\/](?:Users|home)[\\/][^\\/]+$/i.test(match)) return studyText(study, '本地文件', 'Local file');
+    return win32.basename(match) || studyText(study, '文件', 'File');
   });
 }
 
@@ -50,11 +52,11 @@ export function sharedOrigin(source: BookSource): string | undefined {
 }
 
 // 旧版曾直接保存服务端返回的错误原文。只允许应用自己的固定提示进入备份及恢复副本。
+const fallbackMessage = ['生成中断，请重试。', 'The answer was interrupted. Try again.'] as const;
 const appMessages = new Set([
-  '上次生成未完成（服务已重启），可点击重试继续。',
-  '上次生成未完成（服务已重启），已保留已生成的片段，可点击重试。',
+  ...Object.values(interruptedMessages).flat(),
+  ...fallbackMessage,
   '上次生成未完成，已保留生成的片段。',
-  '上次追问中断，已保留收到的内容，可以重试。',
   '已停止生成。', '等待生成超时，请重试。', '没有生成有效正文，请重试。',
   '生成过程出现未知错误，请重试。', '发生未知错误，请重试。',
   '模型接口没有返回有效的响应流。', '模型返回的 JSON 缺少文本内容。',
@@ -73,6 +75,25 @@ const appMessages = new Set([
   '请先登录 ChatGPT 账号。', '你已登录 ChatGPT，但尚未开启套餐额度共享。',
   '当前应用暂未被 OpenAI 服务端开放 Sign in with ChatGPT 权限，你可以先切换为自定义 API Key 模式继续使用。',
   '你已登录 ChatGPT，但尚未开启套餐额度共享。请在重新授权时允许共享额度，或在设置中改用自定义 API Key。',
+  'Generation stopped. Your draft is saved.',
+  'Generation stopped.', 'Generation timed out. Try again.', 'Generation failed. Try again.',
+  'The model did not return a usable answer. Try again.',
+  'The model returned an invalid response stream.',
+  'The model stopped the response because of its content policy.',
+  'The model reached its output limit. Select Retry to try again.',
+  'Part of the response was unreadable. You can keep the text so far and try again.',
+  'The connection dropped during generation. Your partial response was saved. Select Retry to continue.',
+  'The response ended early. Your partial response was saved. Select Retry to continue.',
+  'The model returned an empty response. Try again.', 'Enter a model name in the API key settings first.',
+  'New sections were added. Try again using the current outline.',
+  'No API key is saved. Enter your API key in Settings first.',
+  'A different encryption service protected this API key. Enter it again and save.',
+  'Cannot decrypt the saved API key because the system credential service is unavailable.',
+  'Cannot decrypt the saved API key. Enter it again and save.', 'The saved API key is damaged. Enter it again and save.',
+  'No ChatGPT models are available. Check your sign-in status in Settings or switch to an API key.',
+  'Sign in to ChatGPT first.', 'You’re signed in to ChatGPT, but plan sharing is off.',
+  'OpenAI has not enabled Sign in with ChatGPT for this app. You can use your own API key instead.',
+  'You’re signed in to ChatGPT. Allow plan sharing when you authorize the app again, or switch to your own API key in Settings.',
   'The response was cancelled.', 'The request was cancelled.', 'Sign in with ChatGPT to continue.',
   'The connection was interrupted. You can keep the partial text or try again.',
   'The response ended before completion. You can keep the partial text or try again.',
@@ -83,12 +104,12 @@ const appMessages = new Set([
   'Could not reach ChatGPT. Check your connection and try again.', 'The response stream contained an invalid event. Try again.',
 ]);
 
-function protectError(record: { errorMessage?: string }, chapter: Chapter | undefined) {
+function protectError(record: { errorMessage?: string }, chapter: Chapter | undefined, study: StudyLanguages) {
   const message = record.errorMessage;
   if (!message || appMessages.has(message) || /^上游接口返回状态码 [1-5]\d\d$/.test(message)) return;
   if (message.startsWith('「') && chapter?.outline?.review?.methods.some(method =>
     message === '「' + method.name + '」的作答步骤或出处还无法核对，已保留其余讲解。请核对资料后重试。')) return;
-  record.errorMessage = '生成中断，请重试。';
+  record.errorMessage = studyText(study, ...fallbackMessage);
 }
 
 type Answer = { errorMessage?: string; citations?: NodeCitation[] };
@@ -105,35 +126,35 @@ export function protectSharedCopy(book: Book & { answerVersions?: { chapterId: s
     if (origin) source.origin = origin;
     else delete source.origin;
     if (source.kind === 'local-file') source.kind = 'file';
-    source.title = sharedLabel(source.title);
+    source.title = sharedLabel(source.title, book);
     const meta = source.meta;
     if (meta) {
       delete meta.mtimeMs;
-      if (meta.authorityLabel) meta.authorityLabel = sharedLabel(meta.authorityLabel);
-      if (meta.skeletonSummary) meta.skeletonSummary = sharedLabel(meta.skeletonSummary);
+      if (meta.authorityLabel) meta.authorityLabel = sharedLabel(meta.authorityLabel, book);
+      if (meta.skeletonSummary) meta.skeletonSummary = sharedLabel(meta.skeletonSummary, book);
     }
   }
   for (const anchor of book.referenceAnchors ?? []) {
     if (anchor.url) anchor.url = publicLink(anchor.url);
-    anchor.name = sharedLabel(anchor.name);
-    anchor.role = sharedLabel(anchor.role);
+    anchor.name = sharedLabel(anchor.name, book);
+    anchor.role = sharedLabel(anchor.role, book);
   }
   function protectAnswer(answer: Answer, chapter: Chapter | undefined) {
-    protectError(answer, chapter);
+    protectError(answer, chapter, book);
     for (const c of answer.citations ?? []) {
       // 删除资料后仍保留历史引文，绝不按旧序号绑定到另一份资料。
       const source = byId.get(c.sourceId);
       c.sourceKind = source?.kind ?? 'text';
       if (source?.origin) c.sourceOrigin = source.origin;
       else delete c.sourceOrigin;
-      c.sourceTitle = sharedLabel(c.sourceTitle);
-      if (c.heading) c.heading = sharedLabel(c.heading);
-      c.snippet = sharedLabel(c.snippet);
+      c.sourceTitle = sharedLabel(c.sourceTitle, book);
+      if (c.heading) c.heading = sharedLabel(c.heading, book);
+      c.snippet = sharedLabel(c.snippet, book);
     }
   }
   const chapters = new Map(book.chapters.map(ch => [ch.id, ch]));
   for (const chapter of book.chapters) {
-    protectError(chapter, chapter);
+    protectError(chapter, chapter, book);
     for (const node of Object.values(chapter.nodes)) {
       delete node.generationToken;
       protectAnswer(node, chapter);

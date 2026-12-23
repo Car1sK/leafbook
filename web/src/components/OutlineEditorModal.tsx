@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import { deletionVersion, outlineSnapshot } from '../../../server/src/outline-snapshot';
 import { api } from '../lib/api';
 import { confirmDeletion } from '../lib/confirm-deletion';
+import { studyText, t, useLanguage } from '../lib/language';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import type { Book } from '../types';
 
@@ -25,6 +26,7 @@ export function OutlineEditorModal(props: OutlineEditorModalProps) {
 }
 
 function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
+  useLanguage();
   const [baseOutline] = useState(() => outlineSnapshot(book));
   const [title, setTitle] = useState(book.title);
   const [overview, setOverview] = useState(book.overview);
@@ -33,7 +35,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
   );
   const [removed, setRemoved] = useState<Array<{ id: string; snapshot: string }>>([]);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: () => string } | null>(null);
 
   useEscapeStack(true, onClose, 30);
 
@@ -52,7 +54,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
     if (id) {
       const chapter = book.chapters.find(ch => ch.id === id);
       if (!chapter) {
-        setError('目录已变化，请刷新后重新编辑。');
+        setError({ text: () => t('目录已变化，请刷新后重新编辑。', 'The outline has changed. Refresh before editing again.') });
         return;
       }
       const snapshot = confirmDeletion(chapter);
@@ -69,12 +71,12 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) {
-      setError('书名不能为空。');
+      setError({ text: () => t('书名不能为空。', 'Enter a book title.') });
       return;
     }
     const blank = chapters.findIndex(ch => !ch.title.trim());
     if (blank >= 0) {
-      setError(`第 ${blank + 1} 章标题不能为空。`);
+      setError({ text: () => t(`第 ${blank + 1} 章标题不能为空。`, `Enter a title for chapter ${blank + 1}.`) });
       return;
     }
 
@@ -89,13 +91,14 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
         title: title.trim(),
         overview: overview.trim(),
         chapters: chapters.map(ch => ({
-          ...ch, title: ch.title.trim(), summary: ch.summary.trim() || '点击进入生成本章讲解。',
+          ...ch, title: ch.title.trim(),
+          summary: ch.summary.trim() || studyText(book, '点击进入生成本章讲解。', 'Open this chapter to generate a lesson.'),
         })),
       });
       onSaved(res.book);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存目录失败。');
+      setError({ text: () => err instanceof Error ? err.message : t('保存目录失败。', 'Could not save the outline.') });
     } finally {
       setSaving(false);
     }
@@ -107,19 +110,19 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
         className="modal-card"
         role="dialog"
         aria-modal="true"
-        aria-label="编辑书本目录"
+        aria-label={t('编辑书本目录', 'Edit book outline')}
         onSubmit={(e) => void handleSave(e)}
       >
         <div className="modal-card__head">
-          <h2>编辑书本目录</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+          <h2>{t('编辑书本目录', 'Edit book outline')}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('关闭', 'Close')}>
             <X size={16} />
           </button>
         </div>
 
         <div className="modal-card__body">
           <div>
-            <label className="field-label" htmlFor="edit-book-title">书名</label>
+            <label className="field-label" htmlFor="edit-book-title">{t('书名', 'Book title')}</label>
             <input
               id="edit-book-title"
               className="text-input"
@@ -129,7 +132,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
             />
           </div>
           <div>
-            <label className="field-label" htmlFor="edit-book-overview">全书简介</label>
+            <label className="field-label" htmlFor="edit-book-overview">{t('全书简介', 'Book overview')}</label>
             <textarea
               id="edit-book-overview"
               className="text-area"
@@ -140,9 +143,9 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-            <span className="field-label" style={{ margin: 0 }}>章节列表（改名或调序不会影响已生成的讲解和追问）</span>
+            <span className="field-label" style={{ margin: 0 }}>{t('章节列表（改名或调序不会影响已生成的讲解和追问）', 'Rename or reorder chapters without losing lessons or follow-ups.')}</span>
             <button type="button" className="secondary-btn" onClick={addChapter} style={{ padding: '4px 10px', fontSize: 12.5 }}>
-              <Plus size={13} /> 新增一章
+              <Plus size={13} /> {t('新增一章', 'Add chapter')}
             </button>
           </div>
 
@@ -159,10 +162,10 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
                     next[idx] = { ...ch, title: e.target.value };
                     setChapters(next);
                   }}
-                  placeholder="输入章节标题"
+                  placeholder={t('输入章节标题', 'Chapter title')}
                   required
                 />
-                <button type="button" className="icon-btn" onClick={() => moveChapter(idx, -1)} disabled={idx === 0} title="上移">
+                <button type="button" className="icon-btn" onClick={() => moveChapter(idx, -1)} disabled={idx === 0} title={t('上移', 'Move up')}>
                   <ArrowUp size={14} />
                 </button>
                 <button
@@ -170,7 +173,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
                   className="icon-btn"
                   onClick={() => moveChapter(idx, 1)}
                   disabled={idx === chapters.length - 1}
-                  title="下移"
+                  title={t('下移', 'Move down')}
                 >
                   <ArrowDown size={14} />
                 </button>
@@ -179,7 +182,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
                   className="icon-btn"
                   onClick={() => removeChapter(idx)}
                   disabled={chapters.length <= 1}
-                  title={ch.id ? '删除整章及全部讲解与追问' : '移除新增章节'}
+                  title={ch.id ? t('删除整章及全部讲解与追问', 'Delete this chapter and all its lessons and follow-ups') : t('移除新增章节', 'Remove new chapter')}
                 >
                   <Trash2 size={14} />
                 </button>
@@ -193,20 +196,20 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
                   next[idx] = { ...ch, summary: e.target.value };
                   setChapters(next);
                 }}
-                placeholder="一句话概括本章核心内容"
+                placeholder={t('一句话概括本章核心内容', 'Summarize this chapter in one sentence')}
               />
             </div>
           ))}
 
-          {error && <div className="note-box is-error">{error}</div>}
+          {error && <div className="note-box is-error">{error.text()}</div>}
         </div>
 
         <div className="modal-card__foot">
           <button type="button" className="secondary-btn" onClick={onClose}>
-            取消
+            {t('取消', 'Cancel')}
           </button>
           <button type="submit" className="primary-btn" disabled={saving}>
-            {saving ? '保存中…' : '保存目录'}
+            {saving ? t('保存中…', 'Saving…') : t('保存目录', 'Save outline')}
           </button>
         </div>
       </form>

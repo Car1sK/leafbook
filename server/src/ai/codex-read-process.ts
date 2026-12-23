@@ -1,9 +1,13 @@
+import { uiText } from '../languages.js';
 import { CompanionError } from '../shared/companion.js';
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 
-const unavailable = '无法启动本机 Codex，请检查安装或直接粘贴对话。';
+const unavailable = () => new CompanionError(uiText(
+  '无法启动本机 Codex，请检查安装或直接粘贴对话。',
+  'Could not start Codex on this computer. Check your installation or paste the conversation here.',
+));
 const localDrive = /^[a-z]:[\\/]/i;
 
 function* npmBinaries(modules: string, windows: boolean) {
@@ -53,15 +57,15 @@ function executable(windows: boolean) {
       // This installation is missing or inaccessible.
     }
   }
-  throw new CompanionError(unavailable);
+  throw unavailable();
 }
 
 export function startCodexReader() {
   const windows = process.platform === 'win32';
   const cwd = windows ? win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32') : '/';
   const home = process.env.CODEX_HOME;
-  if (windows && !localDrive.test(cwd)) throw new CompanionError(unavailable);
-  if (home && !(windows ? localDrive.test(home) : posix.isAbsolute(home))) throw new CompanionError(unavailable);
+  if (windows && !localDrive.test(cwd)) throw unavailable();
+  if (home && !(windows ? localDrive.test(home) : posix.isAbsolute(home))) throw unavailable();
   const exe = executable(windows);
   const env: NodeJS.ProcessEnv = {
     PATH: windows ? cwd : '/usr/bin:/bin',
@@ -93,6 +97,6 @@ export function startCodexReader() {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
   } catch {
-    throw new CompanionError(unavailable);
+    throw unavailable();
   }
 }

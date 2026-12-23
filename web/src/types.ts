@@ -380,28 +380,29 @@ export type StreamSseEvent =
       node?: KnowledgeNode; chapterStatus?: ChapterStatus; chapterErrorMessage?: string; outline?: ChapterOutline | null;
     };
 
+import { t } from './lib/language';
 export const THEME_OPTIONS: Array<{ id: ThemeId; name: string; short: string; desc: string; swatchBg: string; swatchAccent: string }> = [
   {
     id: 'folio',
-    name: '暖白',
-    short: '暖白',
-    desc: '柔和米白底色，适合长时间阅读',
+    get name() { return t('暖白', 'Warm light'); },
+    get short() { return this.name; },
+    get desc() { return t('柔和米白底色，适合长时间阅读', 'Soft ivory background for long reading sessions'); },
     swatchBg: '#FBF9F4',
     swatchAccent: '#1D5F63',
   },
   {
     id: 'obsidian',
-    name: '深色',
-    short: '深色',
-    desc: '低亮度暗底，适合暗光阅读',
+    get name() { return t('深色', 'Dark'); },
+    get short() { return this.name; },
+    get desc() { return t('低亮度暗底，适合暗光阅读', 'Low brightness for dim surroundings'); },
     swatchBg: '#262A3D',
     swatchAccent: '#4ADE80',
   },
   {
     id: 'swiss',
-    name: '纯白',
-    short: '纯白',
-    desc: '简洁高对比白底',
+    get name() { return t('纯白', 'Pure white'); },
+    get short() { return this.name; },
+    get desc() { return t('简洁高对比白底', 'High contrast on a white background'); },
     swatchBg: '#FFFFFF',
     swatchAccent: '#2248B8',
   },

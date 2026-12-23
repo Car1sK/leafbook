@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -43,6 +44,7 @@ const CodeBlock = memo(function CodeBlock({
   codeText: string;
   deferHighlight?: boolean;
 }) {
+  useLanguage();
   const [copied, setCopied] = useState(false);
   const [highlightedHtml, setHighlightedHtml] = useState<string | null>(() =>
     deferHighlight ? null : getCachedHighlight(codeText, language),
@@ -86,7 +88,7 @@ const CodeBlock = memo(function CodeBlock({
         {language && <span className="code-block__lang">{language}</span>}
         <button type="button" className="code-block__copy" onClick={() => void handleCopy()}>
           {copied ? <Check size={12} /> : <Copy size={12} />}
-          <span>{copied ? '已复制' : '复制'}</span>
+          <span>{copied ? t('已复制', 'Copied') : t('复制', 'Copy')}</span>
         </button>
       </div>
       {highlightedHtml ? (
@@ -147,7 +149,7 @@ function ExternalImage({ url, alt }: { url: URL; alt: string }) {
         event.stopPropagation();
         setState('allowed');
       }}>
-        {state === 'failed' ? '加载失败，重试' : '加载图片'} · <bdi>{url.origin}</bdi>
+        {state === 'failed' ? t('加载失败，重试', 'Image failed to load · Retry') : t('加载图片', 'Load image')} · <bdi>{url.origin}</bdi>
       </button>
     </span>
   );
@@ -165,6 +167,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
   onHighlightClick,
   onCitationClick,
 }: MarkdownChunkProps) {
+  const language = useLanguage();
   const latestRef = useRef({
     deferCodeHighlight, deferQuiz, contentLength: content.length,
     quoteGroups,
@@ -188,7 +191,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
 
   const remarkPlugins = useMemo(
     () => [remarkGfm, remarkMath, createRemarkStudyPlugin(quoteGroups, citationByTag)],
-    [quoteGroups, citationByTag],
+    [quoteGroups, citationByTag, language],
   );
 
   // Keep component function identities permanently stable across renders so React
@@ -197,9 +200,9 @@ const MarkdownChunk = memo(function MarkdownChunk({
     () => ({
       img: ({ src, alt = '' }: React.ImgHTMLAttributes<HTMLImageElement>) => {
         const address = typeof src === 'string' && src.startsWith('//') ? 'https:' + src : src;
-        if (typeof address !== 'string' || !/^https?:\/\//i.test(address) || !URL.canParse(address)) return alt || '图片';
+        if (typeof address !== 'string' || !/^https?:\/\//i.test(address) || !URL.canParse(address)) return alt || t('图片', 'Image');
         const url = new URL(address);
-        if (url.username || url.password) return alt || '图片';
+        if (url.username || url.password) return alt || t('图片', 'Image');
         // 同一段落可被流式更新或切换到另一版回答，授权只属于当前图片实例。
         const ctx = latestRef.current.quizContext;
         const key = JSON.stringify([ctx?.bookId, ctx?.chapterId, ctx?.nodeId, ctx?.turnId, ctx?.version, url.href, alt]);
@@ -262,7 +265,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
             return (
               <mark
                 {...props}
-                title={`查看由此展开的 ${matchedNodes.length} 片概念叶`}
+                title={t(`查看由此展开的 ${matchedNodes.length} 片概念叶`, `View ${matchedNodes.length === 1 ? '1 side question' : `${matchedNodes.length} side questions`} from this passage`)}
                 onClick={(e) => {
                   e.stopPropagation();
                   latestRef.current.onHighlightClick(matchedNodes, e.currentTarget.getBoundingClientRect());
@@ -303,7 +306,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
               <button
                 type="button"
                 className="margin-note-btn"
-                title={`本段关联 ${paraBranches.length} 片概念叶`}
+                title={t(`本段关联 ${paraBranches.length} 片概念叶`, `${paraBranches.length === 1 ? '1 side question' : `${paraBranches.length} side questions`} linked to this paragraph`)}
                 onClick={(e) => {
                   e.stopPropagation();
                   latestRef.current.onHighlightClick(paraBranches, e.currentTarget.getBoundingClientRect());
@@ -385,6 +388,7 @@ export const MarkdownArticle = memo(
     onTextSelect,
     onCitationClick,
   }: MarkdownArticleProps) {
+    const language = useLanguage();
     const containerRef = useRef<HTMLDivElement>(null);
     const callbacksRef = useRef({ onTermClick, onHighlightClick, onTextSelect, onCitationClick });
     callbacksRef.current = { onTermClick, onHighlightClick, onTextSelect, onCitationClick };
@@ -405,7 +409,7 @@ export const MarkdownArticle = memo(
     const citationByTag = useMemo(() => new Map(citations?.map(c => [c.tag, c])), [citations]);
     const footerGroups = useMemo(
       () => isStreaming || !citationByTag.size ? [] : footerCitationGroups(markdown, citationByTag),
-      [isStreaming, markdown, citationByTag],
+      [isStreaming, markdown, citationByTag, language],
     );
 
     const prevQuoteGroupsRef = useRef<QuoteMatchGroup[]>([]);
@@ -512,9 +516,9 @@ export const MarkdownArticle = memo(
         {quizContext && <LessonChecks key={JSON.stringify([quizContext.chapterId, quizContext.nodeId, quizContext.turnId, quizContext.version, isStreaming])}
           context={quizContext} streaming={isStreaming} />}
         {footerGroups.length > 0 && onCitationClick && (
-          <div className="citation-footer" aria-label="本节参考溯源">
+          <div className="citation-footer" aria-label={t('本节参考溯源', 'Sources for this section')}>
             <span className="citation-footer__label">
-              <BookMarked size={12} /> 溯源依据
+              <BookMarked size={12} /> {t('溯源依据', 'Sources')}
             </span>
             <div className="citation-footer__list">
               {footerGroups.map(group => (

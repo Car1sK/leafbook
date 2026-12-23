@@ -1,5 +1,6 @@
 import { runCredentialTool, windowsSystemTool } from './system-tools.js';
 import { createHash } from 'node:crypto';
+import { uiText } from '../languages.js';
 import type { CredentialEncryption } from '../shared/account.js';
 
 const PROTECT_SCRIPT = [
@@ -30,7 +31,7 @@ const PROBE_SCRIPT = [
 ].join('; ');
 
 async function runPowerShell(command: string, stdinText: string) {
-  if (process.platform !== 'win32') throw new Error('Windows DPAPI is only available on Windows.');
+  if (process.platform !== 'win32') throw new Error(uiText('Windows DPAPI 仅限 Windows 使用。', 'Windows DPAPI is only available on Windows.'));
   return runCredentialTool(windowsSystemTool('powershell'),
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
     stdinText, 15_000, 'Windows DPAPI');
@@ -78,13 +79,13 @@ export function createWindowsDpapiEncryption(): CredentialEncryption {
     isAvailable,
     async encrypt(plaintext: string): Promise<Uint8Array> {
       if (typeof plaintext !== 'string' || plaintext.length === 0) {
-        throw new Error('Cannot encrypt empty credential payload.');
+        throw new Error(uiText('凭据为空，无法加密。', 'Cannot encrypt empty credentials.'));
       }
       const inputB64 = Buffer.from(plaintext, 'utf8').toString('base64');
       const outputB64 = await runPowerShell(PROTECT_SCRIPT, inputB64);
       const bytes = Buffer.from(outputB64, 'base64');
       if (bytes.byteLength === 0 || bytes.toString('base64') !== outputB64) {
-        throw new Error('Windows DPAPI returned invalid ciphertext.');
+        throw new Error(uiText('Windows DPAPI 返回的加密数据无效。', 'Windows DPAPI returned invalid encrypted data.'));
       }
       const cipher = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       rememberPlaintext(cipher, plaintext);
@@ -92,7 +93,7 @@ export function createWindowsDpapiEncryption(): CredentialEncryption {
     },
     async decrypt(ciphertext: Uint8Array): Promise<string> {
       if (!(ciphertext instanceof Uint8Array) || ciphertext.byteLength === 0) {
-        throw new Error('Cannot decrypt empty ciphertext.');
+        throw new Error(uiText('加密数据为空，无法解密。', 'Cannot decrypt empty data.'));
       }
       const cacheKey = hashCiphertext(ciphertext);
       const cached = decryptCache.get(cacheKey);
@@ -103,7 +104,7 @@ export function createWindowsDpapiEncryption(): CredentialEncryption {
       const outputB64 = await runPowerShell(UNPROTECT_SCRIPT, inputB64);
       const bytes = Buffer.from(outputB64, 'base64');
       if (bytes.byteLength === 0 || bytes.toString('base64') !== outputB64) {
-        throw new Error('Windows DPAPI returned invalid plaintext.');
+        throw new Error(uiText('Windows DPAPI 返回的解密数据无效。', 'Windows DPAPI returned invalid decrypted data.'));
       }
       const plaintext = bytes.toString('utf8');
       rememberPlaintext(ciphertext, plaintext);

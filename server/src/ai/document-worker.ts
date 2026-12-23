@@ -3,6 +3,7 @@ import type { WorkerJob } from './document-parser.js';
 
 // Source checkouts run via tsx. The built server loads plain JavaScript.
 if (import.meta.url.endsWith('.ts')) (await import('tsx/esm/api')).register();
+const { cleanExtractedText, SourceError } = await import('./source-text.js');
 
 async function parse(job: WorkerJob) {
   if (job.format === 'pdf') {
@@ -19,7 +20,6 @@ async function parse(job: WorkerJob) {
     const { extractTextFromHtml } = await import('./html-parser.js');
     return extractTextFromHtml(text);
   }
-  const { cleanExtractedText } = await import('./source-text.js');
   return { content: cleanExtractedText(text) };
 }
 
@@ -27,6 +27,15 @@ parentPort!.on('message', async (job: WorkerJob) => {
   try {
     parentPort!.postMessage({ result: await parse(job) });
   } catch (error) {
-    parentPort!.postMessage({ error: error instanceof Error ? error.message : '文档解析失败，请重新导出后上传。' });
+    // Parser exceptions may contain file contents or local paths.
+    if (error instanceof SourceError) {
+      parentPort!.postMessage({ error: error.zh, en: error.en });
+    } else if (job.format === 'html' || job.format === 'text') {
+      parentPort!.postMessage({ error: '网页解析失败，请复制正文后粘贴。', en: 'Could not read the page. Copy and paste the text instead.' });
+    } else if (job.format === 'pdf' && error instanceof Error && error.name === 'PasswordException') {
+      parentPort!.postMessage({ error: 'PDF 受密码保护，请先解除保护后再上传。', en: 'This PDF is password protected. Upload a copy without a password.' });
+    } else {
+      parentPort!.postMessage({ error: '文档解析失败，请重新导出后上传。', en: 'Could not read the document. Export it again and upload the new file.' });
+    }
   }
 });

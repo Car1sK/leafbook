@@ -1,0 +1,125 @@
+/* Keep language controls in the same visual hierarchy as the existing theme controls. */
+html:lang(en) {
+  --font-sans: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-serif: Georgia, "Noto Serif SC", "Source Han Serif SC", serif;
+}
+.language-shortcut {
+  position: relative;
+  flex: none;
+}
+.language-shortcut select {
+  cursor: pointer;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.language-shortcut:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.language-shortcut [role="alert"] {
+  position: fixed;
+  top: var(--topbar-h);
+  right: 12px;
+  max-width: min(340px, 90vw);
+  padding: 10px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+}
+.language-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: flex-end;
+  min-width: 0;
+}
+.language-field {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.language-field select, .language-field input {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 7px;
+  margin: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  line-height: 1.45;
+}
+.language-field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.language-field input { width: 130px; }
+.language-field [role="alert"] { color: var(--warn); }
+.language-help {
+  flex: 1 0 100%;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.drawer .language-field, .book-languages .language-field {
+  flex: 1 1 148px;
+  flex-direction: column;
+  gap: 4px;
+  align-items: stretch;
+}
+.drawer .language-fields { gap: 12px; }
+.book-languages .language-field input { width: 100%; }
+.book-languages .language-field { font-size: 12px; }
+.sidebar__book:has(.book-languages) { overflow-y: auto; max-height: 75%; }
+.create-panel .language-fields { margin: 12px 0 4px; }
+.create-panel .language-field select { padding-block: 4px; }
+html:lang(en) .sidebar__mode-row .mode-pill-group {
+  max-width: 100%;
+  display: flex;
+}
+html:lang(en) .sidebar__mode-row .mode-pill-group button {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 4px;
+  line-height: 1.2;
+  white-space: normal;
+}
+html:lang(en) .sidebar__directive-actions { flex-wrap: wrap; }
+html:lang(en) .sidebar__book-title, html:lang(en) .toc-title { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .create-panel .language-fields { align-items: stretch; gap: 8px; }
+  .create-panel .language-field {
+    flex: 1 1 150px;
+    align-items: stretch;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .create-panel .language-field input { width: 100%; }
+  html:lang(en) .mode-pill-group--shelf {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  html:lang(en) .mode-pill-group--shelf > button {
+    white-space: normal;
+    flex: 1 1 40%;
+    min-height: 34px;
+    line-height: 1.2;
+  }
+  html:lang(en) .topbar .mode-tab { padding-inline: 4px; }
+  html:lang(en) .topbar__right { gap: 3px; }
+  html:lang(en) .topbar__review-btn span { font-size: 11px; }
+}
+@media (max-width: 400px) {
+  .topbar:has(.mode-tabs) .language-shortcut { display: none; }
+  .topbar__right { gap: 2px; }
+  .topbar__review-btn:has(+ .mode-tabs) span { display: none; }
+}

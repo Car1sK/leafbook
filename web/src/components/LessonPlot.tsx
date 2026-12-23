@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { intersectionError, parseLessonPlot, type LessonPlotData } from '../../../server/src/shared/lesson-plot';
 import '../styles/lesson-plot.css';
@@ -149,7 +150,7 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
     <figure className="study-card lesson-plot">
       <figcaption>
         <strong>{plot.title}</strong>
-        <div className="lesson-plot__legend" role="group" aria-label="选择要突出的折线">
+        <div className="lesson-plot__legend" role="group" aria-label={t('选择要突出的折线', 'Choose a line to highlight')}>
           {series.map((line, i) => (
             <button key={i} type="button" data-series={i} aria-pressed={active === i} onClick={() => toggle(i)}>
               <span aria-hidden="true" />
@@ -158,13 +159,13 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
           ))}
         </div>
       </figcaption>
-      {plot.schematic && <div className="lesson-plot__note">示意图 · 只看相对位置和变化方向</div>}
+      {plot.schematic && <div className="lesson-plot__note">{t('示意图 · 只看相对位置和变化方向', 'Schematic · Shows relative positions and trends only')}</div>}
       <div className="lesson-plot__y">↑ {plot.yLabel}</div>
       <svg
         ref={svg}
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={`${plot.title}，横轴为${plot.xLabel}，纵轴为${plot.yLabel}`}
+        aria-label={t(`${plot.title}，横轴为${plot.xLabel}，纵轴为${plot.yLabel}`, `${plot.title}, horizontal axis ${plot.xLabel}, vertical axis ${plot.yLabel}`)}
       >
         <g className="lesson-plot__grid">
           {xAxis.ticks.map((t, i) => (
@@ -246,12 +247,12 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
       )}
       {!plot.schematic && (
         <details>
-          <summary>查看原始数据</summary>
+          <summary>{t('查看原始数据', 'View data')}</summary>
           {marks.length > 0 && (
             <ul>
               {marks.map((mark, i) => (
                 <li key={i}>
-                  点 {i + 1} · {plot.xLabel} = {mark.x}，{plot.yLabel} = {mark.y}
+                  {t(`点 ${i + 1} · ${plot.xLabel} = ${mark.x}，${plot.yLabel} = ${mark.y}`, `Point ${i + 1} · ${plot.xLabel} = ${mark.x}, ${plot.yLabel} = ${mark.y}`)}
                 </li>
               ))}
             </ul>
@@ -282,10 +283,11 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
 }
 
 export function LessonPlot({ raw, deferRender }: { raw: string; deferRender?: boolean }) {
+  useLanguage();
   if (deferRender)
     return (
       <div role="status" className="study-card study-card--skeleton lesson-plot">
-        <span className="study-card__label">正在绘制图解…</span>
+        <span className="study-card__label">{t('正在绘制图解…', 'Drawing chart…')}</span>
       </div>
     );
   const plot = parseLessonPlot(raw);
@@ -293,9 +295,11 @@ export function LessonPlot({ raw, deferRender }: { raw: string; deferRender?: bo
   if (!plot || issue)
     return (
       <div className="study-card lesson-plot">
-        <div className="study-diagram__fallback-note">{issue || '图解数据格式有误，暂时无法绘图。'}</div>
+        <div className="study-diagram__fallback-note">{issue
+          ? t(issue, 'The marked intersection is not on both lines. Check the coordinates and axes.')
+          : t('图解数据格式有误，暂时无法绘图。', 'Can’t draw the chart because the data format is invalid.')}</div>
         <details>
-          <summary>查看原始内容</summary>
+          <summary>{t('查看原始内容', 'View original content')}</summary>
           <pre className="study-diagram__source">{raw}</pre>
         </details>
       </div>

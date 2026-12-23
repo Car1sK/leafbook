@@ -1,6 +1,12 @@
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import type { RootContent } from 'mdast';
-import { intersectionError, parseLessonPlot } from '../shared/lesson-plot.js';
+import { intersectionError, parseLessonPlot, type LessonPlotData } from '../shared/lesson-plot.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
+
+function plotIssue(data: LessonPlotData, study?: StudyLanguages) {
+  const issue = intersectionError(data);
+  return issue && studyText(study, issue, 'The marked intersection does not lie on both lines. Recalculate its coordinates and check the axes.');
+}
 
 // Don't mistake coordinates for the original inputs of a stats question, or count
 // plot JSON as lesson prose. Nested example fences remain ordinary code.
@@ -24,7 +30,7 @@ function diagrams(body: string) {
   return spans;
 }
 
-export function inspectDiagrams(body: string) {
+export function inspectDiagrams(body: string, study?: StudyLanguages) {
   const issues: string[] = [];
   const prose: string[] = [];
   let start = 0;
@@ -34,8 +40,9 @@ export function inspectDiagrams(body: string) {
     if (lang !== 'plot') continue;
     const data = parseLessonPlot(raw);
     const issue = data
-      ? intersectionError(data)
-      : '坐标图数据格式有误，请按 plot 格式重写。无法核实数据时改用表格或作图步骤。';
+      ? plotIssue(data, study)
+      : studyText(study, '坐标图数据格式有误，请按 plot 格式重写。无法核实数据时改用表格或作图步骤。',
+          'Invalid plot data. Use the plot format. If the data cannot be verified, provide a table or plotting steps.');
     if (issue && !issues.includes(issue)) issues.push(issue);
   }
   prose.push(body.slice(start));
@@ -44,21 +51,22 @@ export function inspectDiagrams(body: string) {
 
 // Most Markdown readers do not have LeafBook's plot renderer. Export a compact
 // description in reading order; layout coordinates must never become sample data.
-export function exportLessonPlots(body: string) {
+export function exportLessonPlots(body: string, study?: StudyLanguages) {
   const plain = (s: string) => s.replace(/[\\|<>*_\x60$[\]~]/g, '\\$&');
   for (const { from, to, lang, raw } of diagrams(body).reverse()) {
     if (lang !== 'plot') continue;
     const data = parseLessonPlot(raw);
     if (!data) continue;
     const rows = [
-      '**' + plain(data.title) + (data.schematic ? '（示意图）' : '') + '**',
-      '横轴为' + plain(data.xLabel) + '，纵轴为' + plain(data.yLabel) + '。',
+      '**' + plain(data.title) + (data.schematic ? studyText(study, '（示意图）', ' (schematic)') : '') + '**',
+      studyText(study, '横轴为' + plain(data.xLabel) + '，纵轴为' + plain(data.yLabel) + '。',
+        'Horizontal axis: ' + plain(data.xLabel) + '. Vertical axis: ' + plain(data.yLabel) + '.'),
     ];
     for (const line of data.series) {
       const path = data.schematic ? '' : ' · ' + line.points.map(([x, y]) => '(' + x + ', ' + y + ')').join(' → ');
       rows.push('- ' + plain(line.name) + path);
     }
-    const issue = intersectionError(data);
+    const issue = plotIssue(data, study);
     if (issue) rows.push(issue);
     else if (!data.schematic)
       for (const p of data.marks) rows.push('- ' + plain(p.label) + ' · (' + p.x + ', ' + p.y + ')');

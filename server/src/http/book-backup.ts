@@ -1,6 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { Readable } from 'node:stream';
 import express, { type Express, type Response } from 'express';
+import { MissingItemError, uiText } from '../languages.js';
 import { BackupTooLarge, MAX_BACKUP_BYTES, type BookBackup } from '../storage/backup-schema.js';
 import { bookForReader } from '../storage/source-library.js';
 import type { BookStore } from '../storage/book-store.js';
@@ -27,7 +28,7 @@ export function mountBookBackup(app: Express, store: BookStore, sendHttpError: (
   app.get('/api/books/:bookId/export.json', async (req, res) => {
     try {
       const backup = await store.exportBackup(req.params.bookId);
-      if (!backup) return sendHttpError(res, new Error('找不到对应的书本。'));
+      if (!backup) return sendHttpError(res, new MissingItemError('找不到对应的书本。', 'Book not found.'));
       let length = 0;
       for (const chunk of encodeBackup(backup)) {
         length += Buffer.byteLength(chunk);
@@ -47,7 +48,7 @@ export function mountBookBackup(app: Express, store: BookStore, sendHttpError: (
   const parse = express.json({
     limit: MAX_BACKUP_BYTES, inflate: false,
     verify(_req, _res, buffer) {
-      if (!isUtf8(buffer)) throw new Error('备份不是有效的 UTF-8 文本。');
+      if (!isUtf8(buffer)) throw new Error(uiText('备份不是有效的 UTF-8 文本。', 'The backup is not valid UTF-8 text.'));
     },
   });
   app.post('/api/books/restore', (req, res, next) => {
@@ -55,7 +56,7 @@ export function mountBookBackup(app: Express, store: BookStore, sendHttpError: (
     parse(req, res, (error?: unknown) => {
       if (!error) return next();
       const tooLarge = typeof error === 'object' && 'status' in error && error.status === 413;
-      fail(res, tooLarge ? new BackupTooLarge() : new Error('无法读取备份，请选择完整的 UTF-8 JSON 文件。'));
+      fail(res, tooLarge ? new BackupTooLarge() : new Error(uiText('无法读取备份，请选择完整的 UTF-8 JSON 文件。', 'Could not read the backup. Choose a complete JSON file encoded in UTF-8.')));
     });
   }, async (req, res) => {
     try {

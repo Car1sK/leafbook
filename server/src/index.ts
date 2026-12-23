@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { withUiLanguage } from './languages.js';
 import { resolvedInterface, systemLanguage, type Language } from './shared/language.js';
 import { LocalFigureReader } from './ai/figure-reader.js';
 import { LocalEncoder } from './ai/semantic-encoder.js';
@@ -55,7 +56,9 @@ function openInDefaultBrowser(url: string): void {
   }
 }
 
-const detected = systemLanguage(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale);
+const locale = [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LANG]
+  .find(value => value && /^[a-z]{2,3}(?:[-_.@]|$)/i.test(value));
+const detected = systemLanguage(locale ?? Intl.DateTimeFormat().resolvedOptions().locale);
 let startupLanguage: Language = detected;
 const message = (zh: string, en: string) => startupLanguage === 'en' ? en : zh;
 
@@ -165,7 +168,7 @@ async function main() {
   }
 }
 
-void main().catch((error) => {
+void withUiLanguage(detected, main).catch((error) => {
   console.error(message('[LeafBook] 启动异常:', '[LeafBook] Startup error:'), error instanceof Error ? error.message : String(error));
   process.exit(1);
 });

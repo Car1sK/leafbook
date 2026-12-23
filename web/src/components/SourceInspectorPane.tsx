@@ -1,11 +1,12 @@
+import { t, useLanguage } from '../lib/language';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookMarked, FileCode2, FileText, Globe, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { api } from '../lib/api';
-import { sourceMatches, useSourceDocument, useSourceIndex } from '../lib/sourceFiles';
+import { sourceKindLabel, sourceLineCount, sourceMatches, sourceProvenanceLabel, useSourceDocument, useSourceIndex } from '../lib/sourceFiles';
 import { formatCitationPillLabel } from '../lib/remark-study';
 import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
 import { withoutPagePlaceholders } from '../../../server/src/shared/page-text';
-import { SourcePageStatus } from './SourcePageStatus';
+import { sourcePageCount, SourcePageStatus } from './SourcePageStatus';
 import { documentFormat, uploadedDocumentFormat } from '../../../server/src/shared/document-format';
 import type { Book, BookSource, NodeCitation } from '../types';
 
@@ -43,14 +44,11 @@ function splitIntoPages(content: string, figures?: {page:number;text:string}[]):
   return pages.length > 0 ? pages : null;
 }
 
-function sourceKindLabel(src: BookSource): string {
+function displayKind(src: BookSource): string {
   const format = src.meta?.docFormat ?? uploadedDocumentFormat(src);
-  if (format === 'pptx') return 'PPTX 课件';
+  if (format === 'pptx') return t('PPTX 课件', 'PPTX slides');
   if (format === 'pdf') return 'PDF';
-  if (src.kind === 'local-file') return '本地源码';
-  if (src.kind === 'url') return '网页';
-  if (src.kind === 'file') return '文档';
-  return '文本';
+  return sourceKindLabel(src.kind);
 }
 
 export function SourceInspectorPane({
@@ -63,6 +61,7 @@ export function SourceInspectorPane({
   onSelectSource,
   onToast,
 }: SourceInspectorPaneProps) {
+  useLanguage();
   const sources = book.sources ?? [];
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(
     activeCitation?.sourceId ?? sources[0]?.id ?? null,
@@ -75,6 +74,8 @@ export function SourceInspectorPane({
   const activeSource = sources.find(s => s.id === selectedId) ?? (activeCitation ? undefined : sources[0]);
   const [textSelection, setTextSelection] = useState<{ id:string; citation:NodeCitation | null }>();
   const format = activeSource && uploadedDocumentFormat(activeSource);
+  const slides = activeSource && documentFormat(activeSource) === 'pptx';
+  const slideCount = activeSource?.meta?.slideCount ?? activeSource?.meta?.pageCount;
   const original = activeSource && hasOriginal(activeSource) &&
     !(textSelection?.id === activeSource.id && textSelection.citation === activeCitation);
   const index = useSourceIndex(book);
@@ -126,7 +127,7 @@ export function SourceInspectorPane({
 
   const invalid = activeCitation && (stale || !activeSource || loaded.error) ? (
     <div className="citation-unavailable" role="status">
-      <strong>{!activeSource ? '原资料已移除' : stale ? '原文有变化，旧位置无法核实' : '暂时无法定位原文'}</strong>
+      <strong>{!activeSource ? t('原资料已移除', 'Source removed') : stale ? t('原文有变化，旧位置无法核实', 'Source changed. The original location can’t be verified.') : t('暂时无法定位原文', 'Can’t locate the cited passage.')}</strong>
       <div>{activeCitation.sourceTitle} · {formatCitationPillLabel(activeCitation.tag)}</div>
       {activeCitation.snippet && <blockquote>{activeCitation.snippet}</blockquote>}
     </div>
@@ -137,9 +138,9 @@ export function SourceInspectorPane({
     try {
       const res = await api.syncBookSource(book.id, src.id);
       onBookUpdated(res.book);
-      onToast(res.changed ? `已同步「${src.title}」的最新磁盘改动。` : `「${src.title}」已是最新版本。`);
+      onToast(res.changed ? t(`已同步「${src.title}」的最新磁盘改动。`, `Synced “${src.title}” from disk.`) : t(`「${src.title}」已是最新版本。`, `“${src.title}” is up to date.`));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '同步本地文件失败。');
+      onToast(err instanceof Error ? err.message : t('同步本地文件失败。', 'Couldn’t sync the local file.'));
     } finally {
       setSyncingId(null);
     }
@@ -150,14 +151,14 @@ export function SourceInspectorPane({
       <div className="source-inspector source-inspector--empty">
         {invalid}
         <BookMarked size={28} className="source-inspector__empty-icon" />
-        <h4>暂未挂载参考资料或本地代码</h4>
-        <p>导入 PDF、课件、网页或勾选本地源码后，点击正文引文即可在这里直接对照原页。</p>
+        <h4>{t('暂未挂载参考资料或本地代码', 'No sources yet')}</h4>
+        <p>{t('导入 PDF、课件、网页或勾选本地源码后，点击正文引文即可在这里直接对照原页。', 'Add PDFs, slides, web pages or local code. Click a citation in a lesson to see the original here.')}</p>
         <div className="source-inspector__empty-actions">
           <button type="button" className="btn btn--primary btn--sm" onClick={onOpenSourcesModal}>
-            <Plus size={14} /> 添加资料 / 本地代码
+            <Plus size={14} /> {t('添加资料 / 本地代码', 'Add sources or code')}
           </button>
           <button type="button" className="btn btn--ghost btn--sm" onClick={onBackToTree}>
-            返回知识树
+            {t('返回知识树', 'Back to Knowledge tree')}
           </button>
         </div>
       </div>
@@ -169,16 +170,16 @@ export function SourceInspectorPane({
       <div className="source-inspector__bar">
         {sources.length > 8 ? (
           <div className="source-picker">
-            <input className="text-input" type="search" value={filter} aria-label="查找参考资料"
-              placeholder="查找标题或编号" onChange={e => setFilter(e.target.value)}
+            <input className="text-input" type="search" value={filter} aria-label={t('查找参考资料', 'Find a source')}
+              placeholder={t('查找标题或编号', 'Search by title or ID')} onChange={e => setFilter(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && matches.length) select(matches[0]!.source.id); }} />
-            <select className="text-input" aria-label="选择原文" value={!filter && activeSource ? activeSource.id : ''}
+            <select className="text-input" aria-label={t('选择原文', 'Select source')} value={!filter && activeSource ? activeSource.id : ''}
               onChange={e => select(e.target.value)}>
-              <option value="" disabled>{filter ? `找到 ${matches.length} 份，选择查看` : '选择原文'}</option>
+              <option value="" disabled>{filter ? t(`找到 ${matches.length} 份，选择查看`, `${matches.length === 1 ? '1 match' : `${matches.length} matches`} · Select source`) : t('选择原文', 'Select source')}</option>
               {matches.map(({source, index}) => <option key={source.id} value={source.id}>S{index + 1} · {source.title}</option>)}
             </select>
           </div>
-        ) : <div className="source-inspector__selector" role="tablist" aria-label="已挂载资料列表">
+        ) : <div className="source-inspector__selector" role="tablist" aria-label={t('已挂载资料列表', 'Sources')}>
           {sources.map((src, idx) => (
             <button
               key={src.id}
@@ -194,8 +195,8 @@ export function SourceInspectorPane({
             </button>
           ))}
         </div>}
-        <button type="button" className="btn btn--ghost btn--xs" onClick={onOpenSourcesModal} title="管理或新增资料">
-          <Plus size={12} /> 管理
+        <button type="button" className="btn btn--ghost btn--xs" onClick={onOpenSourcesModal} title={t('管理或新增资料', 'Manage or add sources')}>
+          <Plus size={12} /> {t('管理', 'Manage')}
         </button>
       </div>
 
@@ -211,35 +212,35 @@ export function SourceInspectorPane({
               ) : (
                 <FileText size={13} />
               )}
-              <span className="source-inspector__kind">{sourceKindLabel(activeSource)}</span>
+              <span className="source-inspector__kind">{displayKind(activeSource)}</span>
               {activeSource.provenance === 'auto-primary' && (
                 <span className="source-inspector__prov is-primary">
-                  自动核实 · {activeSource.meta?.authorityLabel || '公开一手'}
+                  {sourceProvenanceLabel(activeSource)}
                 </span>
               )}
               {activeSource.provenance === 'auto-secondary' && (
                 <span className="source-inspector__prov is-secondary">
-                  自动核实 · {activeSource.meta?.authorityLabel || '百科参考'}
+                  {sourceProvenanceLabel(activeSource)}
                 </span>
               )}
-              {!activeSource.pageCheck && (documentFormat(activeSource) === 'pptx' && (activeSource.meta?.slideCount ?? activeSource.meta?.pageCount) ? (
-                <span>· {activeSource.meta?.slideCount ?? activeSource.meta?.pageCount} 张</span>
+              {!activeSource.pageCheck && (slides && slideCount ? (
+                <span>· {sourcePageCount(slideCount, true)}</span>
               ) : activeSource.meta?.pageCount ? (
-                <span>· {activeSource.meta.pageCount} 页</span>
+                <span>· {sourcePageCount(activeSource.meta.pageCount, false)}</span>
               ) : null)}
-              {activeSource.meta?.lineCount && <span>· {activeSource.meta.lineCount} 行</span>}
+              {activeSource.meta?.lineCount && <span>· {sourceLineCount(activeSource.meta.lineCount)}</span>}
               {!activeSource.pageCheck && !activeSource.meta?.pageCount && !activeSource.meta?.slideCount && !activeSource.meta?.lineCount && (
-                <span>· {activeSource.charCount.toLocaleString()} 字</span>
+                <span>· {t(`${activeSource.charCount.toLocaleString()} 字`, `${activeSource.charCount.toLocaleString('en')} ${activeSource.charCount === 1 ? 'character' : 'characters'}`)}</span>
               )}
               {activeSource.meta?.hasExercises && (
-                <span className="source-inspector__prov is-primary">含例题</span>
+                <span className="source-inspector__prov is-primary">{t('含例题', 'Includes examples')}</span>
               )}
             </div>
             <div className="source-inspector__meta-right">
               {hasOriginal(activeSource) ? (
                 <button type="button" className="link-btn" onClick={() => setTextSelection(
                   original ? { id:activeSource.id, citation:activeCitation } : undefined,
-                )}>{original ? '查看提取文字' : '查看 ' + format?.toUpperCase() + ' 原件'}</button>
+                )}>{original ? t('查看提取文字', 'View extracted text') : t(`查看 ${format?.toUpperCase()} 原件`, `View original ${slides ? 'PPTX' : 'PDF'}`)}</button>
               ) : format ? (
                 <AttachOriginal bookId={book.id} source={activeSource} onAttached={onOriginalAttached} onToast={onToast} />
               ) : null}
@@ -249,9 +250,9 @@ export function SourceInspectorPane({
                   className="btn btn--ghost btn--xs"
                   disabled={syncingId === activeSource.id}
                   onClick={() => void handleSyncLocalFile(activeSource)}
-                  title="从本机磁盘重新读取最新修改"
+                  title={t('从本机磁盘重新读取最新修改', 'Reload changes from disk')}
                 >
-                  <RefreshCw size={11} className={syncingId === activeSource.id ? 'spin' : ''} /> 同步
+                  <RefreshCw size={11} className={syncingId === activeSource.id ? 'spin' : ''} /> {t('同步', 'Sync')}
                 </button>
               )}
             </div>
@@ -263,7 +264,7 @@ export function SourceInspectorPane({
             <div className="source-inspector__cite-banner">
               <Sparkles size={13} />
               <span>
-                已定位至引用 <strong>{formatCitationPillLabel(activeCitation.tag)}</strong>
+                {t('已定位至引用', 'Showing citation')} <strong>{formatCitationPillLabel(activeCitation.tag)}</strong>
                 {activeCitation.heading ? ` · ${activeCitation.heading}` : ''}
               </span>
             </div>
@@ -274,11 +275,11 @@ export function SourceInspectorPane({
               citation={activeCitation} onAttached={onOriginalAttached} onToast={onToast} />
           ) : (
           <div ref={bodyRef} className="source-inspector__body">
-            {loaded.error && <p>{loaded.error} <button className="link-btn" type="button" onClick={loaded.retry}>重新读取</button></p>}
-            {!doc && !loaded.error && <p role="status">正在读取原文…</p>}
+            {loaded.error && <p>{loaded.error} <button className="link-btn" type="button" onClick={loaded.retry}>{t('重新读取', 'Retry')}</button></p>}
+            {!doc && !loaded.error && <p role="status">{t('正在读取原文…', 'Loading source…')}</p>}
             {pages ? (
               <div className="source-inspector__pages">
-                {pageStart > 0 && <button className="link-btn" type="button" onClick={() => setOffset(Math.max(0, pageStart - 12))}>查看前页</button>}
+                {pageStart > 0 && <button className="link-btn" type="button" onClick={() => setOffset(Math.max(0, pageStart - 12))}>{t('查看前页', slides ? 'Previous slides' : 'Previous pages')}</button>}
                 {visiblePages?.map((p) => {
                   const isHit = targetPage === p.pageNum;
                   return (
@@ -288,24 +289,24 @@ export function SourceInspectorPane({
                       className={`source-inspector__page${isHit ? ' is-highlighted' : ''}`}
                     >
                       <div className="source-inspector__page-tag">
-                        {activeSource.meta?.docFormat === 'pptx' ? `第 ${p.pageNum} 张` : `第 ${p.pageNum} 页`}
+                        {t(activeSource.meta?.docFormat === 'pptx' ? `第 ${p.pageNum} 张` : `第 ${p.pageNum} 页`, slides ? `Slide ${p.pageNum}` : `Page ${p.pageNum}`)}
                       </div>
                       {p.text && <div className="source-inspector__page-text">{p.text}</div>}
                       {p.figure && (
                         <details className="source-inspector__figure" open={!p.text || isHit}>
-                          <summary>图表识别文字 · 请核对原图</summary>
+                          <summary>{t('图表识别文字 · 请核对原图', 'Extracted figure text · Check the original')}</summary>
                           <pre>{p.figure}</pre>
                         </details>
                       )}
                     </div>
                   );
                 })}
-                {pageStart + 12 < pages.length && <button className="link-btn" type="button" onClick={() => setOffset(pageStart + 12)}>查看后页</button>}
+                {pageStart + 12 < pages.length && <button className="link-btn" type="button" onClick={() => setOffset(pageStart + 12)}>{t('查看后页', slides ? 'Next slides' : 'Next pages')}</button>}
               </div>
             ) : visibleLines ? (
               <div className="source-inspector__code">
                 {windowStart > 0 && (
-                  <button type="button" className="link-btn" onClick={() => setOffset(Math.max(0, windowStart - 400))}>查看前文</button>
+                  <button type="button" className="link-btn" onClick={() => setOffset(Math.max(0, windowStart - 400))}>{t('查看前文', 'Previous lines')}</button>
                 )}
                 {visibleLines.map((line, i) => {
                   const lineNum = windowStart + 1 + i;
@@ -327,7 +328,7 @@ export function SourceInspectorPane({
                   );
                 })}
                 {windowEnd < (codeLines?.length ?? 0) && (
-                  <button type="button" className="link-btn" onClick={() => setOffset(windowEnd)}>查看后文</button>
+                  <button type="button" className="link-btn" onClick={() => setOffset(windowEnd)}>{t('查看后文', 'Next lines')}</button>
                 )}
               </div>
             ) : null}

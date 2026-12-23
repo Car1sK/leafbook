@@ -21,6 +21,7 @@ import {
   getDirectLeaves,
   getTrunkDisplayCode,
 } from '../lib/tree';
+import { t, useLanguage } from '../lib/language';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import type { AnchorQuote, BranchStyle, Chapter, KnowledgeNode, MasteryStatus, NodeCitation } from '../types';
 import { VersionPicker, type PickVersion } from './Discussion';
@@ -86,6 +87,7 @@ export function LeafReaderPanel({
   onTextSelect,
   onCitationClick,
 }: LeafReaderPanelProps) {
+  useLanguage();
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(leafNode.title);
   const [feynmanOpen, setFeynmanOpen] = useState(false);
@@ -180,14 +182,14 @@ export function LeafReaderPanel({
     <div
       className="leaf-panel"
       role="region"
-      aria-label={`概念叶阅读：${leafNode.title}`}
+      aria-label={t(`概念叶阅读：${leafNode.title}`, `Side question · ${leafNode.title}`)}
     >
       {/* Top Bar: Back to Chapter + Mastery Toggle + Quiet Actions */}
       <div className="leaf-panel__top">
         <div className="leaf-panel__top-inner">
           <button type="button" className="leaf-back-btn" onClick={onClose}>
             <ArrowLeft size={14} />
-            <span>返回章节</span>
+            <span>{t('返回章节', 'Back to chapter')}</span>
           </button>
 
           <div className="leaf-panel__actions">
@@ -199,7 +201,7 @@ export function LeafReaderPanel({
                 style={{ padding: '4px 9px', fontSize: 12 }}
                 onClick={() => onStopStream(leafNode.id)}
               >
-                <Square size={10} /> 停止
+                <Square size={10} /> {t('停止', 'Stop')}
               </button>
             ) : (
               <>
@@ -207,21 +209,21 @@ export function LeafReaderPanel({
                   type="button"
                   className={`leaf-mastery-btn${isMastered ? ' is-mastered' : ''}`}
                   disabled={masteryBusy}
-                  title={isMastered ? '点击切回待消化' : '手动标记为已掌握'}
+                  title={isMastered ? t('点击切回待消化', 'Mark as still learning') : t('手动标记为已掌握', 'Mark as mastered')}
                   onClick={() => void handleToggleMasteryClick()}
                 >
                   {isMastered ? <Check size={12} /> : <Circle size={11} />}
-                  <span>{isMastered ? '已掌握' : '待消化'}</span>
+                  <span>{isMastered ? t('已掌握', 'Mastered') : t('待消化', 'Learning')}</span>
                 </button>
                 {onPromoteLeaf && (
                   <button
                     type="button"
                     className="leaf-action-chip"
-                    title="把这条旁支升为主线平行分支（下级概念叶一并保留）"
+                    title={t('把这条旁支升为主线平行分支（下级概念叶一并保留）', 'Add this side question to the main path as a parallel branch, keeping all its follow-ups.')}
                     onClick={() => onPromoteLeaf(leafNode.id)}
                   >
                     <ArrowUpRight size={12} />
-                    <span>收入主线</span>
+                    <span>{t('收入主线', 'Add to main path')}</span>
                   </button>
                 )}
                 {onMoveLeaf && (
@@ -229,7 +231,7 @@ export function LeafReaderPanel({
                     type="button"
                     className="icon-btn"
                     style={{ width: 28, height: 28 }}
-                    title="移动到本章其他小节或枝干下"
+                    title={t('移动到本章其他小节或枝干下', 'Move to another section or branch in this chapter')}
                     onClick={() => onMoveLeaf(leafNode.id)}
                   >
                     <FolderInput size={13} />
@@ -240,7 +242,9 @@ export function LeafReaderPanel({
                     type="button"
                     className="icon-btn"
                     style={{ width: 28, height: 28 }}
-                    title={isDivergent ? '当前：开放联想（点击切换为紧扣本节）' : '当前：紧扣本节（点击切换为开放联想）'}
+                    title={isDivergent
+                      ? t('当前：开放联想（点击切换为紧扣本节）', 'Exploring beyond this chapter. Switch to this section.')
+                      : t('当前：紧扣本节（点击切换为开放联想）', 'Focused on this section. Explore beyond the chapter.')}
                     onClick={() => onToggleLeafStyle(leafNode.id, isDivergent ? 'child' : 'divergent')}
                   >
                     <Compass size={13} />
@@ -250,7 +254,7 @@ export function LeafReaderPanel({
                   type="button"
                   className="icon-btn"
                   style={{ width: 28, height: 28 }}
-                  title="重命名此概念叶"
+                  title={t('重命名此概念叶', 'Rename this side question')}
                   onClick={() => setEditingTitle(true)}
                 >
                   <Pencil size={13} />
@@ -259,7 +263,7 @@ export function LeafReaderPanel({
                   type="button"
                   className="icon-btn"
                   style={{ width: 28, height: 28 }}
-                  title="重新生成此解答"
+                  title={t('重新生成此解答', 'Regenerate this answer')}
                   onClick={() => onRetryLeaf(leafNode.id)}
                 >
                   <RotateCcw size={13} />
@@ -268,7 +272,7 @@ export function LeafReaderPanel({
                   type="button"
                   className="icon-btn"
                   style={{ width: 28, height: 28 }}
-                  title="删除此概念叶及其全部下级分支"
+                  title={t('删除此概念叶及其全部下级分支', 'Delete this side question and all its branches')}
                   onClick={() => onDeleteLeaf(leafNode.id)}
                 >
                   <Trash2 size={13} />
@@ -282,13 +286,13 @@ export function LeafReaderPanel({
       {/* Twig Trail + Same-Cluster Sibling Switcher */}
       <div className="leaf-panel__meta">
         <div className="leaf-panel__meta-inner">
-          <nav className="leaf-twig-trail" aria-label="概念枝脉路径">
+          <nav className="leaf-twig-trail" aria-label={t('概念枝脉路径', 'Path to this side question')}>
             {twigPath.map((node, idx) => {
               const isTrunk = idx === 0;
               const isCurrent = idx === twigPath.length - 1;
-              const label = isTrunk ? `${owningTrunkCode} 节` : node.title;
+              const label = isTrunk ? t(`${owningTrunkCode} 节`, `Section ${owningTrunkCode}`) : node.title;
               return (
-                <span key={node.id} className="leaf-twig-trail__item">
+                <span key={node.id} className="leaf-twig-trail__item" title={node.title}>
                   {idx > 0 && <ChevronRight size={12} className="leaf-twig-trail__sep" />}
                   {isCurrent ? (
                     <span className="leaf-twig-trail__current">{label}</span>
@@ -313,7 +317,7 @@ export function LeafReaderPanel({
           </nav>
 
           {clusterLeaves.length > 1 && (
-            <div className="leaf-cluster-tabs" role="tablist" aria-label="本节同簇概念叶">
+            <div className="leaf-cluster-tabs" role="tablist" aria-label={t('本节同簇概念叶', 'Side questions in this section')}>
               {clusterLeaves.map(({ node }) => (
                 <button
                   key={node.id}
@@ -348,7 +352,7 @@ export function LeafReaderPanel({
         <div className="leaf-panel__inner">
           {isDivergent && (
             <div className="leaf-style-badge">
-              <Compass size={11} /> 开放联想 · 跳出本章
+              <Compass size={11} /> {t('开放联想 · 跳出本章', 'Beyond this chapter')}
             </div>
           )}
 
@@ -356,6 +360,7 @@ export function LeafReaderPanel({
             <form onSubmit={commitRename} style={{ marginBottom: 14 }}>
               <input
                 className="text-input"
+                aria-label={t('重命名此概念叶', 'Rename this side question')}
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
                 onBlur={commitRename}
@@ -370,7 +375,9 @@ export function LeafReaderPanel({
             <div className="leaf-origin-quote">
               {leafNode.anchor?.quote && (
                 <div className="leaf-origin-quote__src">
-                  {isDivergent ? `关联词：「${leafNode.anchor.quote}」` : `「${leafNode.anchor.quote}」`}
+                  {isDivergent
+                    ? t(`关联词：「${leafNode.anchor.quote}」`, `Related to “${leafNode.anchor.quote}”`)
+                    : t(`「${leafNode.anchor.quote}」`, `“${leafNode.anchor.quote}”`)}
                   {leafNode.anchor.sourceNodeId &&
                     leafNode.anchor.sourceNodeId !== leafNode.parentId &&
                     chapter.nodes[leafNode.anchor.sourceNodeId] && (
@@ -387,7 +394,10 @@ export function LeafReaderPanel({
                           else onSelectLeaf(srcId);
                         }}
                       >
-                        原摘录处：{chapter.nodes[leafNode.anchor.sourceNodeId]!.title}
+                        {t(
+                          `原摘录处：${chapter.nodes[leafNode.anchor.sourceNodeId]!.title}`,
+                          `Go to original passage · ${chapter.nodes[leafNode.anchor.sourceNodeId]!.title}`,
+                        )}
                       </button>
                     )}
                 </div>
@@ -409,7 +419,7 @@ export function LeafReaderPanel({
               onCitationClick={onCitationClick}
             />
           ) : isStreaming ? (
-            <div className="skeleton-lines" aria-label="正在生成概念解答">
+            <div className="skeleton-lines" aria-label={t('正在生成概念解答', 'Generating answer')}>
               <span style={{ width: '92%' }} />
               <span style={{ width: '80%' }} />
               <span style={{ width: '64%' }} />
@@ -418,12 +428,14 @@ export function LeafReaderPanel({
 
           {leafNode.status === 'error' && !isStreaming && (
             <div className="inline-retry-line">
-              <span>{leafNode.content ? '回答中断，已保留正文。' : leafNode.errorMessage || '概念解答生成中断。'}</span>
+              <span>{leafNode.content
+                ? t('回答中断，已保留正文。', 'Answer interrupted. The partial answer was saved.')
+                : leafNode.errorMessage || t('概念解答生成中断。', 'Answer interrupted.')}</span>
               {!!leafNode.content.trim() && (
-                <button type="button" className="link-btn" onClick={() => onRetryLeaf(leafNode.id, true)}>从断点继续</button>
+                <button type="button" className="link-btn" onClick={() => onRetryLeaf(leafNode.id, true)}>{t('从断点继续', 'Resume')}</button>
               )}
               <button type="button" className="link-btn" onClick={() => onRetryLeaf(leafNode.id)}>
-                <RotateCcw size={12} /> 重试
+                <RotateCcw size={12} /> {t('重试', 'Retry')}
               </button>
             </div>
           )}
@@ -432,12 +444,12 @@ export function LeafReaderPanel({
 
           {/* Quiet Feynman Self-Check Block (Digesting -> Mastered Loop) */}
           {!isStreaming && leafNode.content && (
-            <section className="feynman-box" aria-label="费曼复述检验">
+            <section className="feynman-box" aria-label={t('费曼复述检验', 'Feynman self-check')}>
               {leafNode.feynman && !feynmanOpen ? (
                 <div className={`feynman-result${leafNode.feynman.passed ? ' is-pass' : ' is-revise'}`}>
                   <div className="feynman-result__head">
                     <span className="feynman-result__badge">
-                      {leafNode.feynman.passed ? '✓ 复述通过 · 已掌握' : '待完善 · 再理顺一下'}
+                      {leafNode.feynman.passed ? t('✓ 复述通过 · 已掌握', '✓ Passed · Mastered') : t('待完善 · 再理顺一下', 'Needs work · Try again')}
                     </span>
                     <button
                       type="button"
@@ -448,23 +460,23 @@ export function LeafReaderPanel({
                         setFeynmanOpen(true);
                       }}
                     >
-                      再复述一次
+                      {t('再复述一次', 'Try again')}
                     </button>
                   </div>
-                  <div className="feynman-result__mine">「{leafNode.feynman.userExplanation}」</div>
+                  <div className="feynman-result__mine">{t(`「${leafNode.feynman.userExplanation}」`, `“${leafNode.feynman.userExplanation}”`)}</div>
                   <p className="feynman-result__feedback">{leafNode.feynman.feedback}</p>
                 </div>
               ) : feynmanOpen ? (
                 <form className="feynman-form" onSubmit={(e) => void handleSubmitFeynman(e)}>
                   <div className="feynman-form__head">
-                    <span>用自己的话讲一遍</span>
+                    <span>{t('用自己的话讲一遍', 'Explain it in your own words')}</span>
                     <button
                       type="button"
                       className="link-btn"
                       style={{ fontSize: 12 }}
                       onClick={() => setFeynmanOpen(false)}
                     >
-                      收起
+                      {t('收起', 'Collapse')}
                     </button>
                   </div>
                   <textarea
@@ -472,12 +484,12 @@ export function LeafReaderPanel({
                     rows={3}
                     value={feynmanInput}
                     onChange={(e) => setFeynmanInput(e.target.value)}
-                    placeholder="试着不看上面，用一两句话说明它是什么、解决什么问题…"
+                    placeholder={t('试着不看上面，用一两句话说明它是什么、解决什么问题…', 'From memory, explain what it is and what problem it solves in a sentence or two…')}
                     disabled={feynmanBusy}
                     autoFocus
                   />
                   <div className="feynman-form__foot">
-                    <span>系统会指出遗漏或偏差，讲清楚后自动标为「已掌握」</span>
+                    <span>{t('系统会指出遗漏或偏差，讲清楚后自动标为「已掌握」', 'You’ll get feedback on gaps or errors. A clear explanation marks this as mastered.')}</span>
                     <button
                       type="submit"
                       className="primary-btn"
@@ -485,7 +497,7 @@ export function LeafReaderPanel({
                       disabled={feynmanBusy || feynmanInput.trim().length < 2}
                     >
                       {feynmanBusy ? <Loader2 size={12} className="spin" /> : null}
-                      {feynmanBusy ? '检验中…' : '提交检验'}
+                      {feynmanBusy ? t('检验中…', 'Checking…') : t('提交检验', 'Check')}
                     </button>
                   </div>
                 </form>
@@ -496,7 +508,7 @@ export function LeafReaderPanel({
                   onClick={() => setFeynmanOpen(true)}
                 >
                   <MessageSquareText size={13} />
-                  <span>用自己的话复述一遍，检验是否真懂</span>
+                  <span>{t('用自己的话复述一遍，检验是否真懂', 'Check your understanding by explaining it in your own words')}</span>
                   <ChevronRight size={13} />
                 </button>
               )}
@@ -507,15 +519,21 @@ export function LeafReaderPanel({
 
       <div className="leaf-panel__composer">
         <form className="leaf-composer-box" onSubmit={e=>{e.preventDefault();submitQuestion();}}>
-          <input type="text" value={question} maxLength={2000} aria-label="分支追问"
+          <input type="text" value={question} maxLength={2000} aria-label={t('分支追问', 'Follow-up question')}
             onChange={e => onQuestionChange(e.target.value)}
-            placeholder="接着这段对话提问…" />
+            placeholder={t('接着这段对话提问…', 'Ask a follow-up…')} />
           <button type="submit" className="primary-btn" disabled={!question.trim() || questionPending || isStreaming || !leafNode.content.trim()}
-            title="留在当前概念叶内继续多轮追问">接着问</button>
+            title={t('留在当前概念叶内继续多轮追问', 'Continue this discussion')}>{t('接着问', 'Ask')}</button>
           <button type="button" className="secondary-btn" onClick={()=>submitQuestion('child')}
-            disabled={!question.trim() || questionPending || isStreaming} title="保留上下文，在右侧知识树新增下级概念叶">另开分支</button>
+            disabled={!question.trim() || questionPending || isStreaming}
+            title={t('保留上下文，在右侧知识树新增下级概念叶', 'Start a branch in the knowledge tree with this context')}>
+            {t('另开分支', 'New branch')}
+          </button>
           <button type="button" className="icon-btn" onClick={()=>submitQuestion('divergent')}
-            disabled={!question.trim() || questionPending || isStreaming} aria-label="另开发散分支" title="跳出当前主题，另开发散分支"><Compass size={16}/></button>
+            disabled={!question.trim() || questionPending || isStreaming}
+            aria-label={t('另开发散分支', 'Explore a new topic')} title={t('跳出当前主题，另开发散分支', 'Start a branch beyond this topic')}>
+            <Compass size={16}/>
+          </button>
         </form>
       </div>
     </div>

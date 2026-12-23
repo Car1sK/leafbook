@@ -24,11 +24,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { api, type ConceptSelection } from '../lib/api';
+import { api, ApiError, type ConceptSelection } from '../lib/api';
+import { BookLanguages } from './LanguageControls';
+import { hasReviewHeading } from '../../../server/src/shared/review-sections';
 import { ConceptPicker } from './ConceptPicker';
 import { applyNodeEdit, ReaderStreams, useQuestionDraft, type AcceptQuestion, type StreamChannel } from '../lib/reader-streams';
 import { deletionVersion } from '../../../server/src/outline-snapshot';
 import { confirmDeletion } from '../lib/confirm-deletion';
+import { t, useLanguage } from '../lib/language';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import { getReadingGroup } from '../lib/reading-groups';
 import { useLeafPosition, useTrunkPosition } from '../lib/useReadingPosition';
@@ -90,7 +93,7 @@ interface BookWorkspaceProps {
   onBackToShelf: () => void;
   onOpenSettings: () => void;
   onReviewUpdated?: () => void;
-  onToast: (message: string) => void;
+  onToast: (message: string, code?: string) => void;
   onHeaderTitleChange: (title: string) => void;
 }
 
@@ -111,15 +114,15 @@ function quizKey(chapterId: string, nodeId: string) {
 
 function previewSnippet(markdown: string, maxLen = 46): string {
   const clean = markdown
-    .replace(/```mermaid[\s\S]*?```/gi, ' [示意图] ')
-    .replace(/```quiz[\s\S]*?```/gi, ' [随堂小测] ')
-    .replace(/```(?:reveal|think)[\s\S]*?```/gi, ' [思考揭晓] ')
-    .replace(/```[\s\S]*?```/g, ' [代码] ')
+    .replace(/```mermaid[\s\S]*?```/gi, t(' [示意图] ', ' [Diagram] '))
+    .replace(/```quiz[\s\S]*?```/gi, t(' [随堂小测] ', ' [Quiz] '))
+    .replace(/```(?:reveal|think)[\s\S]*?```/gi, t(' [思考揭晓] ', ' [Reveal] '))
+    .replace(/```[\s\S]*?```/g, t(' [代码] ', ' [Code] '))
     .replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1')
     .replace(/[#>*`_\-|]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!clean) return '点击进入这条分支路线…';
+  if (!clean) return t('点击进入这条分支路线…', 'Open this branch…');
   return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
 }
 
@@ -152,6 +155,7 @@ export function BookWorkspace({
   onToast,
   onHeaderTitleChange,
 }: BookWorkspaceProps) {
+  const language = useLanguage();
   const [activeChapterId, setActiveChapterId] = useState<string>(() => book.chapters[0]?.id ?? '');
   const [activeTrunkId, setActiveTrunkId] = useState<string | undefined>(() => book.chapters[0]?.rootNodeId);
   const [activeLeafId, setActiveLeafId] = useState<string | undefined>(undefined);
@@ -270,6 +274,9 @@ export function BookWorkspace({
     activeChapter && activeLeafId ? activeChapter.nodes[activeLeafId] : undefined;
 
   const targetParentId = activeTrunkId && activeChapter?.nodes[activeTrunkId] ? activeTrunkId : tailTrunkNode?.id;
+  const composerTarget = activeChapter && targetParentId
+    ? `${getTrunkDisplayCode(activeChapter, targetParentId)} · ${activeChapter.nodes[targetParentId]!.title}`
+    : '';
   useEffect(() => { setConcepts(undefined); }, [book.id, book.learningMode, activeChapterId, targetParentId]);
   const side = useQuestionDraft(JSON.stringify([activeChapter?.id, targetParentId]));
   const leaf = useQuestionDraft(JSON.stringify([activeChapter?.id, activeLeafNode?.id]));
@@ -302,8 +309,11 @@ export function BookWorkspace({
       onHeaderTitleChange(book.title);
       return;
     }
-    onHeaderTitleChange(`第 ${activeChapter.index} 章 · ${activeChapter.title}`);
-  }, [book.title, activeChapter, onHeaderTitleChange]);
+    onHeaderTitleChange(t(
+      `第 ${activeChapter.index} 章 · ${activeChapter.title}`,
+      `Chapter ${activeChapter.index} · ${activeChapter.title}`,
+    ));
+  }, [book.title, activeChapter, onHeaderTitleChange, language]);
 
   useEffect(() => {
     if (!jump) return;
@@ -735,9 +745,9 @@ export function BookWorkspace({
   // Read the live setting when a quiz or manual check is actually invoked.
   const connectionRequired = useRef(needsConnection);
   connectionRequired.current = needsConnection;
-  function requireModel(action: string, detail = '') {
+  function requireModel(message: string) {
     if (!connectionRequired.current) return true;
-    onToast(`${action}需要先连接模型。${detail}`);
+    onToast(message, 'model_required');
     return false;
   }
 
@@ -747,8 +757,8 @@ export function BookWorkspace({
     options: { nodeId?: string; refresh?: boolean; started?: (node: KnowledgeNode) => void; accept?: AcceptQuestion } = {},
   ) {
     const connected = options.accept
-      ? requireModel('提问', '已保留问题。')
-      : requireModel('生成新内容', '已保存的内容可继续阅读。');
+      ? requireModel(t('提问需要先连接模型。已保留问题。', 'Connect a model to ask a question. Your draft is still here.'))
+      : requireModel(t('生成新内容需要先连接模型。已保存的内容可继续阅读。', 'Connect a model to generate new content. You can still read saved content.'));
     if (!connected) return;
     if (options.nodeId) deltaBufferRef.current.delete(options.nodeId);
     let awaitingAcceptance = !!options.accept;
@@ -762,7 +772,7 @@ export function BookWorkspace({
           return;
         }
         if (event.type === 'error') {
-          onToast(event.message);
+          onToast(event.message, event.code);
           // A rejected turn has no answer yet. Its partial text cannot replace the parent.
           if (awaitingAcceptance) return;
         }
@@ -776,7 +786,8 @@ export function BookWorkspace({
       if (result === 'cancelled' || (result === 'finished' && options.refresh)) await refreshBookFromDisk();
     } catch (error) {
       if (!mounted.current) return;
-      onToast(error instanceof Error ? error.message : '生成失败，请重试。');
+      onToast(error instanceof Error ? error.message : t('生成失败，请重试。', 'Generation failed. Try again.'),
+        error instanceof ApiError ? error.code : undefined);
       await refreshBookFromDisk();
     } finally {
       const mark = checking;
@@ -867,7 +878,7 @@ export function BookWorkspace({
       const { node } = await request;
       if (!streams.live.has(node.id)) patchNodeInBook(chapterId, node, 'answer');
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '更新回答失败。');
+      onToast(error instanceof Error ? error.message : t('更新回答失败。', 'Couldn’t update the answer.'));
       await refreshBookFromDisk();
     }
   }
@@ -882,7 +893,10 @@ export function BookWorkspace({
 
   function removeTurn(nodeId: string, turn: DiscussionTurn) {
     if (!activeChapter || streams.live.has(nodeId)) return;
-    if (!window.confirm('删除这轮提问和它的所有回答版本？后续问答和下级分支会保留。删除后无法恢复。')) return;
+    if (!window.confirm(t(
+      '删除这轮提问和它的所有回答版本？后续问答和下级分支会保留。删除后无法恢复。',
+      'Delete this question and all versions of its answer? Later questions, answers and branches will be kept. This cannot be undone.',
+    ))) return;
     void applyAnswerChange(
       activeChapter.id,
       api.removeTurn(book.id, activeChapter.id, nodeId, turn.id, turn.updatedAt),
@@ -895,7 +909,7 @@ export function BookWorkspace({
       const res = await api.renameNode(book.id, activeChapter.id, nodeId, title);
       patchNodeInBook(activeChapter.id, res.node, 'title');
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '重命名失败。');
+      onToast(error instanceof Error ? error.message : t('重命名失败。', 'Couldn’t rename this item.'));
     }
   }
 
@@ -905,26 +919,26 @@ export function BookWorkspace({
       const res = await api.updateNodeMastery(book.id, activeChapter.id, nodeId, mastery);
       patchNodeInBook(activeChapter.id, res.node, 'mastery');
       onReviewUpdated?.();
-      onToast(mastery === 'mastered' ? '已标记为掌握。' : '已切回待消化。');
+      onToast(mastery === 'mastered' ? t('已标记为掌握。', 'Marked as mastered.') : t('已切回待消化。', 'Marked as still learning.'));
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '更新状态失败。');
+      onToast(error instanceof Error ? error.message : t('更新状态失败。', 'Couldn’t update the status.'));
     }
   }
 
   async function handleRunFeynman(nodeId: string, explanation: string) {
-    if (!activeChapter || !requireModel('复述检验')) return false;
+    if (!activeChapter || !requireModel(t('复述检验需要先连接模型。', 'Connect a model to check your explanation.'))) return false;
     try {
       const res = await api.runFeynmanCheck(book.id, activeChapter.id, nodeId, explanation);
       patchNodeInBook(activeChapter.id, res.node, 'feynman');
       onReviewUpdated?.();
       onToast(
         res.feynman.passed
-          ? '复述通过，已标记为掌握。'
-          : '已标出遗漏的要点，可以看完反馈再复述一次。',
+          ? t('复述通过，已标记为掌握。', 'You passed. Marked as mastered.')
+          : t('已标出遗漏的要点，可以看完反馈再复述一次。', 'Review the missing points in the feedback, then try explaining it again.'),
       );
       return true;
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '复述检验失败，请检查 AI 连接设置。');
+      onToast(error instanceof Error ? error.message : t('复述检验失败，请检查 AI 连接设置。', 'Couldn’t check your explanation. Check your AI connection settings.'));
       return false;
     }
   }
@@ -937,13 +951,13 @@ export function BookWorkspace({
       onReviewUpdated?.();
       onToast(
         nextMode === 'deep'
-          ? '已切换为深学：按章分步讲透，配随堂小测与长期复习。'
+          ? t('已切换为深学：按章分步讲透，配随堂小测与长期复习。', 'Switched to Deep study. Work through each chapter with quizzes and spaced review.')
           : nextMode === 'review'
-            ? '已切换为复习：紧扣上传资料梳理考点，不加入长期复习。'
-            : '已切换为速查：直给核心结论、对比表与示例。',
+            ? t('已切换为复习：紧扣上传资料梳理考点，不加入长期复习。', 'Switched to Exam review. Focus on exam topics from your uploads. Spaced review is off.')
+            : t('已切换为速查：直给核心结论、对比表与示例。', 'Switched to Quick lookup for key points, comparisons and examples.'),
       );
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '切换学习档位失败。');
+      onToast(error instanceof Error ? error.message : t('切换学习档位失败。', 'Couldn’t switch study modes.'));
     }
   }
 
@@ -1050,18 +1064,18 @@ export function BookWorkspace({
         setSelectedBranches((prev) => ({ ...prev, ...branchPatch }));
         setActiveTrunkId(nodeId);
         navigate({ nodeId, align: 'start' });
-        onToast('已收入主线，作为平行分支保留。');
+        onToast(t('已收入主线，作为平行分支保留。', 'Added to the main path as a parallel branch.'));
       } else if (patch.kind === 'leaf') {
         setActiveLeafId(nodeId);
-        onToast('已转为旁支概念叶。');
+        onToast(t('已转为旁支概念叶。', 'Converted to a side question.'));
       } else if (patch.parentId) {
         setMoveNodeId(null);
-        onToast('已移动到新的挂载位置。');
+        onToast(t('已移动到新的挂载位置。', 'Moved to the new location.'));
       } else if (patch.branchStyle) {
-        onToast(patch.branchStyle === 'divergent' ? '已切换为开放联想视角。' : '已切回紧扣本节视角。');
+        onToast(patch.branchStyle === 'divergent' ? t('已切换为开放联想视角。', 'Now exploring beyond this chapter.') : t('已切回紧扣本节视角。', 'Back to this section.'));
       }
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '操作失败。');
+      onToast(error instanceof Error ? error.message : t('操作失败。', 'Action failed.'));
     }
   }
 
@@ -1088,9 +1102,12 @@ export function BookWorkspace({
         setActiveTrunkId(parentId ?? activeChapter.rootNodeId);
         if (parentId) navigate({ nodeId: parentId, align: 'resume' });
       }
-      onToast(`已删除（共移除 ${res.deletedIds.length} 个节点）。`);
+      onToast(t(
+        `已删除（共移除 ${res.deletedIds.length} 个节点）。`,
+        res.deletedIds.length === 1 ? 'Deleted 1 node.' : `Deleted ${res.deletedIds.length} nodes.`,
+      ));
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '删除失败。');
+      onToast(error instanceof Error ? error.message : t('删除失败。', 'Couldn’t delete this item.'));
     }
   }
 
@@ -1159,7 +1176,7 @@ export function BookWorkspace({
       quality: answer.quality,
       busy: streamingNodeIds.has(node.id) || !!node.generationToken,
       allowCheck: !answer.quality?.review?.length,
-      requireModel,
+      requireModel: action => requireModel(t(`${action}需要先连接模型。`, 'Connect a model to check or regenerate content.')),
       savedAnswers: quizAnswersByNodeId[quizKey(chapter.id, node.id)],
       onSaved: (hash, idx, ok, correct) => handleQuizSaved(chapter.id, node.id, hash, idx, ok, correct),
       onEdit: async edit => {
@@ -1172,7 +1189,9 @@ export function BookWorkspace({
           await refreshBookFromDisk(); return;
         }
         patchNodeInBook(chapter.id, updated.node, 'answer');
-        onToast(edit.action === 'confirm' ? '已记录你的答案，原题保留在上一版。' : '已重出这一题，原题保留在上一版。');
+        onToast(edit.action === 'confirm'
+          ? t('已记录你的答案，原题保留在上一版。', 'Answer saved. The original question is in the previous version.')
+          : t('已重出这一题，原题保留在上一版。', 'Question regenerated. The original is in the previous version.'));
       },
     };
   }
@@ -1270,17 +1289,17 @@ export function BookWorkspace({
       style={{ '--map-w': `${mapWidthPx}px` } as React.CSSProperties}
     >
       {/* Left Sidebar: Serene De-Noised Book TOC */}
-      <aside className={`sidebar${sidebarOpen ? '' : ' is-collapsed'}`} aria-label="书本目录">
+      <aside className={`sidebar${sidebarOpen ? '' : ' is-collapsed'}`} aria-label={t('书本目录', 'Table of contents')}>
         <div className="sidebar__book">
           <div className="sidebar__book-top">
-            <h2 className="sidebar__book-title">{book.title}</h2>
+            <h2 className="sidebar__book-title" title={book.title}>{book.title}</h2>
             <div style={{ display: 'inline-flex', gap: 2 }}>
               <button
                 type="button"
                 className="icon-btn"
                 style={{ width: 26, height: 26 }}
-                title="摸底并调整目录路线"
-                aria-label="摸底并调整目录路线"
+                title={t('摸底并调整目录路线', 'Check your level and adjust the outline')}
+                aria-label={t('摸底并调整目录路线', 'Check your level and adjust the outline')}
                 onClick={() => setDiagnosticOpen(true)}
               >
                 <Compass size={13} />
@@ -1289,8 +1308,8 @@ export function BookWorkspace({
                 type="button"
                 className="icon-btn"
                 style={{ width: 26, height: 26 }}
-                title="手动编辑书本目录"
-                aria-label="编辑书本目录"
+                title={t('手动编辑书本目录', 'Edit the book outline manually')}
+                aria-label={t('编辑书本目录', 'Edit book outline')}
                 onClick={() => setOutlineOpen(true)}
               >
                 <Edit3 size={13} />
@@ -1298,11 +1317,14 @@ export function BookWorkspace({
             </div>
           </div>
           <div className="sidebar__meta">
-            已生成 {generatedCount} / {book.chapters.length} 章
+            {t(
+              `已生成 ${generatedCount} / ${book.chapters.length} 章`,
+              `${generatedCount} / ${book.chapters.length} ${book.chapters.length === 1 ? 'chapter' : 'chapters'} generated`,
+            )}
             {activeChapterMasteredCount > 0
-              ? ` · 本章已吃透 ${activeChapterMasteredCount} 处`
+              ? t(` · 本章已吃透 ${activeChapterMasteredCount} 处`, ` · ${activeChapterMasteredCount} mastered here`)
               : activeChapterLeafCount > 0
-                ? ` · 本章 ${activeChapterLeafCount} 条旁支`
+                ? t(` · 本章 ${activeChapterLeafCount} 条旁支`, activeChapterLeafCount === 1 ? ' · 1 side question here' : ` · ${activeChapterLeafCount} side questions here`)
                 : ''}
           </div>
           {book.referenceAnchors && book.referenceAnchors.length > 0 && (
@@ -1312,12 +1334,16 @@ export function BookWorkspace({
                 className="sidebar__anchors-btn"
                 aria-expanded={anchorsOpen}
                 onClick={() => setAnchorsOpen((v) => !v)}
-                title="查看目录编排参照的教材与课程"
+                title={t('查看目录编排参照的教材与课程', 'View the textbooks and courses used to plan the outline')}
               >
                 <BookMarked size={12} />
-                <span className="sidebar__anchors-label">
-                  参照 · {book.referenceAnchors[0]!.name}
-                  {book.referenceAnchors.length > 1 ? ` 等 ${book.referenceAnchors.length} 项` : ''}
+                <span className="sidebar__anchors-label" title={book.referenceAnchors[0]!.name}>
+                  {book.referenceAnchors.length > 1
+                    ? t(
+                        `参照 · ${book.referenceAnchors[0]!.name} 等 ${book.referenceAnchors.length} 项`,
+                        `References · ${book.referenceAnchors[0]!.name} +${book.referenceAnchors.length - 1}`,
+                      )
+                    : t(`参照 · ${book.referenceAnchors[0]!.name}`, `Reference · ${book.referenceAnchors[0]!.name}`)}
                 </span>
                 {anchorsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               </button>
@@ -1332,40 +1358,49 @@ export function BookWorkspace({
                     ))}
                   </ul>
                   <p className="sidebar__anchors-footnote">
-                    仅用于对齐章节结构和术语；只有正文里可点击的引文标签才对应右侧已上传原件。
+                    {t(
+                      '仅用于对齐章节结构和术语；只有正文里可点击的引文标签才对应右侧已上传原件。',
+                      'These references guide the chapter structure and terminology. Only clickable citations in the text link to uploaded originals in Sources.',
+                    )}
                   </p>
                 </div>
               )}
             </div>
           )}
           <div className="sidebar__mode-row">
-            <div className="mode-pill-group mode-pill-group--compact" role="group" aria-label="本书学习档位">
+            <div className="mode-pill-group mode-pill-group--compact" role="group" aria-label={t('本书学习档位', 'Study mode for this book')}>
               <button
                 type="button"
                 className={(book.learningMode ?? 'deep') === 'deep' ? 'is-active' : ''}
                 onClick={() => void handleSwitchLearningMode('deep')}
-                title="深学：按章分步讲透，配随堂小测与长期复习"
+                title={t('深学：按章分步讲透，配随堂小测与长期复习', 'Study each chapter step by step with quizzes and spaced review')}
               >
-                深学
+                {t('深学', 'Deep study')}
               </button>
               <button
                 type="button"
                 className={book.learningMode === 'review' ? 'is-active' : ''}
                 onClick={() => void handleSwitchLearningMode('review')}
-                title="复习：围绕上传的考纲和样卷梳理题型与解法，不加入长期复习"
+                title={t('复习：围绕上传的考纲和样卷梳理题型与解法，不加入长期复习', 'Review question types and solutions from your syllabus and practice papers. Spaced review stays off.')}
               >
-                复习
+                {t('复习', 'Exam review')}
               </button>
               <button
                 type="button"
                 className={book.learningMode === 'fast' ? 'is-active' : ''}
                 onClick={() => void handleSwitchLearningMode('fast')}
-                title="速查：直给核心结论、对比表与代码示例"
+                title={t('速查：直给核心结论、对比表与代码示例', 'Get key points, comparisons and code examples')}
               >
-                速查
+                {t('速查', 'Quick lookup')}
               </button>
             </div>
           </div>
+          <BookLanguages book={book} onSaved={({ explanationLanguage, examAnswerLanguage, updatedAt }) => {
+            if (!mounted.current || bookRef.current.id !== book.id) return;
+            const next = { ...bookRef.current, explanationLanguage, examAnswerLanguage, updatedAt };
+            bookRef.current = next;
+            onBookChange(next);
+          }} />
           <SidebarFocusDirective
             book={book}
             onBookUpdated={mergeBookPreservingStreams}
@@ -1396,20 +1431,24 @@ export function BookWorkspace({
                 >
                   <span className="toc-num">{String(chapter.index).padStart(2, '0')}</span>
                   <div className="toc-body">
-                    <div className="toc-title">{chapter.title}</div>
+                    <div className="toc-title" title={chapter.title}>{chapter.title}</div>
                     {chapter.archived ? (
-                      <div className="toc-sub">已跳过 · 点此仍可打开</div>
+                      <div className="toc-sub">{t('已跳过 · 点此仍可打开', 'Skipped · Open anyway')}</div>
                     ) : isGenerating ? (
-                      <div className="toc-sub is-live">正在生成…</div>
+                      <div className="toc-sub is-live">{t('正在生成…', 'Generating…')}</div>
                     ) : chapter.status === 'ready' ? (
                       <div className="toc-sub">
                         <span className="toc-dot is-ready" />
-                        <span>{leafCount > 0 ? `${leafCount} 片叶` : book.learningMode==='review' ? '已生成' : '已读'}</span>
+                        <span>{leafCount > 0
+                          ? t(`${leafCount} 片叶`, leafCount === 1 ? '1 side question' : `${leafCount} side questions`)
+                          : book.learningMode === 'review' ? t('已生成', 'Generated') : t('已读', 'Read')}</span>
                       </div>
                     ) : chapter.status === 'error' ? (
                       <div className="toc-sub is-warn">
                         <span className="toc-dot is-warn" />
-                        <span>{leafCount > 0 ? `部分中断 · ${leafCount} 叶` : '部分中断'}</span>
+                        <span>{leafCount > 0
+                          ? t(`部分中断 · ${leafCount} 叶`, leafCount === 1 ? 'Interrupted · 1 side question' : `Interrupted · ${leafCount} side questions`)
+                          : t('部分中断', 'Interrupted')}</span>
                       </div>
                     ) : null}
                   </div>
@@ -1428,23 +1467,23 @@ export function BookWorkspace({
         </ul>
 
         <div className="sidebar__footer">
-          <button type="button" className="secondary-btn" onClick={onBackToShelf} title="返回我的书架">
-            <BookOpen size={13} /> 书架
+          <button type="button" className="secondary-btn" onClick={onBackToShelf} title={t('返回我的书架', 'Back to bookshelf')}>
+            <BookOpen size={13} /> {t('书架', 'Bookshelf')}
           </button>
           <button
             type="button"
             className={`secondary-btn${sourceCount > 0 ? ' is-accent-subtle' : ''}`}
             onClick={() => setSourcesOpen(true)}
-            title="管理本书参考资料（PDF / 本地代码 / 网页）"
+            title={t('管理本书参考资料（PDF / 本地代码 / 网页）', 'Manage this book’s PDFs, local code and web pages')}
           >
-            <FileText size={13} /> {sourceCount > 0 ? `资料 ${sourceCount}` : '资料'}
+            <FileText size={13} /> {sourceCount > 0 ? t(`资料 ${sourceCount}`, `Sources (${sourceCount})`) : t('资料', 'Sources')}
           </button>
           <a
             className="secondary-btn"
             style={{ textDecoration: 'none' }}
             href={api.exportBookUrl(book.id)}
             download={`${book.title}.md`}
-            title="导出整本书为 Markdown"
+            title={t('导出整本书为 Markdown', 'Export the book as Markdown')}
           >
             <Download size={13} /> MD
           </a>
@@ -1453,8 +1492,8 @@ export function BookWorkspace({
             style={{ width: 30, height: 30, textDecoration: 'none' }}
             href={api.exportBookJsonUrl(book.id)}
             download={`${book.title}.json`}
-            title="导出书本正文、资料文字和学习记录；PDF 和 PPTX 原件请随 data 文件夹一起备份。"
-            aria-label="导出 JSON 备份（不含 PDF 和 PPTX 原件）"
+            title={t('导出书本正文、资料文字和学习记录；PDF 和 PPTX 原件请随 data 文件夹一起备份。', 'Export the book, source text and study history. Back up the data folder to keep the original PDFs and PPTX files.')}
+            aria-label={t('导出 JSON 备份（不含 PDF 和 PPTX 原件）', 'Export JSON backup without original PDFs or PPTX files')}
           >
             <FileJson size={13} />
           </a>
@@ -1503,7 +1542,7 @@ export function BookWorkspace({
         <div className="reader-scroll" ref={readerScrollRef} onScroll={handleReaderScroll}>
           {!activeChapter ? (
             <div className="chapter-empty-minimal">
-              <h1>暂无章节</h1>
+              <h1>{t('暂无章节', 'No chapters yet')}</h1>
             </div>
           ) : trunkChain.length === 0 ? (
             <div className="chapter-empty-minimal">
@@ -1517,7 +1556,7 @@ export function BookWorkspace({
                 style={{ padding: '10px 22px', marginTop: 22 }}
                 onClick={() => void handleGenerateChapter(activeChapter)}
               >
-                <Sparkles size={15} /> 开始本章
+                <Sparkles size={15} /> {t('开始本章', 'Start chapter')}
               </button>
               {supplementButton}
             </div>
@@ -1526,7 +1565,7 @@ export function BookWorkspace({
               {readingGroup.previous && (
                 <button type="button" className="link-btn reading-group-prev"
                   onClick={() => jumpToTrunk(readingGroup.previous!.node.id)}>
-                  <ArrowLeft size={14} /> 上一组
+                  <ArrowLeft size={14} /> {t('上一组', 'Previous group')}
                 </button>
               )}
               {readingGroup.items.map((item) => {
@@ -1534,7 +1573,7 @@ export function BookWorkspace({
                 const isRoot = item.stepIndex === 1;
                 const isReviewLesson = isRoot && book.learningMode === 'review' && !!activeChapter.outline?.review;
                 const reviewGap = isReviewLesson ? gapNotice(trunkNode.content) : undefined;
-                const pendingReview = isReviewLesson && (trunkNode.content.includes('**讲解待核**') || reviewGap && trunkNode.status==='error');
+                const pendingReview = isReviewLesson && (hasReviewHeading(trunkNode.content, 'pending') || reviewGap && trunkNode.status==='error');
                 const isLastVisible = trunkNode.id === tailTrunkNode?.id;
                 const nextPart = item.isSyllabusPart && isLastVisible
                   ? (trunkNode.status === 'error' ? item.pendingSyllabusNextPart : undefined)
@@ -1544,8 +1583,12 @@ export function BookWorkspace({
                 const directLeaves = directLeavesByTrunkId.get(trunkNode.id) ?? EMPTY_NODES;
                 const totalClusterLeaves = countClusterLeaves(activeChapter, trunkNode.id);
                 const isJumped = jump?.nodeId === trunkNode.id;
+                const masteryTitle = trunkNode.mastery === 'mastered'
+                  ? t('本节已掌握（点击切回待消化）', 'Section mastered. Mark as still learning.')
+                  : t('标记本节已掌握', 'Mark this section as mastered');
 
                 const userForkChildren = item.forkChildren.filter((c) => !c.outlinePartId);
+                const routeCount = item.forkChildren.length + (item.pendingSyllabusNextPart ? 1 : 0);
                 const syllabusNextGeneratedChild = item.forkChildren.find((c) => Boolean(c.outlinePartId));
                 const isSeamBranchesOpen = Boolean(expandedSeamBranches[trunkNode.id]);
                 const isSyllabusEnd = item.syllabusPartIndex !== undefined && item.syllabusPartIndex === item.syllabusTotalParts;
@@ -1579,7 +1622,7 @@ export function BookWorkspace({
                               className="link-btn"
                               onClick={() => stopNodeStream(trunkNode.id)}
                             >
-                              <Square size={11} /> 停止生成
+                              <Square size={11} /> {t('停止生成', 'Stop generating')}
                             </button>
                           ) : (
                             <>
@@ -1587,7 +1630,7 @@ export function BookWorkspace({
                               <button
                                 type="button"
                                 className={`trunk-mastery-btn${trunkNode.mastery === 'mastered' ? ' is-mastered' : ''}`}
-                                title={trunkNode.mastery === 'mastered' ? '本节已掌握（点击切回待消化）' : '标记本节已掌握'}
+                                title={masteryTitle}
                                 onClick={() =>
                                   void handleToggleMastery(
                                     trunkNode.id,
@@ -1596,13 +1639,13 @@ export function BookWorkspace({
                                 }
                               >
                                 {trunkNode.mastery === 'mastered' ? <Check size={11} /> : <Circle size={10} />}
-                                <span>{trunkNode.mastery === 'mastered' ? '已吃透' : '标记已懂'}</span>
+                                <span>{trunkNode.mastery === 'mastered' ? t('已吃透', 'Mastered') : t('标记已懂', 'Mark as mastered')}</span>
                               </button>
                               <button
                                 type="button"
                                 className="icon-btn"
                                 style={{ width: 28, height: 28 }}
-                                title="重新生成本节"
+                                title={t('重新生成本节', 'Regenerate this section')}
                                 onClick={() => void handleRetryNode(trunkNode.id)}
                               >
                                 <RotateCcw size={14} />
@@ -1619,12 +1662,14 @@ export function BookWorkspace({
                               <div className="chapter-roadmap__summary">
                                 <ListTree size={13} />
                                 <span>
-                                  本章主线 · <strong>{syllabusProgress.generatedCount}</strong> / {syllabusProgress.totalParts} 节
+                                  {language === 'en'
+                                    ? <>Main path · <strong>{syllabusProgress.generatedCount}</strong> / {syllabusProgress.totalParts} sections</>
+                                    : <>本章主线 · <strong>{syllabusProgress.generatedCount}</strong> / {syllabusProgress.totalParts} 节</>}
                                 </span>
                                 <span className={`chapter-roadmap__pill${syllabusProgress.isComplete ? ' is-done' : ''}`}>
                                   {syllabusProgress.isComplete
-                                    ? '全部讲完'
-                                    : `剩 ${syllabusProgress.remainingCount} 节`}
+                                    ? t('全部讲完', 'Complete')
+                                    : t(`剩 ${syllabusProgress.remainingCount} 节`, `${syllabusProgress.remainingCount} left`)}
                                 </span>
                               </div>
                               <button
@@ -1632,7 +1677,7 @@ export function BookWorkspace({
                                 className="link-btn chapter-roadmap__toggle"
                                 onClick={() => setRoadmapExpanded((v) => !v)}
                               >
-                                {roadmapExpanded ? '收起提纲' : '查看提纲'}
+                                {roadmapExpanded ? t('收起提纲', 'Hide outline') : t('查看提纲', 'Show outline')}
                                 {roadmapExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                               </button>
                             </div>
@@ -1663,10 +1708,10 @@ export function BookWorkspace({
                                           className="secondary-btn chapter-roadmap__btn"
                                           onClick={() => jumpToTrunk(linkedNode.id)}
                                         >
-                                          定位
+                                          {t('定位', 'Go to')}
                                         </button>
                                       ) : partStreaming ? (
-                                        <span className="chapter-roadmap__live">生成中…</span>
+                                        <span className="chapter-roadmap__live">{t('生成中…', 'Generating…')}</span>
                                       ) : (
                                         <button
                                           type="button"
@@ -1674,7 +1719,7 @@ export function BookWorkspace({
                                           disabled={isAnyTrunkStreaming}
                                           onClick={() => void handleGenerateChapterPart(activeChapter, part.id)}
                                         >
-                                          {linkedNode?.status === 'error' ? '重试这一节' : '讲这一节'}
+                                          {linkedNode?.status === 'error' ? t('重试这一节', 'Retry') : t('讲这一节', 'Generate')}
                                         </button>
                                       )}
                                     </li>
@@ -1687,7 +1732,9 @@ export function BookWorkspace({
 
                         {item.isSyllabusPart && syllabusProgress.totalParts > 1 && (
                           <div className="syllabus-part-kicker">
-                            <span className="syllabus-part-kicker__badge">第 1 / {syllabusProgress.totalParts} 节</span>
+                            <span className="syllabus-part-kicker__badge">
+                              {t(`第 1 / ${syllabusProgress.totalParts} 节`, `Section 1 of ${syllabusProgress.totalParts}`)}
+                            </span>
                             <span className="syllabus-part-kicker__title">{trunkNode.title}</span>
                           </div>
                         )}
@@ -1697,9 +1744,9 @@ export function BookWorkspace({
                         <div className="trunk-turn-head__left">
                           <span className={`trunk-turn-idx${item.isForkStart ? ' is-fork' : ''}`}>
                             {item.isSyllabusPart && item.syllabusPartIndex && item.syllabusTotalParts
-                              ? `第 ${item.syllabusPartIndex} / ${item.syllabusTotalParts} 节`
+                              ? t(`第 ${item.syllabusPartIndex} / ${item.syllabusTotalParts} 节`, `Section ${item.syllabusPartIndex} of ${item.syllabusTotalParts}`)
                               : item.isForkStart
-                                ? `你的分支 ${item.branchTag}`
+                                ? t(`你的分支 ${item.branchTag}`, `Your branch ${item.branchTag}`)
                                 : `▸ ${item.code}`}
                           </span>
                           <span className="trunk-turn-q">{trunkNode.question || trunkNode.title}</span>
@@ -1713,14 +1760,14 @@ export function BookWorkspace({
                               style={{ fontSize: 12 }}
                               onClick={() => stopNodeStream(trunkNode.id)}
                             >
-                              <Square size={10} /> 停止
+                              <Square size={10} /> {t('停止', 'Stop')}
                             </button>
                           ) : (
                             <>
                               <button
                                 type="button"
                                 className={`trunk-mastery-btn${trunkNode.mastery === 'mastered' ? ' is-mastered' : ''}`}
-                                title={trunkNode.mastery === 'mastered' ? '本节已掌握（点击切回待消化）' : '标记本节已掌握'}
+                                title={masteryTitle}
                                 onClick={() =>
                                   void handleToggleMastery(
                                     trunkNode.id,
@@ -1729,13 +1776,13 @@ export function BookWorkspace({
                                 }
                               >
                                 {trunkNode.mastery === 'mastered' ? <Check size={11} /> : <Circle size={10} />}
-                                <span>{trunkNode.mastery === 'mastered' ? '已吃透' : '已懂'}</span>
+                                <span>{trunkNode.mastery === 'mastered' ? t('已吃透', 'Mastered') : t('已懂', 'Got it')}</span>
                               </button>
                               <button
                                 type="button"
                                 className="icon-btn"
                                 style={{ width: 26, height: 26 }}
-                                title="重新生成此节"
+                                title={t('重新生成此节', 'Regenerate this section')}
                                 onClick={() => void handleRetryNode(trunkNode.id)}
                               >
                                 <RotateCcw size={13} />
@@ -1744,7 +1791,7 @@ export function BookWorkspace({
                                 type="button"
                                 className="icon-btn"
                                 style={{ width: 26, height: 26 }}
-                                title="删除此节及其全部后续小节和分支"
+                                title={t('删除此节及其全部后续小节和分支', 'Delete this section and all sections and branches under it')}
                                 onClick={() => void handleDeleteNode(trunkNode.id)}
                               >
                                 <Trash2 size={13} />
@@ -1773,7 +1820,7 @@ export function BookWorkspace({
                         onCitationClick={handleCitationClick}
                       />
                     ) : isStreaming ? (
-                      <div className="skeleton-lines" aria-label="正在生成讲解">
+                      <div className="skeleton-lines" aria-label={t('正在生成讲解', 'Generating explanation')}>
                         <span style={{ width: '94%' }} />
                         <span style={{ width: '82%' }} />
                         <span style={{ width: '66%' }} />
@@ -1785,20 +1832,20 @@ export function BookWorkspace({
                       <div className="inline-retry-line">
                         <span>
                           {trunkNode.content && !pendingReview
-                            ? '本节生成中断，已保留正文。'
-                            : trunkNode.errorMessage || '本节生成未完成。'}
+                            ? t('本节生成中断，已保留正文。', 'Generation stopped. The partial section was saved.')
+                            : trunkNode.errorMessage || t('本节生成未完成。', 'This section is incomplete.')}
                         </span>
                         <div style={{ display: 'inline-flex', gap: 12 }}>
                           {!!trunkNode.content.trim() && !pendingReview && (
                             <button type="button" className="link-btn" onClick={() => void handleRetryNode(trunkNode.id, true)}>
-                              从断点继续
+                              {t('从断点继续', 'Resume')}
                             </button>
                           )}
                           <button type="button" className="link-btn" onClick={() => void handleRetryNode(trunkNode.id)}>
-                            <RotateCcw size={12} /> 重试
+                            <RotateCcw size={12} /> {t('重试', 'Retry')}
                           </button>
                           <button type="button" className="link-btn" onClick={onOpenSettings}>
-                            检查连接
+                            {t('检查连接', 'Check connection')}
                           </button>
                         </div>
                       </div>
@@ -1820,14 +1867,14 @@ export function BookWorkspace({
                           }
                         }}
                       >
-                        <span>本节 {totalClusterLeaves} 条旁支笔记</span>
+                        <span>{t(`本节 ${totalClusterLeaves} 条旁支笔记`, totalClusterLeaves === 1 ? '1 side question in this section' : `${totalClusterLeaves} side questions in this section`)}</span>
                         <ChevronRight size={13} />
                       </button>
                     )}
 
                     {/* Always-Visible, Fixed-Height Seam Bar between already-continued sections (Zero hover shift!) */}
                     {!isLastVisible && !isStreaming && (
-                      <div className="trunk-seam-bar" role="group" aria-label={`节点 ${item.code} 接缝操作`}>
+                      <div className="trunk-seam-bar" role="group" aria-label={t(`节点 ${item.code} 接缝操作`, `Actions after section ${item.code}`)}>
                         <span className="trunk-seam-bar__line" />
                         <div className="trunk-seam-bar__controls">
                           {isCurrentlyInUserForkFromHere && (
@@ -1841,10 +1888,10 @@ export function BookWorkspace({
                               <CornerUpLeft size={11} />
                               <span>
                                 {syllabusNextGeneratedChild
-                                  ? '切回原主线'
+                                  ? t('切回原主线', 'Back to main path')
                                   : item.pendingSyllabusNextPart
-                                    ? `切回原主线 · 待讲第 ${item.pendingSyllabusNextPart.index} 节`
-                                    : '回到原主线完结区'}
+                                    ? t(`切回原主线 · 待讲第 ${item.pendingSyllabusNextPart.index} 节`, `Main path · Section ${item.pendingSyllabusNextPart.index} pending`)
+                                    : t('回到原主线完结区', 'End of main path')}
                               </span>
                             </button>
                           )}
@@ -1862,7 +1909,7 @@ export function BookWorkspace({
                             >
                               <GitBranch size={11} />
                               <span>
-                                {isSeamBranchesOpen ? '收起分支' : `分支 (${userForkChildren.length})`}
+                                {isSeamBranchesOpen ? t('收起分支', 'Hide branches') : t(`分支 (${userForkChildren.length})`, `Branches (${userForkChildren.length})`)}
                               </span>
                             </button>
                           )}
@@ -1870,11 +1917,11 @@ export function BookWorkspace({
                           <button
                             type="button"
                             className="seam-fork-btn"
-                            title="从这里另开平行分支，原主线完整保留，随时可切回"
+                            title={t('从这里另开平行分支，原主线完整保留，随时可切回', 'Start a parallel branch here. You can return to the main path anytime.')}
                             onClick={() => startForkFromTrunk(trunkNode.id)}
                           >
                             <GitBranch size={12} />
-                            <span>从此分叉</span>
+                            <span>{t('从此分叉', 'Branch here')}</span>
                           </button>
                         </div>
                         <span className="trunk-seam-bar__line" />
@@ -1883,13 +1930,14 @@ export function BookWorkspace({
 
                     {/* Tail Action Bar at the end of the latest visible section */}
                     {isLastVisible && !isStreaming && (
-                      <div className="trunk-tail-actions" role="region" aria-label="继续本节或创建分支">
+                      <div className="trunk-tail-actions" role="region" aria-label={t('继续本节或创建分支', 'Continue this section or start a branch')}>
                         {/* Case 1: On AI Syllabus with remaining ungenerated next part */}
                         {nextPart ? (
                           <div className="trunk-tail-row">
                             <button
                               type="button"
                               className="primary-btn trunk-continue-btn"
+                              title={nextPart.title}
                               disabled={isAnyTrunkStreaming}
                               onClick={() =>
                                 void handleGenerateChapterPart(activeChapter, nextPart.id)
@@ -1897,21 +1945,25 @@ export function BookWorkspace({
                             >
                               <ArrowRight size={14} />
                               <span>
-                                {nextPart.nodeId && activeChapter.nodes[nextPart.nodeId] ? '重试第' : nextPart.index < (item.syllabusPartIndex ?? 1) ? '补讲第' : '继续生成第'} {nextPart.index} 节 · {nextPart.title}
+                                {nextPart.nodeId && activeChapter.nodes[nextPart.nodeId]
+                                  ? t(`重试第 ${nextPart.index} 节 · ${nextPart.title}`, `Retry section ${nextPart.index} · ${nextPart.title}`)
+                                  : nextPart.index < (item.syllabusPartIndex ?? 1)
+                                    ? t(`补讲第 ${nextPart.index} 节 · ${nextPart.title}`, `Catch up on section ${nextPart.index} · ${nextPart.title}`)
+                                    : t(`继续生成第 ${nextPart.index} 节 · ${nextPart.title}`, `Generate section ${nextPart.index} · ${nextPart.title}`)}
                               </span>
                               <span className="trunk-continue-btn__rem">
-                                剩 {syllabusProgress.remainingCount} 节
+                                {t(`剩 ${syllabusProgress.remainingCount} 节`, `${syllabusProgress.remainingCount} left`)}
                               </span>
                             </button>
 
                             <button
                               type="button"
                               className="seam-fork-btn is-tail"
-                              title="不想按原提纲走？从这里另开平行分支，原提纲继续保留"
+                              title={t('不想按原提纲走？从这里另开平行分支，原提纲继续保留', 'Start a parallel branch here and keep the original outline.')}
                               onClick={() => startForkFromTrunk(trunkNode.id)}
                             >
                               <GitBranch size={13} />
-                              <span>从这里另开分支</span>
+                              <span>{t('从这里另开分支', 'New branch')}</span>
                             </button>
                           </div>
                         ) : syllabusProgress.hasOutline && syllabusProgress.isComplete && item.isSyllabusPart ? (
@@ -1920,13 +1972,16 @@ export function BookWorkspace({
                             <div className="chapter-complete-card__head">
                               <span className="chapter-complete-card__badge">
                                 {isReviewLesson
-                                  ? reviewGap?.title ?? '本章作答要点'
-                                  : <><Check size={12} /> 本章提纲已全部讲完（共 {syllabusProgress.totalParts} 节）</>}
+                                  ? reviewGap?.title ?? t('本章作答要点', 'Key points for your answer')
+                                  : <><Check size={12} /> {t(
+                                      `本章提纲已全部讲完（共 ${syllabusProgress.totalParts} 节）`,
+                                      syllabusProgress.totalParts === 1 ? 'Chapter complete · 1 section' : `Chapter complete · ${syllabusProgress.totalParts} sections`,
+                                    )}</>}
                               </span>
                               <span className="chapter-complete-card__hint">
                                 {book.learningMode === 'review'
-                                  ? reviewGap?.hint ?? '试着合上讲解，自己写出解题步骤。'
-                                  : '标记“已吃透”会加入长期复习；也可以从这里另开分支继续深挖。'}
+                                  ? reviewGap?.hint ?? t('试着合上讲解，自己写出解题步骤。', 'Try writing out the solution steps from memory.')
+                                  : t('标记“已吃透”会加入长期复习；也可以从这里另开分支继续深挖。', 'Mark this section as mastered to add it to spaced review, or start a new branch to dig deeper.')}
                               </span>
                             </div>
                             <div className="trunk-tail-row">
@@ -1941,7 +1996,7 @@ export function BookWorkspace({
                                 }
                               >
                                 {trunkNode.mastery === 'mastered' ? <Check size={13} /> : <Circle size={12} />}
-                                <span>{trunkNode.mastery === 'mastered' ? '本节已吃透' : '标记本节已吃透'}</span>
+                                <span>{trunkNode.mastery === 'mastered' ? t('本节已吃透', 'Section mastered') : t('标记本节已吃透', 'Mark as mastered')}</span>
                               </button>
                               <button
                                 type="button"
@@ -1949,15 +2004,19 @@ export function BookWorkspace({
                                 onClick={() => startForkFromTrunk(trunkNode.id)}
                               >
                                 <GitBranch size={13} />
-                                <span>从这里另开分支</span>
+                                <span>{t('从这里另开分支', 'New branch')}</span>
                               </button>
                               {nextAvailableChapter && (
                                 <button
                                   type="button"
                                   className="primary-btn"
+                                  title={nextAvailableChapter.title}
                                   onClick={() => selectChapter(nextAvailableChapter)}
                                 >
-                                  <span>进入第 {nextAvailableChapter.index} 章 · {nextAvailableChapter.title}</span>
+                                  <span>{t(
+                                    `进入第 ${nextAvailableChapter.index} 章 · ${nextAvailableChapter.title}`,
+                                    `Go to chapter ${nextAvailableChapter.index} · ${nextAvailableChapter.title}`,
+                                  )}</span>
                                   <ArrowRight size={13} />
                                 </button>
                               )}
@@ -1973,7 +2032,7 @@ export function BookWorkspace({
                               onClick={() => startContinueFromTrunk(trunkNode.id)}
                             >
                               <ArrowRight size={14} />
-                              <span>顺着这条思路继续</span>
+                              <span>{t('顺着这条思路继续', 'Continue this branch')}</span>
                             </button>
                             <button
                               type="button"
@@ -1981,7 +2040,7 @@ export function BookWorkspace({
                               onClick={() => startForkFromTrunk(trunkNode.id)}
                             >
                               <GitBranch size={13} />
-                              <span>从此再开分支</span>
+                              <span>{t('从此再开分支', 'New branch')}</span>
                             </button>
                             {branchReturnTarget && (
                               <button
@@ -2003,10 +2062,10 @@ export function BookWorkspace({
                                 <CornerUpLeft size={13} />
                                 <span>
                                   {branchReturnTarget.nextGeneratedNode
-                                    ? `回到原主线 · 第 ${branchReturnTarget.nextPart?.index ?? ''} 节`
+                                    ? t(`回到原主线 · 第 ${branchReturnTarget.nextPart?.index ?? ''} 节`, `Main path · Section ${branchReturnTarget.nextPart?.index ?? ''}`)
                                     : branchReturnTarget.nextPart
-                                      ? `回到原主线 · 继续第 ${branchReturnTarget.nextPart.index} 节`
-                                      : '回到原主线'}
+                                      ? t(`回到原主线 · 继续第 ${branchReturnTarget.nextPart.index} 节`, `Main path · Resume at section ${branchReturnTarget.nextPart.index}`)
+                                      : t('回到原主线', 'Back to main path')}
                                 </span>
                               </button>
                             )}
@@ -2018,20 +2077,20 @@ export function BookWorkspace({
                               type="button"
                               className="primary-btn trunk-continue-btn"
                               disabled={isAnyTrunkStreaming}
-                              title="自动承接上文生成下一节，无需手动输入"
+                              title={t('自动承接上文生成下一节，无需手动输入', 'Generate the next section from the text above without typing a prompt')}
                               onClick={() => void handleContinueLegacyMainline(activeChapter, trunkNode.id)}
                             >
                               <ArrowRight size={14} />
-                              <span>继续生成下一节</span>
+                              <span>{t('继续生成下一节', 'Generate next section')}</span>
                             </button>
                             <button
                               type="button"
                               className="seam-fork-btn is-tail"
-                              title="按你自己的思路另开一条主线分支"
+                              title={t('按你自己的思路另开一条主线分支', 'Take the main path in a new direction')}
                               onClick={() => startForkFromTrunk(trunkNode.id)}
                             >
                               <GitBranch size={13} />
-                              <span>从这里另开分支</span>
+                              <span>{t('从这里另开分支', 'New branch')}</span>
                             </button>
                           </div>
                         )}
@@ -2039,17 +2098,21 @@ export function BookWorkspace({
                         {/* Show existing user forks at this tail if user returned to original syllabus while a fork exists */}
                         {userForkChildren.length > 0 && (item.pendingSyllabusNextPart || isSyllabusEnd) && (
                           <div className="trunk-tail-forks">
-                            <span className="trunk-tail-forks__label">本节已建的你的分支：</span>
+                            <span className="trunk-tail-forks__label">{t('本节已建的你的分支：', 'Your branches')}</span>
                             {userForkChildren.map((branchNode, bIdx) => (
                               <button
                                 key={branchNode.id}
                                 type="button"
                                 className="seam-pill-btn"
+                                title={branchNode.title}
                                 onClick={() => enterBranch(trunkNode.id, branchNode.id)}
                               >
                                 <GitBranch size={11} />
                                 <span>
-                                  分支 {String.fromCharCode(65 + bIdx)} · {branchNode.title}
+                                  {t(
+                                    `分支 ${String.fromCharCode(65 + bIdx)} · ${branchNode.title}`,
+                                    `Branch ${String.fromCharCode(65 + bIdx)} · ${branchNode.title}`,
+                                  )}
                                 </span>
                               </button>
                             ))}
@@ -2068,11 +2131,14 @@ export function BookWorkspace({
                           <span>
                             {forkDraftMode === 'fork' ? (
                               <>
-                                <GitBranch size={13} /> 从 {item.code} 另开分支（原主线会保留，可随时切回）
+                                <GitBranch size={13} /> {t(
+                                  `从 ${item.code} 另开分支（原主线会保留，可随时切回）`,
+                                  `Branch from ${item.code}. You can return to the main path anytime.`,
+                                )}
                               </>
                             ) : (
                               <>
-                                <ArrowRight size={13} /> 顺着 {item.code} 继续往下推进
+                                <ArrowRight size={13} /> {t(`顺着 ${item.code} 继续往下推进`, `Continue from ${item.code}`)}
                               </>
                             )}
                           </span>
@@ -2085,7 +2151,7 @@ export function BookWorkspace({
                               setForkDraftParentId(null);
                             }}
                           >
-                            取消
+                            {t('取消', 'Cancel')}
                           </button>
                         </div>
                         <div className="fork-inline-composer__row">
@@ -2096,13 +2162,13 @@ export function BookWorkspace({
                             onChange={(e) => fork.edit(e.target.value)}
                             placeholder={
                               forkDraftMode === 'fork'
-                                ? '输入你想换的新角度、应用场景或推理路线…'
-                                : '输入接下来想继续深入的问题…'
+                                ? t('输入你想换的新角度、应用场景或推理路线…', 'Try a new angle, application or line of reasoning…')
+                                : t('输入接下来想继续深入的问题…', 'What would you like to explore next?')
                             }
                             autoFocus
                           />
                           <button type="submit" className="primary-btn" disabled={fork.pending || !fork.text.trim()}>
-                            {forkDraftMode === 'fork' ? '开启分支' : '继续讲'}
+                            {forkDraftMode === 'fork' ? t('开启分支', 'Start branch') : t('继续讲', 'Continue')}
                           </button>
                         </div>
                       </form>
@@ -2110,10 +2176,10 @@ export function BookWorkspace({
 
                     {/* Branch Switcher Gate: shown when user explicitly opens seam branches OR on a legacy multi-branch gate */}
                     {(hasLegacyForkGate || (isSeamBranchesOpen && userForkChildren.length > 0)) && (
-                      <div className="fork-gate" role="region" aria-label={`节点 ${item.code} 的分支切换`}>
+                      <div className="fork-gate" role="region" aria-label={t(`节点 ${item.code} 的分支切换`, `Switch branches at section ${item.code}`)}>
                         <div className="fork-gate__head">
                           <span className="fork-gate__title">
-                            <GitBranch size={13} /> 路线切换（{item.forkChildren.length + (item.pendingSyllabusNextPart ? 1 : 0)}）
+                            <GitBranch size={13} /> {t(`路线切换（${routeCount}）`, `Switch paths (${routeCount})`)}
                           </span>
                           <button
                             type="button"
@@ -2121,7 +2187,7 @@ export function BookWorkspace({
                             style={{ fontSize: 12 }}
                             onClick={() => startForkFromTrunk(trunkNode.id)}
                           >
-                            <Plus size={12} /> 新开一条
+                            <Plus size={12} /> {t('新开一条', 'New branch')}
                           </button>
                         </div>
                         <div className="fork-gate__grid">
@@ -2135,13 +2201,16 @@ export function BookWorkspace({
                               }}
                             >
                               <div className="fork-gate__card-top">
-                                <span className="fork-gate__badge">原主线 · 待生成</span>
+                                <span className="fork-gate__badge">{t('原主线 · 待生成', 'Main path · Pending')}</span>
                                 <span className="fork-gate__action">
-                                  切回 <ArrowRight size={12} />
+                                  {t('切回', 'Switch back')} <ArrowRight size={12} />
                                 </span>
                               </div>
                               <div className="fork-gate__card-q">
-                                第 {item.pendingSyllabusNextPart.index} 节 · {item.pendingSyllabusNextPart.title}
+                                {t(
+                                  `第 ${item.pendingSyllabusNextPart.index} 节 · ${item.pendingSyllabusNextPart.title}`,
+                                  `Section ${item.pendingSyllabusNextPart.index} · ${item.pendingSyllabusNextPart.title}`,
+                                )}
                               </div>
                               <div className="fork-gate__card-preview">{item.pendingSyllabusNextPart.goal}</div>
                             </button>
@@ -2166,14 +2235,14 @@ export function BookWorkspace({
                                   <span className="fork-gate__badge">
                                     {isOriginal
                                       ? isEntered
-                                        ? '当前 · 原主线'
-                                        : '原主线'
+                                        ? t('当前 · 原主线', 'Current · Main path')
+                                        : t('原主线', 'Main path')
                                       : isEntered
-                                        ? `已进入 · 分支 ${letter}`
-                                        : `你的分支 ${letter}`}
+                                        ? t(`已进入 · 分支 ${letter}`, `Current · Branch ${letter}`)
+                                        : t(`你的分支 ${letter}`, `Your branch ${letter}`)}
                                   </span>
                                   <span className="fork-gate__action">
-                                    {isEntered ? '当前' : '切换'} <ArrowRight size={12} />
+                                    {isEntered ? t('当前', 'Current') : t('切换', 'Switch')} <ArrowRight size={12} />
                                   </span>
                                 </div>
                                 <div className="fork-gate__card-q">
@@ -2183,7 +2252,9 @@ export function BookWorkspace({
                                   {previewSnippet(branchNode.content)}
                                 </div>
                                 {branchLeaves > 0 && (
-                                  <div className="fork-gate__card-meta">含 {branchLeaves} 条旁支</div>
+                                  <div className="fork-gate__card-meta">
+                                    {t(`含 ${branchLeaves} 条旁支`, branchLeaves === 1 ? '1 side question' : `${branchLeaves} side questions`)}
+                                  </div>
                                 )}
                               </button>
                             );
@@ -2196,8 +2267,9 @@ export function BookWorkspace({
               })}
               {readingGroup.next && (
                 <button type="button" className="secondary-btn reading-group-next"
+                  title={readingGroup.next.node.title}
                   onClick={() => jumpToTrunk(readingGroup.next!.node.id)}>
-                  <span>下一组 · {readingGroup.next.node.title}</span> <ArrowRight size={15} />
+                  <span>{t(`下一组 · ${readingGroup.next.node.title}`, `Next group · ${readingGroup.next.node.title}`)}</span> <ArrowRight size={15} />
                 </button>
               )}
             </div>
@@ -2208,28 +2280,26 @@ export function BookWorkspace({
         {tailTrunkNode && activeChapter && (
           <div className="reader-composer">
             <div className="composer-context-row">
-              <span className="composer-context-row__target">
-                旁支追问（不打断主线）→ 挂在「
-                {getTrunkDisplayCode(activeChapter, activeTrunkId ?? tailTrunkNode.id)} ·{' '}
-                {(activeChapter.nodes[activeTrunkId ?? tailTrunkNode.id] ?? tailTrunkNode).title}」
+              <span className="composer-context-row__target" title={composerTarget}>
+                {t(`旁支追问（不打断主线）→ 挂在「${composerTarget}」`, `Side question → ${composerTarget}`)}
               </span>
               {canPick && <ConceptPicker bookId={book.id} value={concepts} onChange={setConcepts} />}
-              <div className="composer-style-toggle" role="group" aria-label="旁支回答视角">
+              <div className="composer-style-toggle" role="group" aria-label={t('旁支回答视角', 'Side question focus')}>
                 <button
                   type="button"
                   className={composerLeafStyle === 'child' ? 'is-active' : ''}
                   onClick={() => setComposerLeafStyle('child')}
-                  title="结合当前小节正文与资料解答，挂到右侧知识树"
+                  title={t('结合当前小节正文与资料解答，挂到右侧知识树', 'Use this section and its sources. Save the answer in the knowledge tree.')}
                 >
-                  紧扣本节
+                  {t('紧扣本节', 'This section')}
                 </button>
                 <button
                   type="button"
                   className={composerLeafStyle === 'divergent' ? 'is-active' : ''}
                   onClick={() => setComposerLeafStyle('divergent')}
-                  title="跳出当前章节做跨领域联想与讨论，挂到右侧知识树"
+                  title={t('跳出当前章节做跨领域联想与讨论，挂到右侧知识树', 'Explore other fields and save the answer in the knowledge tree.')}
                 >
-                  <Compass size={11} /> 开放联想
+                  <Compass size={11} /> {t('开放联想', 'Explore beyond')}
                 </button>
               </div>
             </div>
@@ -2240,12 +2310,12 @@ export function BookWorkspace({
                 onChange={(e) => side.edit(e.target.value)}
                 placeholder={
                   composerLeafStyle === 'divergent'
-                    ? '想到了什么新问题？'
-                    : '本节还有哪里没看懂？'
+                    ? t('想到了什么新问题？', 'What else are you curious about?')
+                    : t('本节还有哪里没看懂？', 'What’s unclear in this section?')
                 }
               />
               <button type="submit" className="primary-btn" disabled={side.pending || !side.text.trim()}>
-                {composerLeafStyle === 'divergent' ? '发散提问' : '旁支提问'}
+                {composerLeafStyle === 'divergent' ? t('发散提问', 'Explore') : t('旁支提问', 'Ask')}
               </button>
             </form>
           </div>
@@ -2257,7 +2327,7 @@ export function BookWorkspace({
         className={`split-handle${draggingSplit ? ' is-dragging' : ''}`}
         role="separator"
         aria-orientation="vertical"
-        aria-label="拖动调整阅读区与右侧栏宽度"
+        aria-label={t('拖动调整阅读区与右侧栏宽度', 'Drag to resize the reader and sidebar')}
         onMouseDown={(e) => {
           e.preventDefault();
           setDraggingSplit(true);
@@ -2265,8 +2335,8 @@ export function BookWorkspace({
       />
 
       {/* Right Column: Always-Expanded Comb Tree + On-Demand Source & Code Inspector Tab */}
-      <section className="mindmap-pane" aria-label="右侧知识树与原文溯源栏">
-        <div className="right-rail-tabs" role="tablist" aria-label="右侧栏切换">
+      <section className="mindmap-pane" aria-label={t('右侧知识树与原文溯源栏', 'Knowledge tree and sources')}>
+        <div className="right-rail-tabs" role="tablist" aria-label={t('右侧栏切换', 'Sidebar tabs')}>
           <button
             type="button"
             role="tab"
@@ -2275,7 +2345,7 @@ export function BookWorkspace({
             onClick={() => setRightTab('tree')}
           >
             <Network size={13} />
-            <span>知识树</span>
+            <span>{t('知识树', 'Knowledge tree')}</span>
           </button>
           <button
             type="button"
@@ -2285,10 +2355,10 @@ export function BookWorkspace({
             onClick={() => setRightTab('source')}
           >
             <BookMarked size={13} />
-            <span>原文与源码{sourceCount > 0 ? ` (${sourceCount})` : ''}</span>
+            <span>{sourceCount > 0 ? t(`原文与源码 (${sourceCount})`, `Sources (${sourceCount})`) : t('原文与源码', 'Sources')}</span>
           </button>
           {rightTab === 'source' && layoutMode === 'mindmap' && (
-            <button type="button" className="link-btn source-return" onClick={() => onLayoutModeChange('read')}>返回正文</button>
+            <button type="button" className="link-btn source-return" onClick={() => onLayoutModeChange('read')}>{t('返回正文', 'Back to text')}</button>
           )}
         </div>
 
@@ -2336,6 +2406,7 @@ export function BookWorkspace({
         <AskPopover
           key={JSON.stringify([askPopover.parentNodeId, askPopover.anchor])}
           state={askPopover}
+          study={book}
           onSubmit={(question, branchStyle, accept, customTitle) => handleAskNode({
             parentNodeId: askPopover.parentNodeId, question, customTitle,
             role: 'leaf', branchStyle, anchor: askPopover.anchor,
@@ -2354,9 +2425,11 @@ export function BookWorkspace({
           }}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <div className="branch-picker__label">选择要打开的概念叶（{branchPicker.nodes.length}）</div>
+          <div className="branch-picker__label">
+            {t(`选择要打开的概念叶（${branchPicker.nodes.length}）`, `Choose a side question (${branchPicker.nodes.length})`)}
+          </div>
           {branchPicker.nodes.map((n) => (
-            <button key={n.id} type="button" onClick={() => openLeaf(n.id)}>
+            <button key={n.id} type="button" title={n.title} onClick={() => openLeaf(n.id)}>
               {n.title}
             </button>
           ))}
@@ -2392,23 +2465,26 @@ export function BookWorkspace({
 
         return (
           <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setMoveNodeId(null); }}>
-            <div className="modal-card move-node-modal" role="dialog" aria-modal="true" aria-label="移动节点到其他位置">
+            <div className="modal-card move-node-modal" role="dialog" aria-modal="true" aria-label={t('移动节点到其他位置', 'Move node')}>
               <div className="modal-card__head">
-                <h2>移动到其他枝干下</h2>
-                <button type="button" className="icon-btn" onClick={() => setMoveNodeId(null)} aria-label="关闭">
+                <h2>{t('移动到其他枝干下', 'Move to another branch')}</h2>
+                <button type="button" className="icon-btn" onClick={() => setMoveNodeId(null)} aria-label={t('关闭', 'Close')}>
                   <X size={16} />
                 </button>
               </div>
               <div className="modal-card__body">
                 <p className="move-node-modal__sub">
-                  正在移动：<strong>{movingNode.title}</strong>（下级节点会一并移动，原划词出处保留）
+                  {language === 'en'
+                    ? <>Moving <strong>{movingNode.title}</strong> with all its branches. The link to the original passage stays intact.</>
+                    : <>正在移动：<strong>{movingNode.title}</strong>（下级节点会一并移动，原划词出处保留）</>}
                 </p>
                 {candidates.length === 0 ? (
-                  <div className="note-box">当前章节暂无其他可挂载的目标节点。</div>
+                  <div className="note-box">{t('当前章节暂无其他可挂载的目标节点。', 'There’s nowhere else to move this in the current chapter.')}</div>
                 ) : (
                   <div className="move-node-modal__list">
                     {candidates.map((cand) => {
                       const isTrunk = getNodeRole(cand) === 'trunk';
+                      const code = isTrunk ? getTrunkDisplayCode(activeChapter, cand.id) : undefined;
                       return (
                         <button
                           key={cand.id}
@@ -2417,9 +2493,9 @@ export function BookWorkspace({
                           onClick={() => void handleConvertOrMoveNode(moveNodeId, { parentId: cand.id })}
                         >
                           <span className={`move-node-option__badge${isTrunk ? ' is-trunk' : ''}`}>
-                            {isTrunk ? `主线 ${getTrunkDisplayCode(activeChapter, cand.id)}` : '旁支'}
+                            {isTrunk ? t(`主线 ${code}`, `Main path ${code}`) : t('旁支', 'Side question')}
                           </span>
-                          <span className="move-node-option__title">{cand.title}</span>
+                          <span className="move-node-option__title" title={cand.title}>{cand.title}</span>
                         </button>
                       );
                     })}
@@ -2438,7 +2514,7 @@ export function BookWorkspace({
         onSaved={(updated) => {
           mergeBookPreservingStreams(updated);
           onReviewUpdated?.();
-          onToast('目录已保存。');
+          onToast(t('目录已保存。', 'Outline saved.'));
         }}
         onClose={() => setOutlineOpen(false)}
       />

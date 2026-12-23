@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { uiText } from '../languages.js';
 import { stableCardId } from './review-engine.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Book, QuizAttempt } from '../types.js';
@@ -49,14 +50,16 @@ export function prepareBackup(raw: unknown, maxChapters: number, newId?: string)
   function checkLink(row: Pick<QuizAttempt, 'id' | 'bookId' | 'chapterId' | 'nodeId'>) {
     const chapter = chapters.get(row.chapterId);
     if (row.bookId !== data.id || !chapter || !Object.hasOwn(chapter.nodes, row.nodeId) || ids.has(row.id)) {
-      throw new Error('答题或复习记录重复，或与备份的书本、章节、节点不匹配。');
+      throw new Error(uiText('答题或复习记录重复，或与备份的书本、章节、节点不匹配。', 'An answer or review record is duplicated or does not match the book, chapter, or node in the backup.'));
     }
     ids.add(row.id);
   }
   for (const attempt of data.quizAttempts) {
     checkLink(attempt);
-    if (attempt.isCorrect !== (attempt.selectedIndex === attempt.correctIndex)) throw new Error('答题记录的正误不一致。');
-    if (attempt.reviewSkipped && attempt.isCorrect) throw new Error('只有错题可以标记为跳过长期复习。');
+    if (attempt.isCorrect !== (attempt.selectedIndex === attempt.correctIndex)) {
+      throw new Error(uiText('答题记录的正误不一致。', 'A recorded quiz result does not match the selected answer.'));
+    }
+    if (attempt.reviewSkipped && attempt.isCorrect) throw new Error(uiText('只有错题可以标记为跳过长期复习。', 'Only incorrect answers can be marked to skip long-term review.'));
     // 同一题可跨档多次作答，卡片只与最近一次参与长期计划的错答匹配。
     if (!attempt.isCorrect && !attempt.reviewSkipped) {
       const id = stableCardId(['quiz', data.id, attempt.chapterId, attempt.nodeId, attempt.questionHash]);
@@ -74,20 +77,20 @@ export function prepareBackup(raw: unknown, maxChapters: number, newId?: string)
       if (!miss || miss.chapterId !== chapterId || miss.nodeId !== nodeId || !prompt.options ||
           miss.questionText !== prompt.question || miss.correctIndex !== prompt.correctIndex ||
           miss.correctIndex >= prompt.options.length || miss.selectedIndex >= prompt.options.length) {
-        throw new Error('复习卡与对应的错题记录不匹配。');
+        throw new Error(uiText('复习卡与对应的错题记录不匹配。', 'A review card does not match the recorded mistake.'));
       }
       misses.delete(key);
       parts = [chapterId, nodeId, miss.questionHash];
     } else {
       parts = [chapterId, nodeId];
-      if (card.id !== stableCardId([cardType, data.id, ...parts])) throw new Error('复习卡编号与所属节点不匹配。');
+      if (card.id !== stableCardId([cardType, data.id, ...parts])) throw new Error(uiText('复习卡编号与所属节点不匹配。', 'A review card ID does not match its node.'));
     }
     if (newId) {
       card.id = stableCardId([cardType, newId, ...parts]);
       card.bookId = newId;
     }
   }
-  if (misses.size) throw new Error('备份缺少与错题对应的复习卡。');
+  if (misses.size) throw new Error(uiText('备份缺少与错题对应的复习卡。', 'The backup is missing a review card for an incorrect answer.'));
   if (newId) {
     data.id = newId;
     for (const row of data.quizAttempts) {

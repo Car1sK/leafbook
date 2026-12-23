@@ -3,6 +3,9 @@ import { mountCompanion } from './http/companion.js';
 import { mountUpdates } from './http/updates.js';
 import { conceptPreview, conceptSelection, forGeneration, withConcepts } from './ai/generation-privacy.js';
 import { LOCAL_PROTOCOL } from './launch.js';
+import { generationLanguages, languageSchema, MissingItemError, studyLanguagesSchema, uiText, withUiLanguage } from './languages.js';
+import { languageOf, newBookLanguage, resolvedInterface, studyText, type StudyLanguages } from './shared/language.js';
+import { hasReviewHeading, reviewParts } from './shared/review-sections.js';
 import { mountComponentInstall } from './http/component-install.js';
 import { randomUUID } from 'node:crypto';
 import { getAnswer } from './storage/answers.js';
@@ -87,7 +90,8 @@ export interface CreateAppOptions {
 const sourceProvenanceSchema = z.enum(['user', 'auto-primary', 'auto-secondary']);
 
 const discoverSourcesSchema = z.object({
-  title: z.string().trim().min(1, '请输入想学习的知识模块标题').max(120),
+  explanationLanguage: languageSchema.optional(),
+  title: z.string().trim().min(1, { error: () => uiText('请输入想学习的知识模块标题', 'Enter a topic to study.') }).max(120),
   preferredReference: z.string().trim().max(200).optional(),
 });
 
@@ -101,7 +105,7 @@ const chapterInput = z.object({
 });
 
 const addChapterDirectionSchema = z.object({
-  direction: z.string().trim().min(1, '请告诉 AI 想继续往哪个方向讲').max(500),
+  direction: z.string().trim().min(1, { error: () => uiText('请告诉 AI 想继续往哪个方向讲', 'What should the next chapter cover?') }).max(500),
 });
 
 const initialSourceSchema = z.object({
@@ -128,6 +132,7 @@ const initialSourceSchema = z.object({
 });
 
 const bookCreationSchema = discoverSourcesSchema.extend({
+  examAnswerLanguage: studyLanguagesSchema.shape.examAnswerLanguage,
   background: z.string().trim().max(400).optional(),
   goal: z.string().trim().max(400).optional(),
   focusDirective: focusSchema.optional(),
@@ -177,12 +182,12 @@ const createManualBookSchema = bookCreationSchema.extend({
 });
 
 const deleteConfirmationSchema = z.object({
-  confirmed: z.literal(true, { error: '请刷新页面并确认删除范围。' }),
-  version: z.string({ error: '请刷新页面并重新确认删除范围。' }).regex(/^[a-f0-9]{64}$/, '请重新确认删除范围。'),
+  confirmed: z.literal(true, { error: () => uiText('请刷新页面并确认删除范围。', 'Refresh the page and confirm what to delete.') }),
+  version: z.string({ error: () => uiText('请刷新页面并重新确认删除范围。', 'Refresh the page and confirm the deletion again.') }).regex(/^[a-f0-9]{64}$/, { error: () => uiText('请重新确认删除范围。', 'Confirm the deletion again.') }),
 });
 
 const updateOutlineSchema = z.object({
-  title: z.string().trim().min(1, '书名不能为空。').max(120).optional(),
+  title: z.string().trim().min(1, { error: () => uiText('书名不能为空。', 'Enter a book title.') }).max(120).optional(),
   background: z.string().trim().max(400).optional(),
   goal: z.string().trim().max(400).optional(),
   overview: z.string().trim().max(800).optional(),
@@ -195,19 +200,19 @@ const updateOutlineSchema = z.object({
       z.object({
         sourceRefs: refsSchema,
         id: z.string().trim().min(1).max(80).optional(),
-        title: z.string().trim().min(1, '章节标题不能为空。').max(120),
+        title: z.string().trim().min(1, { error: () => uiText('章节标题不能为空。', 'Each chapter needs a title.') }).max(120),
         summary: z.string().trim().max(400).default(''),
         keyConcepts: z.array(z.string().trim().max(60)).max(8).optional(),
       }),
     )
-    .min(1, '至少保留一章。')
-    .max(MAX_CHAPTERS_PER_BOOK, `每本书最多 ${MAX_CHAPTERS_PER_BOOK} 章。`)
+    .min(1, { error: () => uiText('至少保留一章。', 'Keep at least one chapter.') })
+    .max(MAX_CHAPTERS_PER_BOOK, { error: () => uiText(`每本书最多 ${MAX_CHAPTERS_PER_BOOK} 章。`, `A book can have up to ${MAX_CHAPTERS_PER_BOOK} chapters.`) })
     .optional(),
 });
 
 const askFollowupSchema = z.object({
   concepts: conceptSelection.optional(),
-  question: z.string().trim().min(1, '请输入追问内容').max(2000),
+  question: z.string().trim().min(1, { error: () => uiText('请输入追问内容', 'Enter a follow-up question.') }).max(2000),
   role: z.enum(['trunk', 'leaf']).optional(),
   branchStyle: z.enum(['child', 'divergent']).optional(),
   customTitle: z.string().trim().max(80).optional(),
@@ -223,7 +228,7 @@ const askFollowupSchema = z.object({
 
 const patchNodeSchema = z
   .object({
-    title: z.string().trim().min(1, '标题不能为空').max(80).optional(),
+    title: z.string().trim().min(1, { error: () => uiText('标题不能为空', 'Enter a title.') }).max(80).optional(),
     mastery: z.enum(['digesting', 'mastered']).optional(),
     kind: z.enum(['trunk', 'leaf']).optional(),
     branchStyle: z.enum(['child', 'divergent']).optional(),
@@ -237,19 +242,19 @@ const patchNodeSchema = z
       v.branchStyle !== undefined ||
       v.parentId !== undefined,
     {
-      message: '请提供要更新的字段。',
+      error: () => uiText('请提供要更新的字段。', 'Choose at least one field to update.'),
     },
   );
 
 const feynmanCheckSchema = z.object({
-  explanation: z.string().trim().min(2, '请先用自己的话写几句理解').max(2000),
+  explanation: z.string().trim().min(2, { error: () => uiText('请先用自己的话写几句理解', 'First explain the concept in your own words.') }).max(2000),
 });
 
 const addSourceSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('text'),
-    title: z.string().trim().min(1, '请输入资料标题').max(100),
-    content: z.string().trim().min(10, '资料内容太短，请至少输入 10 个字').max(MAX_SOURCE_CHARS + 2000),
+    title: z.string().trim().min(1, { error: () => uiText('请输入资料标题', 'Enter a source title.') }).max(100),
+    content: z.string().trim().min(10, { error: () => uiText('资料内容太短，请至少输入 10 个字', 'Enter at least 10 characters of source text.') }).max(MAX_SOURCE_CHARS + 2000),
   }),
   z.object({
     kind: z.literal('file'),
@@ -260,12 +265,12 @@ const addSourceSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.literal('url'),
-    url: z.string().trim().min(8, '请输入完整的网页链接').max(500),
+    url: z.string().trim().min(8, { error: () => uiText('请输入完整的网页链接', 'Enter the full web address.') }).max(500),
     title: z.string().trim().max(100).optional(),
   }),
   z.object({
     kind: z.literal('local-file'),
-    filePath: z.string().trim().min(2, '请输入完整的本地文件路径').max(600),
+    filePath: z.string().trim().min(2, { error: () => uiText('请输入完整的本地文件路径', 'Enter the full path to the file.') }).max(600),
     title: z.string().trim().max(100).optional(),
   }),
 ]);
@@ -276,11 +281,12 @@ const extractStandaloneFileSchema = z.object({
 });
 
 const localFilePreviewSchema = z.object({
-  path: z.string().trim().min(1, '请输入本地文件或文件夹路径').max(600),
+  path: z.string().trim().min(1, { error: () => uiText('请输入本地文件或文件夹路径', 'Enter a path to a file or folder.') }).max(600),
 });
 
 const diagnosticQuestionsSchema = z.object({
-  title: z.string().trim().min(1, '请先输入学习主题').max(120),
+  explanationLanguage: languageSchema.optional(),
+  title: z.string().trim().min(1, { error: () => uiText('请先输入学习主题', 'Enter your topic first.') }).max(120),
   background: z.string().trim().max(400).optional(),
   goal: z.string().trim().max(400).optional(),
   bookId: z.string().trim().max(80).optional(),
@@ -335,6 +341,11 @@ const learningModeSchema = z.object({
   learningMode: modeSchema,
 });
 
+const languagePreferencesSchema = z.object({
+  uiLanguage: z.union([languageSchema,z.literal('system')]).optional(),
+  defaultExplanationLanguage: z.union([languageSchema,z.literal('interface')]).optional(),
+}).strict().refine(prefs => Object.keys(prefs).length > 0);
+
 const updateProviderSchema = z.object({
   providerMode: z.enum(['chatgpt', 'api-key']).optional(),
   chatgptModel: z.string().trim().max(160).optional(),
@@ -349,8 +360,8 @@ const updateProxySchema = z.object({
 
 const saveApiKeySchema = z.object({
   localOllama: z.boolean().optional(),
-  baseUrl: z.string().trim().min(1, '请输入 API 地址').max(300),
-  model: z.string().trim().min(1, '请输入模型名称').max(160),
+  baseUrl: z.string().trim().min(1, { error: () => uiText('请输入 API 地址', 'Enter the API base URL.') }).max(300),
+  model: z.string().trim().min(1, { error: () => uiText('请输入模型名称', 'Enter a model name.') }).max(160),
   apiKey: z.string().trim().max(500).optional(),
 });
 
@@ -384,7 +395,7 @@ function sendHttpError(res: Response, error: unknown): void {
     res.status(400).json({
       error: {
         code: 'validation_error',
-        message: error.issues[0]?.message ?? '请求参数无效。',
+        message: error.issues[0]?.message ?? uiText('请求参数无效。', 'Check your input and try again.'),
         retryable: false,
       },
     });
@@ -401,7 +412,7 @@ function sendHttpError(res: Response, error: unknown): void {
     return;
   }
   if (error instanceof Error) {
-    const status = error.message.includes('找不到') ? 404 : 400;
+    const status = error instanceof MissingItemError ? 404 : 400;
     res.status(status).json({
       error: {
         code: status === 404 ? 'not_found' : 'bad_request',
@@ -414,7 +425,7 @@ function sendHttpError(res: Response, error: unknown): void {
   res.status(500).json({
     error: {
       code: 'internal_error',
-      message: '服务器内部错误，请重试。',
+      message: uiText('服务器内部错误，请重试。', 'Something went wrong on the local server. Try again.'),
       retryable: true,
     },
   });
@@ -427,7 +438,13 @@ function formatStreamError(error: unknown): { code: string; message: string; ret
   if (error instanceof Error) {
     return { code: 'stream_error', message: error.message, retryable: true };
   }
-  return { code: 'stream_error', message: '生成过程出现未知错误，请重试。', retryable: true };
+  return { code: 'stream_error', message: uiText('生成过程出现未知错误，请重试。', 'Generation failed. Try again.'), retryable: true };
+}
+
+function hasUsableReviewDraft(text: string, questionsOnly: boolean, reviewFailed: boolean) {
+  const parts = reviewParts(text);
+  if (questionsOnly) return reviewFailed && parts.some(part => part.kind === 'question' && part.text.trim());
+  return parts.some((part, i) => part.kind === 'reasoning' && part.text.trim() && parts[i - 1]?.kind === 'question');
 }
 
 export function createApp(options: CreateAppOptions): Express {
@@ -445,7 +462,8 @@ export function createApp(options: CreateAppOptions): Express {
     let activeBook = book;
     if (book.sources?.some(s => s.kind === 'local-file' && s.origin)) {
       const refreshed = await bookStore.refreshStaleLocalSources(book.id).catch(() => ({ book, refreshedIds: [] }));
-      activeBook = refreshed.book;
+      // Only the documents can change during refresh. Keep this generation's settings.
+      activeBook = { ...book, sources: refreshed.book.sources };
     }
     const budget = usage.maxChars ?? chapterSourceBudget(activeBook);
     const grounded = await bookStore.groundSources(
@@ -488,6 +506,7 @@ export function createApp(options: CreateAppOptions): Express {
   // Guard all /api endpoints against DNS rebinding and cross-origin access
   const allowlist = buildLoopbackAllowlist(options.port, options.extraAllowedPorts);
   app.use(localResponseHeaders);
+  app.use('/api', (_req, _res, next) => withUiLanguage(resolvedInterface(settingsStore?.languages ?? {}), next));
   app.use('/api', createLocalApiGuard(allowlist));
   mountUpdates(app);
   mountComponentInstall(app, aiProvider, sendHttpError);
@@ -508,6 +527,19 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   // --- Settings & Auth ---
+  const preferences = () => settingsStore?.languages ?? {};
+  const forNewBook = (input: StudyLanguages) => generationLanguages({
+    ...input, explanationLanguage: input.explanationLanguage ?? newBookLanguage(preferences()),
+  });
+
+  app.get('/api/settings/language', (_req, res) => { res.json(preferences()); });
+  app.patch('/api/settings/language', async (req, res) => {
+    try {
+      await settingsStore.updateSettings(languagePreferencesSchema.parse(req.body));
+      res.json(preferences());
+    } catch (error) { sendHttpError(res, error); }
+  });
+
   app.get('/api/settings', async (_req, res) => {
     try {
       res.json(await aiProvider.getPublicSettings());
@@ -659,11 +691,11 @@ export function createApp(options: CreateAppOptions): Express {
 
   app.post('/api/books/example', async (_req, res) => {
     try {
-      const book = await bookStore.openExample('requested');
+      const book = await bookStore.openExample('requested', resolvedInterface(preferences()));
       if (!book) throw new Error();
       res.json({ book });
     } catch {
-      res.status(503).json({error: {code: 'example_unavailable', message: '示例书未能打开。请检查下载的 examples/bounds 文件和书库写入权限。'}});
+      res.status(503).json({error: {code: 'example_unavailable', message: uiText('示例书未能打开。请检查下载的 examples/bounds 文件和书库写入权限。', 'Could not open the sample. Check that examples/bounds is complete and the library is writable.')}});
     }
   });
 
@@ -671,7 +703,7 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const book = await bookStore.getBook(req.params.bookId, 'summary');
       if (!book) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       res.set('Cache-Control', 'no-store').json({ book });
@@ -683,7 +715,7 @@ export function createApp(options: CreateAppOptions): Express {
   app.post('/api/books', async (req, res) => {
     try {
       const body = createManualBookSchema.parse(req.body ?? {});
-      const book = await bookStore.createBook(body);
+      const book = await bookStore.createBook({ ...body, ...forNewBook(body) });
       res.status(201).json({ book: bookForReader(book) });
     } catch (error) {
       sendHttpError(res, error);
@@ -699,7 +731,9 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const body = diagnosticQuestionsSchema.parse(req.body ?? {});
       const existingBook = body.bookId ? await bookStore.getBook(body.bookId, 'summary') : undefined;
+      const languages = existingBook ? generationLanguages(existingBook) : forNewBook(body);
       const prompt = buildDiagnosticQuestionsPrompt({
+        ...languages,
         title: body.title,
         background: body.background ?? existingBook?.background,
         goal: body.goal ?? existingBook?.goal,
@@ -710,7 +744,7 @@ export function createApp(options: CreateAppOptions): Express {
         messages: prompt.messages,
         signal: controller.signal,
       });
-      const questions = parseDiagnosticQuestionsResponse(result.text);
+      const questions = parseDiagnosticQuestionsResponse(result.text, languages);
       res.json({ questions, modelUsed: result.modelUsed, providerUsed: result.providerUsed });
     } catch (error) {
       sendHttpError(res, error);
@@ -727,7 +761,7 @@ export function createApp(options: CreateAppOptions): Express {
       const body = discoverSourcesSchema.parse(req.body ?? {});
       await options.proxyManager?.refresh().catch(() => undefined);
       const discover = options.discoverSourcesImpl ?? discoverAuthoritativeSources;
-      const result = await discover({ ...body, aiProvider, signal: controller.signal,
+      const result = await discover({ ...body, ...forNewBook(body), aiProvider, signal: controller.signal,
         supplementalSearch: await selectedSearch(settingsStore, aiProvider, options.searchFetchImpl) });
       if (!controller.signal.aborted) res.json(result);
     } catch (error) {
@@ -748,9 +782,11 @@ export function createApp(options: CreateAppOptions): Express {
       const staged = body.sourceDraft ? await bookStore.readDraft(body.sourceDraft, body.learningMode==='review') : [];
       const inputs = [...staged, ...(body.sources ?? [])];
       assertSourceCapacity(inputs);
-      const request = { ...body, sources: inputs };
+      const languages = forNewBook(body);
+      const request = { ...body, ...languages, sources: inputs };
       const inventory = body.learningMode === 'review' ? reviewInventory(request) : undefined;
       const prompt = inventory ? buildReviewOutlinePrompt(request,inventory) : buildOutlinePrompt({
+        ...languages,
         referenceAnchors: body.referenceAnchors,
         preferredReference: body.preferredReference,
         focusDirective: body.focusDirective,
@@ -767,8 +803,9 @@ export function createApp(options: CreateAppOptions): Express {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      const parsed = parseOutlineResponse(result.text, inventory);
+      const parsed = parseOutlineResponse(result.text, inventory, languages);
       const book = await bookStore.createBook({
+        ...languages,
         title: body.title,
         background: body.background,
         goal: body.goal,
@@ -789,6 +826,14 @@ export function createApp(options: CreateAppOptions): Express {
     }
   });
 
+  app.patch('/api/books/:bookId/languages', async (req, res) => {
+    try {
+      const preferences = studyLanguagesSchema.parse(req.body);
+      const book = await bookStore.setBookLanguages(req.params.bookId, preferences);
+      res.json({ ...preferences, updatedAt: book.updatedAt });
+    } catch (error) { sendHttpError(res, error); }
+  });
+
   app.patch('/api/books/:bookId/focus-directive', async (req, res) => {
     try {
       const { focusDirective } = z.object({ focusDirective: focusSchema }).parse(req.body);
@@ -806,12 +851,12 @@ export function createApp(options: CreateAppOptions): Express {
       const { direction } = addChapterDirectionSchema.parse(req.body ?? {});
       const existing = await bookStore.getBookForPlanning(req.params.bookId);
       if (!existing) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       if (existing.chapters.length >= MAX_CHAPTERS_PER_BOOK) {
         res.status(400).json({
-          error: { code: 'chapter_limit_reached', message: `单本书最多支持 ${MAX_CHAPTERS_PER_BOOK} 个章节。`, retryable: false },
+          error: { code: 'chapter_limit_reached', message: uiText(`单本书最多支持 ${MAX_CHAPTERS_PER_BOOK} 个章节。`, `A book can have up to ${MAX_CHAPTERS_PER_BOOK} chapters.`), retryable: false },
         });
         return;
       }
@@ -822,7 +867,7 @@ export function createApp(options: CreateAppOptions): Express {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      const parsed = parseNextChapterResponse(result.text);
+      const parsed = parseNextChapterResponse(result.text, existing);
       const resolvedRefs = parsed.sourceRefs
         ? resolveSourceRefsToIds(parsed.sourceRefs, existing.sources, true)
         : undefined;
@@ -860,7 +905,7 @@ export function createApp(options: CreateAppOptions): Express {
       const body = adaptOutlineSchema.parse(req.body ?? {});
       const existing = await bookStore.getBookForPlanning(req.params.bookId);
       if (!existing) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       const prompt = buildAdaptOutlinePrompt({
@@ -930,7 +975,7 @@ export function createApp(options: CreateAppOptions): Express {
       abortBookStreams(req.params.bookId);
       const deleted = await bookStore.deleteBook(req.params.bookId);
       if (!deleted) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       res.json({ ok: true });
@@ -943,7 +988,7 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const book = await bookStore.getBook(req.params.bookId, 'summary');
       if (!book) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       const markdown = exportBookMarkdown(book);
@@ -1138,21 +1183,27 @@ export function createApp(options: CreateAppOptions): Express {
     concepts?: z.infer<typeof conceptSelection>,
   ): Promise<void> {
     const token = randomUUID();
-    const { book, result: job } = await bookStore.prepareGeneration(bookId, chapterId, (chapter, book) => {
+    const { book: stored, result } = await bookStore.prepareGeneration(bookId, chapterId, (chapter, book) => {
       const job = prepare(chapter,book);
-      if (job.alreadyReady) return job;
+      if (job.alreadyReady) return { job, languages: generationLanguages(book) };
 
       // 有原稿时只占用生成编号，预览只通过流发送。首次生成才向正文写检查点。
       const { node, turnId } = job;
       if (job.resume) {
         const source = getAnswer(node, turnId);
         if (source.status !== 'error' || !source.content.trim() || node.generationToken) {
-          throw new ProviderRequestError('invalid_resume', '只有已中断且保留了正文的回答才能接着写。', false, 409);
+          throw new ProviderRequestError('invalid_resume', uiText('只有已中断且保留了正文的回答才能接着写。', 'Only interrupted answers with a saved draft can be continued.'), false, 409);
         }
       }
       if (node.generationToken && (turnId || node.turns?.length)) {
-        throw new ProviderRequestError('generation_busy', '本节点正在回答，请稍候。', false, 409);
+        throw new ProviderRequestError('generation_busy', uiText('本节点正在回答，请稍候。', 'This answer is still in progress.'), false, 409);
       }
+      const answer = getAnswer(node, turnId);
+      // Failed requests keep the language of the draft. Regenerating a completed
+      // answer uses the book's current preferences and archives the previous ones.
+      const languages = generationLanguages(answer.status === 'error' || job.resume
+        ? answer.generationLanguages ?? {} : book);
+      if (!answer.content.trim()) answer.generationLanguages = languages;
       node.generationToken = token;
       if (turnId) {
         const turn = getAnswer(node, turnId);
@@ -1160,7 +1211,7 @@ export function createApp(options: CreateAppOptions): Express {
           turn.status = 'streaming';
           delete turn.errorMessage;
         }
-        return job;
+        return {job, languages};
       }
       if (!node.content.trim()) {
         node.status = 'streaming';
@@ -1173,20 +1224,22 @@ export function createApp(options: CreateAppOptions): Express {
       } else if (node.status === 'streaming') {
         // 新请求接手了尚未结束的首次生成，保住已写入的片段。
         node.status = 'error';
-        node.errorMessage = '上次生成未完成，已保留生成的片段。';
+        node.errorMessage = uiText('上次生成未完成，已保留生成的片段。', 'Generation stopped. Your draft is saved.');
         if (node.parentId === null) {
           chapter.status = 'error';
           chapter.errorMessage = node.errorMessage;
         }
       }
-      return job;
+      return {job, languages};
     });
+    const {job, languages} = result;
     const { node: initialNode, chapter: initialChapter } = job;
     if (job.alreadyReady) {
       res.json({ chapter: initialChapter, node: initialNode });
       return;
     }
 
+    const book = { ...stored, explanationLanguage: languages.explanationLanguage, examAnswerLanguage: languages.examAnswerLanguage };
     const nodeId = initialNode.id;
     const turnId = job.turnId;
     const isRootLecture = !turnId && initialNode.parentId === null;
@@ -1208,12 +1261,12 @@ export function createApp(options: CreateAppOptions): Express {
 
     // 资料准备和模型等待都可能没有回包。即使上游忽略取消，也要及时释放本次请求。
     const timeout = setTimeout(() => controller.abort(
-      new ProviderRequestError('timeout', '等待生成超时，请重试。', true),
+      new ProviderRequestError('timeout', uiText('等待生成超时，请重试。', 'Generation timed out. Try again.'), true),
     ), 180_000);
     timeout.unref();
     const cancelled = new Promise<never>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason instanceof ProviderRequestError
-        ? signal.reason : new ProviderRequestError('cancelled', '已停止生成。', false)), { once: true });
+        ? signal.reason : new ProviderRequestError('cancelled', uiText('已停止生成。', 'Generation stopped.'), false)), { once: true });
     });
     const seed = job.resume ? verifyAndSanitizeNodeCitations(original.content, original.citations ?? []).sanitizedMarkdown : '';
     let partialContent = seed;
@@ -1261,7 +1314,7 @@ export function createApp(options: CreateAppOptions): Express {
       const locateMaterials = async (needs?: MissingEvidence[]) => {
         rechecked = true;
         const planning = await bookStore.getBookForPlanning(bookId);
-        if (!planning) throw new Error('书本已移除。');
+        if (!planning) throw new Error(uiText('书本已移除。', 'The book has been removed.'));
         return recoverReviewGuide({ ...book, sources: planning.sources }, initialChapter, lookup.send, {
           needs,
           preview: (id, budget) => bookStore.reviewPreview(bookId, id, budget),
@@ -1272,7 +1325,7 @@ export function createApp(options: CreateAppOptions): Express {
       // An existing gap can be the starting point of a branch. Resolve the
       // missing anchors for this request only, leaving the parent intact.
       const root = initialChapter.rootNodeId && initialChapter.nodes[initialChapter.rootNodeId];
-      const hasGap = (text: string) => /^\*\*材料缺口[：:]?\*\*/m.test(text);
+      const hasGap = (text: string) => hasReviewHeading(text, 'gap');
       let promptJob = job;
       if (!isRootLecture && !job.resume && book.learningMode === 'review' &&
           (turnId || initialNode.question) && root && hasGap(root.content) && needsReviewLookup(initialChapter)) {
@@ -1296,6 +1349,7 @@ export function createApp(options: CreateAppOptions): Express {
       const pending = getAnswer(preview, turnId);
       delete pending.quality;
       pending.content = seed;
+      pending.generationLanguages = languages;
       pending.status = 'streaming';
       delete pending.errorMessage;
       if (!seed) delete pending.citations;
@@ -1306,6 +1360,7 @@ export function createApp(options: CreateAppOptions): Express {
         writeSse(res, { type: 'delta', nodeId, turnId, delta });
       };
       const splitter = createOutlinePartStreamParser(initialChapter, {
+        ...languages,
         learningMode: book.learningMode,
         onOutline: (parsedOutline) => {
           if (!prompt.planOutline) return;
@@ -1406,7 +1461,7 @@ export function createApp(options: CreateAppOptions): Express {
               provider,
               {
                 instructions: prompt.instructions,
-                messages: concepts ? withConcepts(prompt.messages, concepts) : prompt.messages,
+                messages: concepts ? withConcepts(prompt.messages, concepts, languages) : prompt.messages,
                 signal,
                 onDelta: delta => {
                   if (signal.aborted) return;
@@ -1415,6 +1470,7 @@ export function createApp(options: CreateAppOptions): Express {
                 },
               },
               seed,
+              languages,
             ),
             cancelled,
           ]);
@@ -1432,10 +1488,10 @@ export function createApp(options: CreateAppOptions): Express {
       }
       // A matching passage may still lack the actual question. Do not replace
       // a saved lecture or cache a failed mapping when every task lacks evidence.
-      if (prompt.review && (gap || !/^\s*\*\*题目[：:]?\*\*/m.test(answerText))) {
+      if (prompt.review && (gap || !hasReviewHeading(answerText, 'question'))) {
         recovered = undefined;
         if (rewriting && original.content.trim()) {
-          throw new ProviderRequestError('review_incomplete', '没有找到与当前提纲匹配的题目或依据。请核对本章关联资料与题号。', true);
+          throw new ProviderRequestError('review_incomplete', uiText('没有找到与当前提纲匹配的题目或依据。请核对本章关联资料与题号。', 'No matching problems or source passages were found. Check the linked material and question numbers.'), true);
         }
       }
       const { sanitizedMarkdown, verifiedCitations } = verifyAndSanitizeNodeCitations(answerText, [
@@ -1444,11 +1500,11 @@ export function createApp(options: CreateAppOptions): Express {
       ]);
       if (incompletePlan || !bodyText.trim() || !sanitizedMarkdown.trim()) {
         partialContent = '';
-        throw new ProviderRequestError('empty_response', '没有生成有效正文，请重试。', true);
+        throw new ProviderRequestError('empty_response', uiText('没有生成有效正文，请重试。', 'The model did not return a usable answer. Try again.'), true);
       }
 
       const quizzes = await newQuizChecks(sanitizedMarkdown, prompt.evidence, session,
-        () => writeSse(res, { type: 'checking', kind: 'quiz', nodeId, turnId }));
+        () => writeSse(res, { type: 'checking', kind: 'quiz', nodeId, turnId }), book);
       if (quizzes.length) quality.quizzes = quizzes;
       signal.throwIfAborted();
       const usage = session.usage(lookup.usage(translation.usage(result.usage)));
@@ -1458,7 +1514,7 @@ export function createApp(options: CreateAppOptions): Express {
         if (recovered) {
           if (!chapter.outline || !isDeepStrictEqual(chapter.outline, initialChapter.outline) ||
               !isDeepStrictEqual(chapter.sourceRefs, initialChapter.sourceRefs)) {
-            throw new Error('本章提纲或资料已变化，请刷新后重新生成。');
+            throw new Error(uiText('本章提纲或资料已变化，请刷新后重新生成。', 'The outline or sources changed. Refresh the page and regenerate.'));
           }
           // A book-wide lookup is temporary. Persisting its file IDs on an
           // unbound chapter would narrow later searches and invalidate backups.
@@ -1466,7 +1522,7 @@ export function createApp(options: CreateAppOptions): Express {
         }
         if (prompt.replaceOutline || capturedOutline) {
           // 重写期间可能已按旧提纲生成了后续节，不能把它们从主线摘掉。
-          if (hasLaterParts(chapter)) throw new Error('本章已有新的后续小节，请按当前提纲重试。');
+          if (hasLaterParts(chapter)) throw new Error(uiText('本章已有新的后续小节，请按当前提纲重试。', 'New sections were added. Try again using the current outline.'));
           if (!capturedOutline) {
             delete chapter.outline;
             delete node.outlinePartId;
@@ -1479,6 +1535,7 @@ export function createApp(options: CreateAppOptions): Express {
         }
         const answer = getAnswer(node, turnId);
         answer.content = sanitizedMarkdown;
+        answer.generationLanguages = languages;
         answer.status = 'ready';
         answer.modelUsed = result.modelUsed;
         answer.providerUsed = result.providerUsed;
@@ -1513,9 +1570,7 @@ export function createApp(options: CreateAppOptions): Express {
       const keepReview = rewriting && isRootLecture && !!initialChapter.outline?.review &&
         !job.resume && !signal.aborted && partialContent.trim() !== original.content.trim() &&
         (error instanceof ReviewDraftError || ['stream_interrupted','output_truncated','invalid_stream'].includes(formatted.code)) &&
-        (requestsQuestionsOnly(book,initialChapter)
-          ? error instanceof ReviewDraftError && /^\s*\*\*题目[：:]?\*\*\s*\S/m.test(partialContent)
-          : /^\s*\*\*题目[：:]?\*\*[\s\S]+?^\s*\*\*怎么想[：:]?\*\*\s*\S/m.test(partialContent));
+        hasUsableReviewDraft(partialContent, requestsQuestionsOnly(book, initialChapter), error instanceof ReviewDraftError);
       const saveRevision = appended || keepReview;
       const saved = await bookStore.finishGeneration(bookId, chapterId, nodeId, token, (chapter, node) => {
         if (!rewriting || saveRevision) {
@@ -1523,6 +1578,7 @@ export function createApp(options: CreateAppOptions): Express {
           const answer = getAnswer(node,turnId);
           const partial = verifyAndSanitizeNodeCitations(partialContent, [...available, ...(seed ? original.citations ?? [] : [])]);
           answer.content = partial.sanitizedMarkdown;
+          answer.generationLanguages = languages;
           answer.citations = partial.verifiedCitations;
           delete answer.quality;
           answer.status = 'error';
@@ -1542,12 +1598,12 @@ export function createApp(options: CreateAppOptions): Express {
       }
       if (!isRootLecture && saved.node.outlinePartId && capturedOutline) sendOutline();
       const reason = ['stream_interrupted', 'output_truncated', 'invalid_stream'].includes(formatted.code)
-        ? '生成中断，请重试。' : formatted.message;
+        ? uiText('生成中断，请重试。', 'The answer was interrupted. Try again.') : formatted.message;
       writeSse(res, {
         type: 'error', nodeId, turnId, ...formatted, ...saved,
         message: keepReview && error instanceof ReviewDraftError
-          ? '已保存本次讲解。「' + error.methodName + '」仍待核对，旧版可在标题下切换。'
-          : rewriting && !saveRevision ? `已保留原稿。${reason}` : formatted.message,
+          ? uiText('已保存本次讲解。「' + error.methodName + '」仍待核对，旧版可在标题下切换。', 'Lesson saved. Check “' + error.methodName + '”. Earlier versions are available under the title.')
+          : rewriting && !saveRevision ? uiText(`已保留原稿。${reason}`, `Your previous answer is still available. ${reason}`) : formatted.message,
         ...(!rewriting && partialContent ? { partialContent } : {}),
       });
     } finally {
@@ -1606,11 +1662,11 @@ export function createApp(options: CreateAppOptions): Express {
       await runNodeStream(res, bookId, chapterId, chapter => {
         const outline = chapter.outline;
         if (!outline || outline.parts.length === 0) {
-          throw new Error('本章没有分段提纲，请先生成本章内容。');
+          throw new Error(uiText('本章没有分段提纲，请先生成本章内容。', 'Generate the chapter before adding sections.'));
         }
         const targetIdx = outline.parts.findIndex((p) => p.id === partId);
         if (targetIdx < 0) {
-          throw new Error('找不到对应的提纲小节。');
+          throw new MissingItemError('找不到对应的提纲小节。', 'This section is no longer in the outline.');
         }
         const targetPart = outline.parts[targetIdx]!;
         const existingNode = targetPart.nodeId ? chapter.nodes[targetPart.nodeId] : undefined;
@@ -1630,7 +1686,7 @@ export function createApp(options: CreateAppOptions): Express {
         }
         if (!parentId) parentId = chapter.rootNodeId;
         if (!parentId || !chapter.nodes[parentId]) {
-          throw new Error('请先生成本章第 1 节，再继续生成后续小节。');
+          throw new Error(uiText('请先生成本章第 1 节，再继续生成后续小节。', 'Generate the first section of this chapter before continuing.'));
         }
         const parentNode = chapter.nodes[parentId]!;
 
@@ -1720,17 +1776,17 @@ export function createApp(options: CreateAppOptions): Express {
         typeof (req.body as { parentNodeId?: unknown } | undefined)?.parentNodeId === 'string'
           ? ((req.body as { parentNodeId: string }).parentNodeId).trim()
           : undefined;
-      await runNodeStream(res, bookId, chapterId, chapter => {
+      await runNodeStream(res, bookId, chapterId, (chapter, book) => {
         const parentId = requestedParentId || chapter.rootNodeId;
         if (!parentId || !Object.hasOwn(chapter.nodes, parentId)) {
-          throw new Error('找不到当前主线节点，请先生成本章。');
+          throw new MissingItemError('找不到当前主线节点，请先生成本章。', 'Generate this chapter first to start a main path.');
         }
         const parentNode = chapter.nodes[parentId]!;
         if (getNodeRole(parentNode) !== 'trunk') {
-          throw new Error('只能在主线节点上继续生成下一节。');
+          throw new Error(uiText('只能在主线节点上继续生成下一节。', 'Return to the main path to generate the next section.'));
         }
         if (chapter.outline && chapter.outline.parts.length > 0) {
-          throw new Error('本章已有分段提纲，请直接点击「继续生成下一节」。');
+          throw new Error(uiText('本章已有分段提纲，请直接点击「继续生成下一节」。', 'There is already an outline. Continue from the next section.'));
         }
 
         const existingTrail = buildAncestorTrail(chapter, parentId).filter((n) => getNodeRole(n) === 'trunk');
@@ -1741,7 +1797,7 @@ export function createApp(options: CreateAppOptions): Express {
           parentId,
           childrenIds: [],
           kind: 'trunk',
-          title: `第 ${existingTrail.length + 1} 节 · 继续讲解`,
+          title: studyText(book, `第 ${existingTrail.length + 1} 节 · 继续讲解`, `Section ${existingTrail.length + 1} · Continued`),
           content: '',
           status: 'streaming',
           createdAt: now,
@@ -1796,9 +1852,9 @@ export function createApp(options: CreateAppOptions): Express {
       const { bookId, chapterId, parentNodeId } = req.params;
       const body = askFollowupSchema.parse(req.body ?? {});
       const effectiveRole = body.role ?? (body.anchor?.quote ? 'leaf' : 'trunk');
-      await runNodeStream(res, bookId, chapterId, chapter => {
+      await runNodeStream(res, bookId, chapterId, (chapter, book) => {
         const parent = chapter.nodes[parentNodeId];
-        if (!parent) throw new Error('找不到父知识节点，请刷新后重试。');
+        if (!parent) throw new MissingItemError('找不到父知识节点，请刷新后重试。', 'The parent section is missing. Refresh the page and try again.');
 
         const now = new Date().toISOString();
         const nodeId = `node_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
@@ -1808,7 +1864,7 @@ export function createApp(options: CreateAppOptions): Express {
           childrenIds: [],
           kind: effectiveRole,
           ...(effectiveRole === 'leaf' && body.branchStyle ? { branchStyle: body.branchStyle } : {}),
-          title: deriveNodeTitle(body.question, body.anchor, body.customTitle),
+          title: deriveNodeTitle(body.question, body.anchor, body.customTitle, book),
           ...(body.anchor ? { anchor: body.anchor } : {}),
           question: body.question,
           content: '',
@@ -1863,7 +1919,7 @@ export function createApp(options: CreateAppOptions): Express {
 
   const retryOptions = z.object({ resume: z.boolean().optional() }).optional();
   const discussionPath = '/api/books/:bookId/chapters/:chapterId/nodes/:nodeId';
-  const turnInput = z.object({ question: z.string().trim().min(1, '请输入追问。').max(2000) });
+  const turnInput = z.object({ question: z.string().trim().min(1, { error: () => uiText('请输入追问。', 'Enter a follow-up question.') }).max(2000) });
   const versionInput = z.object({
     version: z.number().int().positive(),
     from: z.number().int().positive(),
@@ -1883,12 +1939,12 @@ export function createApp(options: CreateAppOptions): Express {
       chapterId,
       chapter => {
         const node = chapter.nodes[nodeId];
-        if (!node || !Object.hasOwn(chapter.nodes, nodeId)) throw new Error('找不到对应的分支。');
+        if (!node || !Object.hasOwn(chapter.nodes, nodeId)) throw new MissingItemError('找不到对应的分支。', 'This branch is no longer available.');
         const retry = 'turnId' in input;
-        if (!retry && getNodeRole(node) !== 'leaf') throw new Error('请在旁支中继续对话。');
+        if (!retry && getNodeRole(node) !== 'leaf') throw new Error(uiText('请在旁支中继续对话。', 'Open a side question to continue the conversation.'));
         if (node.generationToken || node.status === 'streaming')
-          throw new ProviderRequestError('generation_busy', '请等待当前回答结束。', false, 409);
-        if (!node.content.trim()) throw new Error('请先完成本节点的首次讲解。');
+          throw new ProviderRequestError('generation_busy', uiText('请等待当前回答结束。', 'Wait for the current response to finish.'), false, 409);
+        if (!node.content.trim()) throw new Error(uiText('请先完成本节点的首次讲解。', 'Finish the first explanation before asking a follow-up.'));
         const now = new Date().toISOString();
         const turn = retry
           ? node.turns?.find(t => t.id === input.turnId)
@@ -1900,7 +1956,7 @@ export function createApp(options: CreateAppOptions): Express {
               createdAt: now,
               updatedAt: now,
             };
-        if (!turn) throw new Error('找不到这轮追问。');
+        if (!turn) throw new MissingItemError('找不到这轮追问。', 'This follow-up is no longer available.');
         if (!retry) (node.turns ??= []).push(turn);
         return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume };
       },
@@ -1965,7 +2021,7 @@ export function createApp(options: CreateAppOptions): Express {
       const { bookId, chapterId, nodeId } = req.params;
       await runNodeStream(res, bookId, chapterId, (chapter, book) => {
         const node = chapter.nodes[nodeId];
-        if (!node) throw new Error('找不到对应的知识节点。');
+        if (!node) throw new MissingItemError('找不到对应的知识节点。', 'This part of the lesson is no longer available.');
         if (chapter.rootNodeId===nodeId && !node.content.trim()) prepareReviewChapter(book, chapter);
         return { isRoot: chapter.rootNodeId === nodeId || node.parentId === null, node, chapter, ...retryOptions.parse(req.body) };
       }, async (book, result, rewrite) => {
@@ -2064,7 +2120,7 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const body = extractStandaloneFileSchema.parse(req.body ?? {});
       const buffer = Buffer.from(body.base64Pdf, 'base64');
-      const title = body.fileName.replace(/\.pdf$/i, '').slice(0, 100) || 'PDF 文档';
+      const title = body.fileName.replace(/\.pdf$/i, '').slice(0, 100) || uiText('PDF 文档', 'PDF document');
       const { content, meta } = await extractPdfTextWithMeta(buffer, title);
       res.json({ title, content, charCount: content.length, meta });
     } catch (error) {
@@ -2104,7 +2160,7 @@ export function createApp(options: CreateAppOptions): Express {
           content = cleanExtractedText(body.content);
           meta = { lineCount: content.split('\n').length };
         } else {
-          throw new Error('文件内容为空，无法导入。');
+          throw new Error(uiText('文件内容为空，无法导入。', 'This file is empty and cannot be imported.'));
         }
       } else if (body.kind === 'local-file') {
         const local = await readLocalFileForSource(body.filePath, body.title);
@@ -2140,12 +2196,12 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const book = await bookStore.getBook(req.params.bookId, 'summary');
       if (!book) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       const target = (book.sources ?? []).find((s) => s.id === req.params.sourceId);
       if (!target || target.kind !== 'local-file' || !target.origin) {
-        res.status(400).json({ error: { code: 'bad_request', message: '该资料不是本地关联文件，无法从磁盘同步。', retryable: false } });
+        res.status(400).json({ error: { code: 'bad_request', message: uiText('该资料不是本地关联文件，无法从磁盘同步。', 'This source is not linked to a local file.'), retryable: false } });
         return;
       }
       const fresh = await readLocalFileForSource(target.origin, target.title);
@@ -2165,7 +2221,7 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const { book, deleted } = await bookStore.deleteBookSource(req.params.bookId, req.params.sourceId);
       if (!deleted) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的参考资料。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的参考资料。', 'Source not found.'), retryable: false } });
         return;
       }
       res.json({ book, ok: true });
@@ -2201,17 +2257,17 @@ export function createApp(options: CreateAppOptions): Express {
       const body = feynmanCheckSchema.parse(req.body ?? {});
       const book = await bookStore.getBook(bookId, 'summary');
       if (!book) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的书本。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
       const chapter = book.chapters.find((ch) => ch.id === chapterId);
       if (!chapter) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的章节。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的章节。', 'Chapter not found.'), retryable: false } });
         return;
       }
       const node = chapter.nodes[nodeId];
       if (!node) {
-        res.status(404).json({ error: { code: 'not_found', message: '找不到对应的知识节点。', retryable: false } });
+        res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的知识节点。', 'This part of the lesson is no longer available.'), retryable: false } });
         return;
       }
 
@@ -2229,7 +2285,7 @@ export function createApp(options: CreateAppOptions): Express {
         messages: prompt.messages,
         signal: controller.signal,
       });
-      const evaluation = parseFeynmanResponse(result.text);
+      const evaluation = parseFeynmanResponse(result.text, book);
       const feynman = {
         userExplanation: body.explanation,
         passed: evaluation.passed,
@@ -2261,7 +2317,7 @@ export function createApp(options: CreateAppOptions): Express {
 
   app.use('/api', apiRequestError);
   app.use('/api', (_req, res) => {
-    res.status(404).json({ error: { code: 'not_found', message: '找不到对应的接口。', retryable: false } });
+    res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的接口。', 'Unknown endpoint.'), retryable: false } });
   });
 
   // --- Static Frontend Hosting (when built) ---

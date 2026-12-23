@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SlideReply, SlideRequest } from '../lib/pptx.worker';
 
@@ -27,6 +28,7 @@ function slideFrame({ page, width, height, html, css }: Extract<SlideReply, { ht
 export function PptxSlide({ url, size, count, page, zoom, onFileError }: SlideRequest & {
   zoom: number; onFileError: () => void;
 }) {
+  useLanguage();
   const sheet = useRef<HTMLDivElement>(null);
   const worker = useRef<Worker | null>(null);
   const [frame, setFrame] = useState<Frame>();
@@ -90,16 +92,16 @@ export function PptxSlide({ url, size, count, page, zoom, onFileError }: SlideRe
   const scaled = Math.max(1, width - 16) * zoom;
   return <div className="pdf-sheet" ref={sheet} aria-busy={!current && !failed}>
     {failed ? <div className="pdf-notice" role="alert">
-      本张幻灯片暂时无法预览，可查看提取文字或下载原件。
-      <button type="button" className="link-btn" onClick={() => setAttempt(n => n + 1)}>重试</button>
+      {t('本张幻灯片暂时无法预览，可查看提取文字或下载原件。', 'Couldn’t preview this slide. View the extracted text or download the original.')}
+      <button type="button" className="link-btn" onClick={() => setAttempt(n => n + 1)}>{t('重试', 'Retry')}</button>
     </div> : current ? (
       <div className="pdf-surface">
         <div className="pptx-slide" style={{ width: scaled, height: scaled * current.height / current.width }}>
-          <iframe title={'PPTX 原件第 ' + page + ' 张'} sandbox="" referrerPolicy="no-referrer" tabIndex={-1}
+          <iframe title={t(`PPTX 原件第 ${page} 张`, `Original PPTX, slide ${page}`)} sandbox="" referrerPolicy="no-referrer" tabIndex={-1}
             width={current.width} height={current.height} srcDoc={current.srcDoc}
             style={{ transform: 'scale(' + scaled / current.width + ')' }} />
         </div>
       </div>
-    ) : <div className="pdf-notice" role="status">正在显示第 {page} 张幻灯片…</div>}
+    ) : <div className="pdf-notice" role="status">{t(`正在显示第 ${page} 张幻灯片…`, `Rendering slide ${page}…`)}</div>}
   </div>;
 }

@@ -2,6 +2,7 @@ import type { RootContent } from 'mdast';
 import { json } from 'node:stream/consumers';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
+import { uiText } from '../languages.js';
 import type { UpdateAsset, UpdateStatus } from '../shared/updates.js';
 import { fetchPublic, responseBytes } from './update-fetch.js';
 
@@ -35,14 +36,44 @@ const assetSchema = z.object({
   state: z.literal('uploaded').optional(),
 });
 
-function summary(body = '') {
+function summaries(body: string) {
   const plain = (node: RootContent): string => {
     if ('children' in node) return node.children.map(plain).join(node.type === 'list' ? '\n' : '');
     if (node.type === 'break') return '\n';
     if (node.type === 'text' || node.type === 'inlineCode' || node.type === 'code') return node.value;
     return '';
   };
-  return fromMarkdown(body.slice(0, 8192)).children.map(plain).filter(Boolean).join('\n').trim();
+  // Older releases start in Chinese and switch at a Markdown "English" heading.
+  // Keep code blocks and quoted examples out of the section detection.
+  const sections: Record<'intro' | 'zh' | 'en', string[]> = { intro: [], zh: [], en: [] };
+  const nodes = fromMarkdown(body.slice(0, 8192)).children
+    .map(node => ({ type: node.type, text: plain(node) })).filter(node => node.text);
+  let section: keyof typeof sections = 'intro';
+  for (const { type, text } of nodes) {
+    if (type === 'heading' && /^(?:English|EN)$/i.test(text.trim())) section = 'en';
+    else if (type === 'heading' && /^(?:简体中文|中文|zh-CN)$/i.test(text.trim())) section = 'zh';
+    else sections[section].push(text);
+  }
+  const intro = sections.intro.join('\n').trim();
+  const zh = sections.zh.join('\n').trim();
+  const en = sections.en.join('\n').trim();
+  // Changelog entries also pair Chinese and English paragraphs or bullets without headings.
+  if (!zh && !en) {
+    const blocks = nodes.flatMap(({ type, text }) => {
+      if (type === 'code') return [{ text, lang: 'both' }];
+      return text.split('\n').map(line => ({
+        text: line,
+        lang: /\p{Script=Han}/u.test(line) ? 'zh' : /[a-z]+\s+[a-z]+/i.test(line) ? 'en' : 'both',
+      }));
+    });
+    if (blocks.some(b => b.lang === 'zh') && blocks.some(b => b.lang === 'en')) {
+      return {
+        zh: blocks.filter(b => b.lang !== 'en').map(b => b.text).join('\n').trim(),
+        en: blocks.filter(b => b.lang !== 'zh').map(b => b.text).join('\n').trim(),
+      };
+    }
+  }
+  return { zh: zh || intro || en, en: en || intro || zh };
 }
 
 function newer(version: string, current: string) {
@@ -91,22 +122,29 @@ function installers(values: unknown[], version: string, { platform, arch }: Loca
   return assets;
 }
 
-export async function checkRelease(
+// Concurrent checks share a single fetch. Pick the summary only when serving a particular request.
+export async function loadRelease(
   request: typeof fetch,
   local: LocalVersion,
   signal: AbortSignal,
-): Promise<UpdateStatus> {
+) {
   const response = await fetchPublic(request, api, signal, 'application/vnd.github+json');
   const release = releaseSchema.parse(await json(responseBytes(response, signal, 512 * 1024)));
   const latestVersion = release.tag_name;
   const updateAvailable = newer(latestVersion, local.currentVersion);
-  return {
+  const notes = summaries(release.body ?? '');
+  const status = {
     ...local,
     latestVersion,
     updateAvailable,
     checkedAt: new Date().toISOString(),
     githubReleaseUrl: releases + '/tag/v' + latestVersion,
-    summary: summary(release.body ?? ''),
     assets: updateAvailable ? installers(release.assets, latestVersion, local) : [],
   };
+  return (): UpdateStatus => ({ ...status, summary: uiText(notes.zh, notes.en) });
+}
+
+export async function checkRelease(request: typeof fetch, local: LocalVersion, signal: AbortSignal): Promise<UpdateStatus> {
+  const current = await loadRelease(request, local, signal);
+  return current();
 }

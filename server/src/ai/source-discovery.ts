@@ -1,16 +1,20 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { uiText } from '../languages.js';
+import { studyText, type Language, type StudyLanguages } from '../shared/language.js';
 import type { BookReferenceAnchor, DiscoveredSourceCandidate, DiscoverSourcesResponse } from '../types.js';
 import type { AIProviderManager } from './provider.js';
 import type { SupplementalSearch } from './web-search.js';
 import { sourceTitle } from './source-name.js';
-import { parseReferenceAnchors } from './reference-anchors.js';
+import { authorityText, parseReferenceAnchors } from './reference-anchors.js';
+import { studyLanguageInstructions } from './language.js';
 import { cleanExtractedText, decodeHtmlEntities, expandBilingualQuery, fetchWebSource, MAX_AUTO_SOURCES_PER_BOOK } from './source-context.js';
 
 type Authority = Pick<DiscoveredSourceCandidate, 'provenance' | 'authorityLabel' | 'domain'>;
 type Hint = { url: string; titleHint?: string };
 type DiscoveryParams = {
   title: string;
+  explanationLanguage?: Language;
   preferredReference?: string;
   aiProvider?: Pick<AIProviderManager, 'streamText'>;
   fetchImpl?: typeof fetch;
@@ -55,49 +59,116 @@ export function classifyAuthorityUrl(rawUrl: string): Authority | null {
 type CuratedEntry = {
   pattern: RegExp;
   url: string;
-  anchor?: BookReferenceAnchor;
+  anchor?: Omit<BookReferenceAnchor, 'name' | 'role'> & {
+    name: [zh: string, en: string];
+    role: [zh: string, en: string];
+  };
 };
 
 const CURATED: CuratedEntry[] = [
   {
     pattern: /godot|gdscript/i,
     url: 'https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/index.html',
-    anchor: { name: 'Godot 4 官方文档（GDScript & 场景树）', kind: 'docs', role: '以 Godot 4 稳定版语法、节点生命周期与信号规范为准', confidence: 'high', url: 'https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/index.html' },
+    anchor: {
+      name: ['Godot 4 官方文档（GDScript & 场景树）', 'Godot 4 documentation (GDScript and the scene tree)'],
+      kind: 'docs',
+      role: [
+        '以 Godot 4 稳定版语法、节点生命周期与信号规范为准',
+        'Use the stable Godot 4 documentation for syntax, node lifecycles, and signals.',
+      ],
+      confidence: 'high', url: 'https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/index.html',
+    },
   },
   {
     pattern: /\bpython\b/i,
     url: 'https://docs.python.org/3/tutorial/',
-    anchor: { name: 'Python 3 官方教程与文档', kind: 'docs', role: '对齐现代 Python 3 核心语法、数据模型与标准库边界', confidence: 'high', url: 'https://docs.python.org/3/tutorial/' },
+    anchor: {
+      name: ['Python 3 官方教程与文档', 'Python 3 tutorial and documentation'],
+      kind: 'docs',
+      role: [
+        '对齐现代 Python 3 核心语法、数据模型与标准库边界',
+        'Cover modern Python 3 syntax, the data model, and the scope of the standard library.',
+      ],
+      confidence: 'high', url: 'https://docs.python.org/3/tutorial/',
+    },
   },
   {
     pattern: /\brust\b|所有权与借用/i,
     url: 'https://doc.rust-lang.org/book/',
-    anchor: { name: 'The Rust Programming Language（官方 Rust Book）', kind: 'textbook', role: '按所有权、借用、生命周期到泛型特征的官方学习顺序编排', confidence: 'high', url: 'https://doc.rust-lang.org/book/' },
+    anchor: {
+      name: ['The Rust Programming Language（官方 Rust Book）', 'The Rust Programming Language (the official Rust Book)'],
+      kind: 'textbook',
+      role: [
+        '按所有权、借用、生命周期到泛型特征的官方学习顺序编排',
+        'Follow the book’s progression from ownership, borrowing, and lifetimes to generics and traits.',
+      ],
+      confidence: 'high', url: 'https://doc.rust-lang.org/book/',
+    },
   },
   {
     pattern: /\btypescript\b/i,
     url: 'https://www.typescriptlang.org/docs/handbook/intro.html',
-    anchor: { name: 'TypeScript 官方 Handbook', kind: 'docs', role: '对齐类型收窄、泛型与结构化类型系统的官方主线', confidence: 'high', url: 'https://www.typescriptlang.org/docs/handbook/intro.html' },
+    anchor: {
+      name: ['TypeScript 官方 Handbook', 'The TypeScript Handbook'],
+      kind: 'docs',
+      role: [
+        '对齐类型收窄、泛型与结构化类型系统的官方主线',
+        'Follow the official guide to narrowing, generics, and structural typing.',
+      ],
+      confidence: 'high', url: 'https://www.typescriptlang.org/docs/handbook/intro.html',
+    },
   },
   {
     pattern: /javascript|\bmdn\b/i,
     url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide',
-    anchor: { name: 'MDN JavaScript 指南', kind: 'docs', role: '对齐现代 ECMAScript 核心机制、异步与原型链', confidence: 'high', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide' },
+    anchor: {
+      name: ['MDN JavaScript 指南', 'MDN JavaScript Guide'],
+      kind: 'docs',
+      role: [
+        '对齐现代 ECMAScript 核心机制、异步与原型链',
+        'Cover modern ECMAScript fundamentals, asynchronous programming, and the prototype chain.',
+      ],
+      confidence: 'high', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide',
+    },
   },
   {
     pattern: /\breact\b/i,
     url: 'https://react.dev/learn',
-    anchor: { name: 'React 官方文档（react.dev）', kind: 'docs', role: '按组件心智模型、状态管理与 Effect 边界编排', confidence: 'high', url: 'https://react.dev/learn' },
+    anchor: {
+      name: ['React 官方文档（react.dev）', 'React documentation (react.dev)'],
+      kind: 'docs',
+      role: [
+        '按组件心智模型、状态管理与 Effect 边界编排',
+        'Build a mental model of components, then explore state management and when to use Effects.',
+      ],
+      confidence: 'high', url: 'https://react.dev/learn',
+    },
   },
   {
     pattern: /\bvue\b/i,
     url: 'https://vuejs.org/guide/introduction.html',
-    anchor: { name: 'Vue 3 官方指南', kind: 'docs', role: '按组合式 API 与响应式原理的主线编排', confidence: 'high', url: 'https://vuejs.org/guide/introduction.html' },
+    anchor: {
+      name: ['Vue 3 官方指南', 'Vue 3 Guide'],
+      kind: 'docs',
+      role: [
+        '按组合式 API 与响应式原理的主线编排',
+        'Follow the guide’s approach to the Composition API and the principles of reactivity.',
+      ],
+      confidence: 'high', url: 'https://vuejs.org/guide/introduction.html',
+    },
   },
   {
     pattern: /c\+\+|cppreference/i,
     url: 'https://en.cppreference.com/cpp/language',
-    anchor: { name: 'cppreference & 现代 C++ 标准体系', kind: 'docs', role: '对齐现代 C++ 内存模型、RAII 与标准库规范', confidence: 'high' },
+    anchor: {
+      name: ['cppreference & 现代 C++ 标准体系', 'cppreference and modern C++ standards'],
+      kind: 'docs',
+      role: [
+        '对齐现代 C++ 内存模型、RAII 与标准库规范',
+        'Cover the modern C++ memory model, RAII, and standard library requirements.',
+      ],
+      confidence: 'high',
+    },
   },
   { pattern: /\bgolang\b|\bgo\b/i, url: 'https://go.dev/tour/' },
   { pattern: /\bsql(?:ite)?\b/i, url: 'https://sqlite.org/lang.html' },
@@ -105,56 +176,136 @@ const CURATED: CuratedEntry[] = [
   {
     pattern: /\bgit\b|版本控制/i,
     url: 'https://git-scm.com/book/en/v2',
-    anchor: { name: 'Pro Git（第 2 版）', kind: 'textbook', role: '按提交对象模型、分支合并到底层原理的顺序编排', confidence: 'high', url: 'https://git-scm.com/book/en/v2' },
+    anchor: {
+      name: ['Pro Git（第 2 版）', 'Pro Git (2nd edition)'],
+      kind: 'textbook',
+      role: [
+        '按提交对象模型、分支合并到底层原理的顺序编排',
+        'Start with commit objects, then cover branching, merging, and Git internals.',
+      ],
+      confidence: 'high', url: 'https://git-scm.com/book/en/v2',
+    },
   },
   { pattern: /docker/i, url: 'https://docs.docker.com/learn/' },
   { pattern: /kubernetes|\bk8s\b/i, url: 'https://kubernetes.io/docs/concepts/overview/' },
   {
     pattern: /linear algebra|线性代数|线代|18\.06\b/i,
     url: 'https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/',
-    anchor: { name: 'MIT 18.06 线性代数（Gilbert Strang）', kind: 'course', role: '从方程组几何直觉、四个基本子空间到特征值与 SVD 的经典主线', confidence: 'high', url: 'https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/' },
+    anchor: {
+      name: ['MIT 18.06 线性代数（Gilbert Strang）', 'MIT 18.06 Linear Algebra (Gilbert Strang)'],
+      kind: 'course',
+      role: [
+        '从方程组几何直觉、四个基本子空间到特征值与 SVD 的经典主线',
+        'Start with the geometry of linear systems and the four fundamental subspaces, then explore eigenvalues and SVD.',
+      ],
+      confidence: 'high', url: 'https://ocw.mit.edu/courses/18-06-linear-algebra-spring-2010/',
+    },
   },
   {
     pattern: /algorithms?|算法|6\.006\b/i,
     url: 'https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/',
-    anchor: { name: 'MIT 6.006 算法导论 & CLRS', kind: 'course', role: '按复杂度分析、数据结构、图论与动态规划的经典脉络编排', confidence: 'high', url: 'https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/' },
+    anchor: {
+      name: ['MIT 6.006 算法导论 & CLRS', 'MIT 6.006 Introduction to Algorithms and CLRS'],
+      kind: 'course',
+      role: [
+        '按复杂度分析、数据结构、图论与动态规划的经典脉络编排',
+        'Progress from complexity analysis and data structures to graph theory and dynamic programming.',
+      ],
+      confidence: 'high', url: 'https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/',
+    },
   },
   {
     pattern: /operating systems?|\bostep\b|操作系统/i,
     url: 'https://pages.cs.wisc.edu/~remzi/OSTEP/',
-    anchor: { name: 'Operating Systems: Three Easy Pieces（OSTEP）', kind: 'textbook', role: '按虚拟化、并发、持久化三大主干递进讲解', confidence: 'high', url: 'https://pages.cs.wisc.edu/~remzi/OSTEP/' },
+    anchor: {
+      name: ['Operating Systems: Three Easy Pieces（OSTEP）', 'Operating Systems: Three Easy Pieces (OSTEP)'],
+      kind: 'textbook',
+      role: [
+        '按虚拟化、并发、持久化三大主干递进讲解',
+        'Study virtualization, concurrency, and persistence in sequence.',
+      ],
+      confidence: 'high', url: 'https://pages.cs.wisc.edu/~remzi/OSTEP/',
+    },
   },
   {
     pattern: /操作系统|operating systems?|6\.s081\b|\bxv6\b/i,
     url: 'https://pdos.csail.mit.edu/6.S081/2021/',
-    anchor: { name: 'MIT 6.S081 操作系统工程（xv6）', kind: 'course', role: '结合内核实现视角理解页表、陷阱与文件系统', confidence: 'high', url: 'https://pdos.csail.mit.edu/6.S081/2021/' },
+    anchor: {
+      name: ['MIT 6.S081 操作系统工程（xv6）', 'MIT 6.S081 Operating System Engineering (xv6)'],
+      kind: 'course',
+      role: [
+        '结合内核实现视角理解页表、陷阱与文件系统',
+        'Use the kernel implementation to explore page tables, traps, and file systems.',
+      ],
+      confidence: 'high', url: 'https://pdos.csail.mit.edu/6.S081/2021/',
+    },
   },
   {
     pattern: /distributed systems?|分布式系统|6\.(?:824|5840)\b/i,
     url: 'https://pdos.csail.mit.edu/6.824/',
-    anchor: { name: 'MIT 6.824 / 6.5840 分布式系统', kind: 'course', role: '围绕容错、Raft 共识、分布式事务与一致性模型展开', confidence: 'high', url: 'https://pdos.csail.mit.edu/6.824/' },
+    anchor: {
+      name: ['MIT 6.824 / 6.5840 分布式系统', 'MIT 6.824 / 6.5840 Distributed Systems'],
+      kind: 'course',
+      role: [
+        '围绕容错、Raft 共识、分布式事务与一致性模型展开',
+        'Focus on fault tolerance, Raft consensus, distributed transactions, and consistency models.',
+      ],
+      confidence: 'high', url: 'https://pdos.csail.mit.edu/6.824/',
+    },
   },
   {
     pattern: /deep learning|深度学习|\bd2l\b/i,
     url: 'https://d2l.ai/',
-    anchor: { name: '《动手学深度学习》（Dive into Deep Learning）', kind: 'textbook', role: '按张量基础、反向传播、现代网络架构与注意力机制递进', confidence: 'high', url: 'https://d2l.ai/' },
+    anchor: {
+      name: ['《动手学深度学习》（Dive into Deep Learning）', 'Dive into Deep Learning'],
+      kind: 'textbook',
+      role: [
+        '按张量基础、反向传播、现代网络架构与注意力机制递进',
+        'Progress from tensors and backpropagation to modern network architectures and attention mechanisms.',
+      ],
+      confidence: 'high', url: 'https://d2l.ai/',
+    },
   },
   { pattern: /pytorch|deep learning|深度学习/i, url: 'https://docs.pytorch.org/tutorials/beginner/basics/intro.html' },
   {
     pattern: /machine learning|机器学习|cs229/i,
     url: 'https://cs229.stanford.edu/',
-    anchor: { name: 'Stanford CS229 机器学习讲义', kind: 'course', role: '从监督学习、泛化理论到无监督与强化学习的严谨主线', confidence: 'high', url: 'https://cs229.stanford.edu/' },
+    anchor: {
+      name: ['Stanford CS229 机器学习讲义', 'Stanford CS229 Machine Learning lecture notes'],
+      kind: 'course',
+      role: [
+        '从监督学习、泛化理论到无监督与强化学习的严谨主线',
+        'Start with supervised learning and generalization theory, then cover unsupervised learning and reinforcement learning.',
+      ],
+      confidence: 'high', url: 'https://cs229.stanford.edu/',
+    },
   },
   {
     pattern: /compilers?|interpreters?|编译原理|编译器|解释器/i,
     url: 'https://craftinginterpreters.com/contents.html',
-    anchor: { name: 'Crafting Interpreters（Bob Nystrom）', kind: 'textbook', role: '按词法、语法解析、语义求值到字节码虚拟机的工程主线', confidence: 'high', url: 'https://craftinginterpreters.com/contents.html' },
+    anchor: {
+      name: ['Crafting Interpreters（Bob Nystrom）', 'Crafting Interpreters (Bob Nystrom)'],
+      kind: 'textbook',
+      role: [
+        '按词法、语法解析、语义求值到字节码虚拟机的工程主线',
+        'Build an interpreter step by step, from scanning, parsing, and evaluation to a bytecode virtual machine.',
+      ],
+      confidence: 'high', url: 'https://craftinginterpreters.com/contents.html',
+    },
   },
   { pattern: /computer network|networking|计算机网络|网络协议/i, url: 'https://gaia.cs.umass.edu/kurose_ross/index.php' },
   {
     pattern: /information theory|信息论|香农/i,
     url: 'https://ocw.mit.edu/courses/6-441-information-theory-spring-2016/',
-    anchor: { name: 'MIT 6.441 信息论 & Cover-Thomas《信息论基础》', kind: 'course', role: '按熵、互信息、无损压缩到信道容量的经典体系编排', confidence: 'high', url: 'https://ocw.mit.edu/courses/6-441-information-theory-spring-2016/' },
+    anchor: {
+      name: ['MIT 6.441 信息论 & Cover-Thomas《信息论基础》', 'MIT 6.441 Information Theory and Elements of Information Theory by Cover and Thomas'],
+      kind: 'course',
+      role: [
+        '按熵、互信息、无损压缩到信道容量的经典体系编排',
+        'Progress from entropy and mutual information to lossless compression and channel capacity.',
+      ],
+      confidence: 'high', url: 'https://ocw.mit.edu/courses/6-441-information-theory-spring-2016/',
+    },
   },
   { pattern: /probability|statistics|概率|统计/i, url: 'https://seeing-theory.brown.edu/' },
   { pattern: /calculus|微积分/i, url: 'https://openstax.org/details/books/calculus-volume-1' },
@@ -166,11 +317,14 @@ export function getCuratedSourceHints(queryText: string): Hint[] {
   return CURATED.filter((entry) => entry.pattern.test(queryText)).slice(0, 3).map((entry) => ({ url: entry.url }));
 }
 
-function getCuratedFallbackAnchors(queryText: string): BookReferenceAnchor[] {
+function getCuratedFallbackAnchors(queryText: string, study: StudyLanguages): BookReferenceAnchor[] {
   const anchors: BookReferenceAnchor[] = [];
   for (const entry of CURATED) {
     if (!entry.anchor || !entry.pattern.test(queryText)) continue;
-    if (!anchors.some((a) => a.name === entry.anchor!.name)) anchors.push(entry.anchor);
+    const name = studyText(study, ...entry.anchor.name);
+    if (!anchors.some((a) => a.name === name)) {
+      anchors.push({ ...entry.anchor, name, role: studyText(study, ...entry.anchor.role) });
+    }
     if (anchors.length >= 2) break;
   }
   return anchors;
@@ -192,13 +346,15 @@ const proposalSchema = z.object({
   isAcademicOrScientific: z.boolean().catch(false),
 });
 
-async function propose(aiProvider: NonNullable<DiscoveryParams['aiProvider']>, title: string, signal: AbortSignal) {
+async function propose(aiProvider: NonNullable<DiscoveryParams['aiProvider']>, title: string, signal: AbortSignal, study: StudyLanguages) {
   const response = await aiProvider.streamText({
     signal,
     instructions: [
+      studyLanguageInstructions(study),
       '你是课程编排助手。只输出严格 JSON，格式为',
       '{"referenceAnchors":[{"name":"作品名","kind":"textbook|course|docs|paper|standard","role":"参照范围","confidence":"high|medium|low"}],"referenceNote":"","isAcademicOrScientific":false}。',
       '每个枚举字段只选一个值。列出 1 到 3 项公认的教材、课程或官方文档。新兴或小众主题缺少经典体系时返回 []，在 referenceNote 中简述原因。',
+      'name 保留作品原名。role 和 referenceNote 是给读者的讲解，保留原有参照范围。',
       '判断是否属于学术或科学主题。无需提供检索词或网址。',
     ].join('\n'),
     messages: [{ role: 'user', content: JSON.stringify({ title }) }],
@@ -251,7 +407,7 @@ async function requestApi(rawUrl: string, query: Record<string, string>, fetchIm
   const url = new URL(rawUrl);
   url.search = new URLSearchParams(query).toString();
   const response = await fetchImpl(url.href, { signal, redirect: 'error', headers: { 'User-Agent': 'StudyBook/1.0 (learning references)' } });
-  if (!response.ok) throw new Error('公开检索暂不可用');
+  if (!response.ok) throw new Error(uiText('公开检索暂不可用', 'Public search is temporarily unavailable.'));
   return response;
 }
 
@@ -396,13 +552,14 @@ async function openAlex(term: string, fetchImpl: typeof fetch, signal: AbortSign
 }
 
 const GATE = /404 not found|page not found|access denied|enable javascript|cloudflare|just a moment|sign in to continue/i;
-function preferredAnchor(name: string): BookReferenceAnchor {
+function preferredAnchor(name: string, study: StudyLanguages): BookReferenceAnchor {
   let kind: BookReferenceAnchor['kind'] = 'textbook';
   if (/课程|公开课|course|(?:MIT|CS)\s*\d/i.test(name)) kind = 'course';
   else if (/文档|手册|docs|documentation|manual/i.test(name)) kind = 'docs';
   else if (/标准|规范|\bRFC\b|standard/i.test(name)) kind = 'standard';
   else if (/论文|paper|arxiv/i.test(name)) kind = 'paper';
-  return { name, kind, role: '按读者指定的参照安排学习顺序与术语', confidence: 'high' };
+  const role = studyText(study, '按读者指定的参照安排学习顺序与术语', 'Follow your chosen reference for topic order and terminology.');
+  return { name, kind, role, confidence: 'high' };
 }
 
 const ACADEMIC = /数学|算法|物理|科学|机器学习|深度学习|概率|计算机|线性代数|信息论|人工智能|微积分|\b(?:math\w*|physics|science|cs|ai|ml|algorithms?|learning|probability|calculus|algebra)\b/i;
@@ -448,17 +605,17 @@ export async function discoverAuthoritativeSources(params: DiscoveryParams): Pro
     : Promise.resolve(true);
   verify(getCuratedSourceHints(publicQuery));
   const provider = params.aiProvider;
-  const proposal = provider ? await within(signal, 14_000, undefined, child => propose(provider, publicQuery, child)) : undefined;
+  const proposal = provider ? await within(signal, 14_000, undefined, child => propose(provider, publicQuery, child, params)) : undefined;
   // The model may suggest a reading order. Its URLs and search terms must never trigger requests.
   const anchors: BookReferenceAnchor[] = parseReferenceAnchors(proposal?.referenceAnchors) ?? [];
   const preferred = params.preferredReference?.trim();
   if (preferred) {
     const match = anchors.findIndex(anchor => anchor.name === preferred);
-    anchors.unshift(match < 0 ? preferredAnchor(preferred) : anchors.splice(match, 1)[0]!);
+    anchors.unshift(match < 0 ? preferredAnchor(preferred, params) : anchors.splice(match, 1)[0]!);
     anchors.splice(3);
   }
   if (!anchors.length && !proposal?.referenceNote) {
-    anchors.push(...getCuratedFallbackAnchors(publicQuery));
+    anchors.push(...getCuratedFallbackAnchors(publicQuery, params));
   }
   const isPaper = (hint: Hint) => classifyAuthorityUrl(hint.url)?.authorityLabel === '开放论文';
   const isAcademic = Boolean(proposal?.isAcademicOrScientific || ACADEMIC.test(publicQuery));
@@ -484,14 +641,26 @@ export async function discoverAuthoritativeSources(params: DiscoveryParams): Pro
   }
   const rank = (item: DiscoveredSourceCandidate) => item.provenance === 'auto-secondary' ? 2 : Number(item.authorityLabel === '开放论文');
   const candidates = [...unique.values()].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_AUTO_SOURCES_PER_BOOK);
-  candidates.forEach((item, i) => { item.recommended = i < 3; });
-  const notice = !(await additional)
-    ? '所选搜索服务暂不可用，已改用免密钥公开资料。请检查登录状态或搜索密钥。'
-    : !candidates.length ? '暂时未能取得可用的公开资料。仍可继续创建书本，已选的参照体系会用于编排目录。' : undefined;
+  // Selection and ranking use the original categories, regardless of the teaching language.
+  candidates.forEach((item, i) => {
+    item.recommended = i < 3;
+    item.authorityLabel = authorityText(item.authorityLabel, params);
+  });
+  const searchUnavailable = !(await additional);
+  const notice = searchUnavailable
+    ? uiText(
+        '所选搜索服务暂不可用，已改用免密钥公开资料。请检查登录状态或搜索密钥。',
+        'The selected search service is unavailable. LeafBook used public sources that require no key. Check your sign-in status or search API key.',
+      )
+    : !candidates.length ? uiText(
+        '暂时未能取得可用的公开资料。仍可继续创建书本，已选的参照体系会用于编排目录。',
+        'No usable public sources were found. You can still create the book. Your chosen references will guide the outline.',
+      ) : undefined;
   return {
     referenceAnchors: anchors,
     ...(proposal?.referenceNote ? { referenceNote: proposal.referenceNote } : {}),
     candidates,
     ...(notice ? { notice } : {}),
+    ...(searchUnavailable ? { searchUnavailable: true } : {}),
   };
 }

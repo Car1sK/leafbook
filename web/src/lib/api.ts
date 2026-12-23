@@ -38,6 +38,9 @@ import type {
 
 export type ConceptSelection = { ticket: string; sourceId: string; labels: string[] };
 
+import { t, type StudyLanguages } from './language';
+import type { LanguagePreferences } from '../../../server/src/shared/language';
+
 export class ApiError extends Error {
   readonly code: string;
   readonly retryable: boolean;
@@ -76,7 +79,7 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
         : undefined;
     throw new ApiError(
       errObj?.code ?? 'request_failed',
-      errObj?.message ?? `请求失败（状态码 ${response.status}）`,
+      errObj?.message ?? t(`请求失败（状态码 ${response.status}）`, `Request failed (status ${response.status}).`),
       response.status,
       Boolean(errObj?.retryable),
     );
@@ -102,7 +105,7 @@ async function consumeSse(
 
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
   if (!response.ok) {
-    let message = `请求失败（状态码 ${response.status}）`;
+    let message = t(`请求失败（状态码 ${response.status}）`, `Request failed (status ${response.status}).`);
     let code = 'request_failed';
     let retryable = false;
     try {
@@ -120,7 +123,7 @@ async function consumeSse(
   if (contentType.includes('application/json')) {
     const json = (await response.json()) as { chapter?: Book['chapters'][number]; node?: KnowledgeNode };
     if (!json.node?.content?.trim() || json.node.status !== 'ready' || !json.chapter) {
-      throw new ApiError('invalid_stream', '没有收到完整正文，请重试。', response.status, true);
+      throw new ApiError('invalid_stream', t('没有收到完整正文，请重试。', 'The answer is incomplete. Try again.'), response.status, true);
     }
     onEvent({
       type: 'done',
@@ -135,7 +138,7 @@ async function consumeSse(
   }
 
   if (!response.body) {
-    throw new ApiError('invalid_stream', '服务端未返回有效的数据流。', response.status, true);
+    throw new ApiError('invalid_stream', t('服务端未返回有效的数据流。', 'No response stream was received. Try again.'), response.status, true);
   }
 
   const reader = response.body.getReader();
@@ -158,12 +161,12 @@ async function consumeSse(
     try {
       event = JSON.parse(payload) as StreamSseEvent;
     } catch {
-      throw new ApiError('invalid_stream', '生成数据不完整，请重试。', response.status, true);
+      throw new ApiError('invalid_stream', t('生成数据不完整，请重试。', 'The model returned incomplete data. Try again.'), response.status, true);
     }
     if (event.type === 'done') {
       const answer = event.turnId ? event.node?.turns?.find(t => t.id === event.turnId) : event.node;
       if (!answer?.content?.trim() || answer.status !== 'ready') {
-        throw new ApiError('invalid_stream', '没有收到完整正文，请重试。', response.status, true);
+        throw new ApiError('invalid_stream', t('没有收到完整正文，请重试。', 'The answer is incomplete. Try again.'), response.status, true);
       }
     }
     finished = event.type === 'done' || event.type === 'error';
@@ -188,7 +191,7 @@ async function consumeSse(
     }
     buffer += decoder.decode();
     if (buffer.trim()) dispatchBlock(buffer);
-    if (!finished) throw new ApiError('stream_interrupted', '生成连接意外断开，请重试。', response.status, true);
+    if (!finished) throw new ApiError('stream_interrupted', t('生成连接意外断开，请重试。', 'The connection was interrupted. Try again.'), response.status, true);
   } finally {
     reader.releaseLock();
     if (!finished && previewNodeId) onEvent({ type: 'interrupted', nodeId: previewNodeId });
@@ -208,6 +211,13 @@ function nodeUrl(bookId: string, chapterId: string, nodeId: string) {
 }
 
 export const api = {
+  getLanguages: () => requestJson<LanguagePreferences>('/api/settings/language'),
+  setLanguages: (prefs: Omit<LanguagePreferences, 'systemLanguage'>) =>
+    requestJson<LanguagePreferences>('/api/settings/language', { method: 'PATCH', body: JSON.stringify(prefs) }),
+  setBookLanguages: (id: string, study: StudyLanguages) =>
+    requestJson<StudyLanguages & {updatedAt: string}>(`/api/books/${encodeURIComponent(id)}/languages`,
+      { method: 'PATCH', body: JSON.stringify(study) }),
+
   getSettings: () => requestJson<PublicSettingsResponse>('/api/settings'),
   getSearchConfig: () => requestJson<SearchConfig>('/api/settings/search'),
   updateSearch: (provider: SearchProvider, apiKey?: string) =>
@@ -293,7 +303,7 @@ export const api = {
 
   getBook: (bookId: string) => requestJson<{ book: Book }>(`/api/books/${encodeURIComponent(bookId)}`),
 
-  createManualBook: (input: {
+  createManualBook: (input: StudyLanguages & {
     title: string;
     background?: string;
     goal?: string;
@@ -318,7 +328,7 @@ export const api = {
     }),
 
   discoverSources: (
-    input: { title: string; preferredReference?: string },
+    input: StudyLanguages & { title: string; preferredReference?: string },
     signal?: AbortSignal,
   ) =>
     requestJson<DiscoverSourcesResponse>('/api/books/discover-sources', {
@@ -328,7 +338,7 @@ export const api = {
     }),
 
   generateDiagnosticQuestions: (
-    input: { title: string; background?: string; goal?: string; bookId?: string },
+    input: StudyLanguages & { title: string; background?: string; goal?: string; bookId?: string },
     signal?: AbortSignal,
   ) =>
     requestJson<{ questions: DiagnosticQuestion[]; modelUsed: string; providerUsed: ProviderMode }>(
@@ -341,7 +351,7 @@ export const api = {
     ),
 
   generateOutline: (
-    input: {
+    input: StudyLanguages & {
       title: string;
       background?: string;
       goal?: string;

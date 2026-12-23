@@ -91,6 +91,7 @@ for (const required of [
   'server/vitest.config.ts',
   'web/src/components/LoginSetup.tsx',
   'examples/bounds/study-book.json',
+  'examples/bounds/study-book.en.json',
   'examples/bounds/scope.pdf',
   'examples/bounds/practice.pdf',
   'docs/media/folio.png',

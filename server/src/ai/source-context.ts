@@ -3,7 +3,7 @@ import { buildChunksForSource, spreadIndexes } from './source-chunks.js';
 import { extractPdfTextWithMeta } from './pdf-parser.js';
 import { parseDocument } from './document-parser.js';
 import { MAX_HTML_BYTES } from './html-parser.js';
-import { sourceLabel } from './source-text.js';
+import { SourceError, sourceLabel, sourceLimitError } from './source-text.js';
 import { passageText } from '../shared/page-text.js';
 import { searchTerms } from '../shared/search-terms.js';
 import { aborted } from 'node:util';
@@ -23,8 +23,8 @@ export const SOURCE_PRIORITY = { user: 1.35, 'auto-primary': 1, 'auto-secondary'
 
 export function assertSourceCapacity(sources: readonly { provenance?: string }[]): void {
   const userCount = sources.filter(s => !s.provenance || s.provenance === 'user').length;
-  if (userCount > MAX_SOURCES_PER_BOOK) throw new Error(`每本书最多放 ${MAX_SOURCES_PER_BOOK} 份用户资料，请减少后再试。`);
-  if (sources.length - userCount > MAX_AUTO_SOURCES_PER_BOOK) throw new Error(`每本书最多放 ${MAX_AUTO_SOURCES_PER_BOOK} 份自动资料，请减少后再试。`);
+  if (userCount > MAX_SOURCES_PER_BOOK) throw sourceLimitError(MAX_SOURCES_PER_BOOK, true);
+  if (sources.length - userCount > MAX_AUTO_SOURCES_PER_BOOK) throw sourceLimitError(MAX_AUTO_SOURCES_PER_BOOK, false);
 }
 
 export const DEFAULT_SOURCE_CONTEXT_BUDGET = 10_000;
@@ -70,10 +70,11 @@ export async function extractPdfText(buffer: Buffer): Promise<string> {
 }
 
 async function readResponseWithLimit(response: Response, maxBytes: number): Promise<ArrayBuffer> {
+  const limit = Math.round(maxBytes / 1024 / 1024);
   const reader = response.body?.getReader();
   if (!reader) {
     const ab = await response.arrayBuffer();
-    if (ab.byteLength > maxBytes) throw new Error(`目标资料体积超过 ${Math.round(maxBytes / 1024 / 1024)}MB 限制。`);
+    if (ab.byteLength > maxBytes) throw new SourceError(`目标资料体积超过 ${limit}MB 限制。`, `This source exceeds the ${limit} MB limit.`);
     return ab;
   }
   const chunks: Uint8Array[] = [];
@@ -85,7 +86,7 @@ async function readResponseWithLimit(response: Response, maxBytes: number): Prom
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new Error(`目标网页或文档体积超过 ${Math.round(maxBytes / 1024 / 1024)}MB 限制。`);
+      throw new SourceError(`目标网页或文档体积超过 ${limit}MB 限制。`, `This page or document exceeds the ${limit} MB limit.`);
     }
     chunks.push(value);
   }
@@ -103,7 +104,7 @@ async function downloadWebSource(rawUrl: string, signal: AbortSignal, acceptUrl?
   let url = parseWebUrl(rawUrl);
   for (let hop = 0; ; hop++) {
     signal.throwIfAborted();
-    if (acceptUrl && !acceptUrl(url.href)) throw new Error('此地址不在允许的资料来源范围内。');
+    if (acceptUrl && !acceptUrl(url.href)) throw new SourceError('此地址不在允许的资料来源范围内。', 'This URL is outside the list of allowed sources.');
     // 系统解析接口不接收 signal，取消后即使解析稍后完成也不能继续连接。
     const lookup = await Promise.race([resolvePublicUrl(url), aborted(signal, url)]);
     if (signal.aborted || !lookup) throw signal.reason;
@@ -117,8 +118,6 @@ async function downloadWebSource(rawUrl: string, signal: AbortSignal, acceptUrl?
           'User-Agent': 'StudyBook/1.0 (Personal Learning Reference Fetcher)',
           Accept: 'text/html,text/markdown,text/plain,application/pdf;q=0.9,*/*;q=0.5',
         },
-      }).catch(() => {
-        throw new Error('无法连接目标网页，请检查网址、网络或代理设置。');
       });
       if (response.ok) {
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
@@ -130,12 +129,13 @@ async function downloadWebSource(rawUrl: string, signal: AbortSignal, acceptUrl?
 
       await response.body?.cancel();
       if (![301, 302, 303, 307, 308].includes(response.status)) {
-        throw new Error(`抓取网页失败（HTTP ${response.status}），如果页面需要登录或有反爬限制，可以直接复制正文后粘贴。`);
+        throw new SourceError(`抓取网页失败（HTTP ${response.status}），如果页面需要登录或有反爬限制，可以直接复制正文后粘贴。`,
+          `Could not download the page (HTTP ${response.status}). If it requires a login or blocks automated access, copy and paste the text instead.`);
       }
-      if (hop >= 3) throw new Error('网页跳转次数过多，请使用最终页面的链接。');
+      if (hop >= 3) throw new SourceError('网页跳转次数过多，请使用最终页面的链接。', 'Too many redirects. Use the link to the final page.');
       const location = response.headers.get('location')?.trim();
       const next = location && URL.parse(location, url.href);
-      if (!next) throw new Error('网页跳转地址无效，请检查链接。');
+      if (!next) throw new SourceError('网页跳转地址无效，请检查链接。', 'The redirect URL is invalid. Check the link.');
       url = next;
     } finally {
       await dispatcher.destroy();
@@ -171,20 +171,26 @@ export async function fetchWebSource(
       content = parsed.content;
     }
 
-    if (signal?.aborted) throw new Error('已取消抓取网页。');
+    if (signal?.aborted) throw new SourceError('已取消抓取网页。', 'Page download canceled.');
     if (content.length < 20) {
-      throw new Error('该网页未能提取出有效正文（可能是纯前端动态渲染或需要登录），建议直接复制正文后粘贴。');
+      throw new SourceError('该网页未能提取出有效正文（可能是纯前端动态渲染或需要登录），建议直接复制正文后粘贴。',
+        'Could not extract enough text. The page may load dynamically or require a login. Copy and paste the text instead.');
     }
 
     const fallbackTitle = extractedTitle || currentUrl.hostname + (currentUrl.pathname !== '/' ? currentUrl.pathname.slice(0, 40) : '');
     const title = sourceTitle(customTitle?.trim() || fallbackTitle, currentUrl.hostname);
     return { title, content, origin: currentUrl.toString(), meta, ...(meta.pageCount ? { pageCount: meta.pageCount } : {}) };
   } catch (error) {
-    if (signal?.aborted) throw new Error('已取消抓取网页。');
+    if (signal?.aborted) throw new SourceError('已取消抓取网页。', 'Page download canceled.');
     if (downloading && timeout.aborted) {
-      throw new Error('抓取网页超时（15 秒），请检查网络或改用粘贴文本。');
+      throw new SourceError('抓取网页超时（15 秒），请检查网络或改用粘贴文本。',
+        'The page download timed out after 15 seconds. Check your connection or paste the text instead.');
     }
-    throw error;
+    if (error instanceof SourceError) throw error;
+    // Fetch and response stream errors may include private URLs or proxy credentials.
+    if (downloading) throw new SourceError('无法连接目标网页，请检查网址、网络或代理设置。',
+      'Could not connect to the page. Check the URL, your network connection or your proxy settings.');
+    throw new SourceError('网页解析失败，请复制正文后粘贴。', 'Could not read the page. Copy and paste the text instead.');
   }
 }
 

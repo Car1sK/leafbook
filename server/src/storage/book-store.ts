@@ -14,8 +14,8 @@ import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO
 import { filterReferences } from '../ai/source-text.js';
 import { buildChunksForSource } from '../ai/source-chunks.js';
 import { withFigureContext } from '../ai/figure-context.js';
-import { languageOf, type Language, type StudyLanguages } from '../shared/language.js';
-import { studyLanguagesSchema } from '../languages.js';
+import { languageOf, studyText, type Language, type StudyLanguages } from '../shared/language.js';
+import { MissingItemError, studyLanguagesSchema, uiText } from '../languages.js';
 import { SourceLanguages } from './source-languages.js';
 import { relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
@@ -58,7 +58,7 @@ import { explicitDocumentRequest, explicitSelection, numberedRecall, repairTrunc
 import { SemanticIndex } from './semantic-index.js';
 import type { Encoder } from '../ai/semantic-encoder.js';
 import { ReviewEngine } from './review-engine.js';
-import { archiveAnswer, getAnswer, recoverTurns, switchAnswer, type VersionChange } from './answers.js';
+import { archiveAnswer, getAnswer, interruptedMessages, recoverTurns, switchAnswer, type VersionChange } from './answers.js';
 import { groundReview, selectReviewEvidence } from '../ai/review-evidence.js';
 import { prepareReviewChapter, studyOutline } from '../ai/review-plan.js';
 import type { ReviewGuide } from '../types.js';
@@ -125,9 +125,13 @@ function retainReviewSources(guide: ReviewGuide, refs: string[]) {
   }
 }
 
+function deletionError(zh: string, en: string, kind?: 'missing') {
+  return kind === 'missing' ? new MissingItemError(zh, en) : new Error(uiText(zh, en));
+}
+
 function assertBookId(bookId: string): void {
   if (!BOOK_ID_RE.test(bookId)) {
-    throw new Error('无效的书本 ID。');
+    throw new Error(uiText('无效的书本 ID。', 'Invalid book ID.'));
   }
 }
 
@@ -145,14 +149,14 @@ function recoverInterruptedBookInPlace(book: Book): boolean {
   for (const chapter of book.chapters) {
     if (chapter.status === 'generating') {
       chapter.status = 'error';
-      chapter.errorMessage = '上次生成未完成（服务已重启），可点击重试继续。';
+      chapter.errorMessage = studyText(book, ...interruptedMessages.chapter);
       changed = true;
     }
     for (const node of Object.values(chapter.nodes)) {
-      if (recoverTurns(node.turns)) changed = true;
+      if (recoverTurns(node.turns, book)) changed = true;
       if (node.status === 'streaming') {
         node.status = 'error';
-        node.errorMessage = '上次生成未完成（服务已重启），已保留已生成的片段，可点击重试。';
+        node.errorMessage = studyText(book, ...interruptedMessages.node);
         changed = true;
       }
       if (node.generationToken !== undefined) {
@@ -164,18 +168,19 @@ function recoverInterruptedBookInPlace(book: Book): boolean {
   return changed;
 }
 
-function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality): string {
-  return exportLessonPlots(exportQuizzes(markdown, quality?.quizzes)).replace(/```(reveal|think)\s*\n([\s\S]*?)```/gi, (full, _kind: string, rawBody: string) => {
+function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality, study?: StudyLanguages): string {
+  const quizzes = exportQuizzes(markdown, quality?.quizzes, study);
+  return exportLessonPlots(quizzes, study).replace(/```(reveal|think)\s*\n([\s\S]*?)```/gi, (full, _kind: string, rawBody: string) => {
     try {
       const parsed = JSON.parse(rawBody.trim()) as Record<string, unknown>;
       const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
       const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
       const answer = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
       if (title && answer) {
-        const out = [`> **思考与揭晓**：${title}`];
+        const out = [studyText(study, '> **思考与揭晓**：', '> **Think it through**: ') + title];
         if (prompt) out.push(`> ${prompt.replace(/\n/g, '\n> ')}`);
         out.push('>');
-        out.push(`> **解析**：${answer.replace(/\n/g, '\n> ')}`);
+        out.push(studyText(study, '> **解析**：', '> **Explanation**: ') + answer.replace(/\n/g, '\n> '));
         return out.join('\n');
       }
     } catch {
@@ -185,14 +190,17 @@ function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality): 
   });
 }
 
-export function stripTermMarkers(markdown: string, quality?: AnswerQuality): string {
+export function stripTermMarkers(markdown: string, quality?: AnswerQuality, study?: StudyLanguages): string {
   // Match quiz checks before stripping term markers from the displayed text.
-  const segments = formatStudyBlocksForExport(markdown, quality).split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  const segments = formatStudyBlocksForExport(markdown, quality, study).split(/(```[\s\S]*?```|`[^`\n]+`)/g);
   const cleaned = segments
     .map((segment, idx) => (idx % 2 === 1 ? segment : segment.replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1')))
     .join('');
   const notes = quality?.review?.filter(n => n.status !== 'clear' && n.status !== 'corrected' && n.status !== 'deduction') ?? [];
-  return [cleaned, ...notes.map(n => '> **待核对** ' + n.name + ' · ' + (n.reason ?? '未完成核验'))].join('\n\n');
+  return [cleaned, ...notes.map(n =>
+    studyText(study, '> **待核对** ', '> **Needs review** ') + n.name + ' · ' +
+    (n.reason ?? studyText(study, '未完成核验', 'Verification incomplete')),
+  )].join('\n\n');
 }
 
 /** 旧版单纯书本序列化。含学习记录的下载使用 BookStore.exportBackup。 */
@@ -202,7 +210,15 @@ export function exportBookJson(book: Book): string {
   return JSON.stringify(copy, null, 2) + '\n';
 }
 
+// Automatic source categories are also used for ranking. Localize only their display labels.
+const englishCategories = new Map([
+  ['开源教材', 'Open textbook'], ['开放论文', 'Open-access paper'], ['名校公开课', 'Open courseware'],
+  ['官方文档', 'Official documentation'], ['公开文档', 'Public documentation'],
+  ['公开一手资料', 'Public primary source'], ['百科参考', 'Encyclopedia'],
+]);
+
 export function exportBookMarkdown(book: Book): string {
+  const text = (zh: string, en: string) => studyText(book, zh, en);
   const lines: string[] = [];
   lines.push(`# ${book.title}`);
   lines.push('');
@@ -211,43 +227,60 @@ export function exportBookMarkdown(book: Book): string {
     lines.push('');
   }
   if (book.background || book.goal) {
-    if (book.background) lines.push(`- **当前基础**：${book.background}`);
-    if (book.goal) lines.push(`- **学习侧重**：${book.goal}`);
+    if (book.background) lines.push(text('- **当前基础**：', '- **Background**: ') + book.background);
+    if (book.goal) lines.push(text('- **学习侧重**：', '- **Study focus**: ') + book.goal);
     lines.push('');
   }
   if (book.referenceAnchors?.length) {
-    lines.push('## 参照体系', '');
+    lines.push(text('## 参照体系', '## Reference frameworks'), '');
     for (const anchor of book.referenceAnchors) {
-      lines.push(`- **${sharedLabel(anchor.name)}** · ${sharedLabel(anchor.role)}`);
+      lines.push(`- **${sharedLabel(anchor.name, book)}** · ${sharedLabel(anchor.role, book)}`);
     }
-    lines.push('', '> 以上为本书目录与脉络编排参照的经典体系（未挂载对应原件时不虚构页码与逐字引文）。', '');
+    lines.push('', text(
+      '> 以上为本书目录与脉络编排参照的经典体系（未挂载对应原件时不虚构页码与逐字引文）。',
+      '> These works guided the structure of this book. Page numbers and direct quotations are included only when the originals are attached.',
+    ), '');
   }
   if (book.sources && book.sources.length > 0) {
-    lines.push('## 参考资料');
+    lines.push(text('## 参考资料', '## Sources'));
     lines.push('');
     for (const src of book.sources) {
       const origin = sharedOrigin(src);
-      const originSuffix = origin ? `（${origin}）` : '';
-      const label = src.provenance && src.provenance !== 'user' ? `[${sharedLabel(sourceLabel(src.provenance, src.meta?.authorityLabel))}] ` : '';
-      lines.push(`- ${label}**${sharedLabel(src.title)}**${originSuffix} · ${src.charCount} 字`);
+      const originSuffix = origin ? text(`（${origin}）`, ` (${origin})`) : '';
+      let label = '';
+      if (src.provenance && src.provenance !== 'user') {
+        const category = src.meta?.authorityLabel || (src.provenance === 'auto-primary' ? '公开一手资料' : '百科参考');
+        const description = text(sourceLabel(src.provenance, category), 'Automatically checked · ' + (englishCategories.get(category) ?? category));
+        label = `[${sharedLabel(description, book)}] `;
+      }
+      const unit = text('字', src.charCount === 1 ? 'character' : 'characters');
+      lines.push(`- ${label}**${sharedLabel(src.title, book)}**${originSuffix} · ${src.charCount} ${unit}`);
     }
     lines.push('');
   }
 
-  lines.push('## 目录');
+  lines.push(text('## 目录', '## Contents'));
   lines.push('');
   for (const chapter of book.chapters) {
     const followupCount = Object.values(chapter.nodes).reduce((count, node) =>
       count + (getNodeRole(node) === 'leaf' || node.question ? 1 : 0) + (node.turns?.length ?? 0), 0);
-    const badge = chapter.status === 'ready' ? `已生成，${followupCount} 条追问` : chapter.status === 'error' ? '生成中断' : '未生成';
-    lines.push(`${chapter.index}. **${chapter.title}**（${badge}）— ${chapter.summary}`);
+    const badge = chapter.status === 'ready'
+      ? text(`已生成，${followupCount} 条追问`, `Ready, ${followupCount} follow-up${followupCount === 1 ? '' : 's'}`)
+      : chapter.status === 'error' ? text('生成中断', 'Generation interrupted') : text('未生成', 'Not generated yet');
+    lines.push(`${chapter.index}. **${chapter.title}**${text(`（${badge}）`, ` (${badge}) `)}— ${chapter.summary}`);
   }
   lines.push('');
 
-  const renderTurns = (node: KnowledgeNode) => {
+  const renderDiscussion = (node: KnowledgeNode) => {
     for (const turn of node.turns ?? []) {
-      lines.push('**追问**　' + turn.question, '', stripTermMarkers(turn.content || '_（暂未收到回答）_', turn.quality), '');
-      if (turn.status !== 'ready') lines.push('_本轮尚未完成。_', '');
+      lines.push(text('**追问**　', '**Follow-up**: ') + turn.question, '',
+        stripTermMarkers(turn.content || text('_（暂未收到回答）_', '_No answer yet._'), turn.quality, book), '');
+      if (turn.status !== 'ready') lines.push(text('_本轮尚未完成。_', '_This follow-up is incomplete._'), '');
+    }
+    if (node.feynman) {
+      const result = node.feynman.passed ? text('已通过', 'Passed') : text('待完善', 'Needs work');
+      lines.push(text(`> **我的复述**（${result}）：`, `> **In my own words** (${result}): `) + node.feynman.userExplanation);
+      lines.push(text('> **AI 点评**：', '> **AI feedback**: ') + node.feynman.feedback, '');
     }
   };
 
@@ -256,26 +289,21 @@ export function exportBookMarkdown(book: Book): string {
     if (!node) return;
     const headingLevel = Math.min(6, depth + 3);
     const prefix = '#'.repeat(headingLevel);
-    const masteryTag = node.mastery === 'mastered' ? ' [已掌握]' : '';
-    const leafKindLabel = node.branchStyle === 'divergent' ? '发散探索' : '子对话深挖';
-    lines.push(`${prefix} ${leafKindLabel}：${node.title}${masteryTag}`);
+    const masteryTag = node.mastery === 'mastered' ? text(' [已掌握]', ' [Mastered]') : '';
+    const leafKindLabel = node.branchStyle === 'divergent' ? text('发散探索：', 'Explore further: ') : text('子对话深挖：', 'A closer look: ');
+    lines.push(`${prefix} ${leafKindLabel}${node.title}${masteryTag}`);
     lines.push('');
     if (node.anchor?.quote) {
-      lines.push(`> 摘录：「${node.anchor.quote}」`);
+      lines.push(text(`> 摘录：「${node.anchor.quote}」`, `> Excerpt: “${node.anchor.quote}”`));
       lines.push('');
     }
     if (node.question) {
-      lines.push(`**问题**：${node.question}`);
+      lines.push(text('**问题**：', '**Question**: ') + node.question);
       lines.push('');
     }
-    lines.push(stripTermMarkers(node.content || '_（暂无内容）_', node.quality));
+    lines.push(stripTermMarkers(node.content || text('_（暂无内容）_', '_No content yet._'), node.quality, book));
     lines.push('');
-    renderTurns(node);
-    if (node.feynman) {
-      lines.push(`> **我的复述**（${node.feynman.passed ? '已通过' : '待完善'}）：${node.feynman.userExplanation}`);
-      lines.push(`> **AI 点评**：${node.feynman.feedback}`);
-      lines.push('');
-    }
+    renderDiscussion(node);
     for (const childId of node.childrenIds) {
       renderLeafCluster(chapter, childId, depth + 1);
     }
@@ -284,13 +312,13 @@ export function exportBookMarkdown(book: Book): string {
   for (const chapter of book.chapters) {
     lines.push('---');
     lines.push('');
-    lines.push(`## 第 ${chapter.index} 章：${chapter.title}`);
+    lines.push(text(`## 第 ${chapter.index} 章：`, `## Chapter ${chapter.index}: `) + chapter.title);
     lines.push('');
     const rootNode = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
     if (!rootNode) {
       lines.push(`_${chapter.summary}_`);
       lines.push('');
-      lines.push('_（本章尚未生成讲解）_');
+      lines.push(text('_（本章尚未生成讲解）_', '_The explanation for this chapter has not been generated yet._'));
       lines.push('');
       continue;
     }
@@ -305,14 +333,9 @@ export function exportBookMarkdown(book: Book): string {
         lines.push(`### ${labelPrefix} · ${trunk.question || trunk.title}`);
         lines.push('');
       }
-      lines.push(stripTermMarkers(trunk.content, trunk.quality));
+      lines.push(stripTermMarkers(trunk.content, trunk.quality, book));
       lines.push('');
-      renderTurns(trunk);
-      if (trunk.feynman) {
-        lines.push(`> **我的复述**（${trunk.feynman.passed ? '已通过' : '待完善'}）：${trunk.feynman.userExplanation}`);
-        lines.push(`> **AI 点评**：${trunk.feynman.feedback}`);
-        lines.push('');
-      }
+      renderDiscussion(trunk);
 
       const leafIds = trunk.childrenIds.filter((cid) => {
         const child = chapter.nodes[cid];
@@ -423,7 +446,9 @@ export class BookStore {
     this.#refreshFigureIndexes();
     this.expireDrafts();
     this.#draftCleanup = setInterval(() => {
-      try { this.expireDrafts(); } catch { console.warn('临时资料清理未完成，将在下一轮重试。'); }
+      try { this.expireDrafts(); } catch {
+        console.warn(uiText('临时资料清理未完成，将在下一轮重试。', 'Temporary source cleanup was incomplete. LeafBook will try again at the next scheduled cleanup.'));
+      }
     }, 60 * 60_000);
     this.#draftCleanup.unref();
     this.#recoverInterruptedRows();
@@ -470,26 +495,32 @@ export class BookStore {
       .prepare(
         `UPDATE chapters
          SET status = 'error',
-             error_message = COALESCE(error_message, '上次生成未完成（服务已重启），可点击重试继续。'),
+             error_message = COALESCE(error_message,
+               CASE WHEN (SELECT explanation_language FROM books WHERE id = chapters.book_id) IS NOT 'en' THEN ? ELSE ? END),
              updated_at = ?
          WHERE status = 'generating'`,
       )
-      .run(now);
+      .run(...interruptedMessages.chapter, now);
+    const interrupted = this.#db.prepare(`SELECT n.rowid, n.turns_json, b.explanation_language
+      FROM nodes n JOIN books b ON b.id = n.book_id
+      WHERE n.turns_json IS NOT NULL AND n.generation_token IS NOT NULL`).all();
+    for (const row of interrupted) {
+      const turns = JSON.parse(String(row.turns_json));
+      if (recoverTurns(turns, { explanationLanguage: row.explanation_language === 'en' ? 'en' : 'zh-CN' })) {
+        this.#db.prepare('UPDATE nodes SET turns_json=? WHERE rowid=?').run(JSON.stringify(turns), row.rowid!);
+      }
+    }
     this.#db
       .prepare(
         `UPDATE nodes
          SET status = 'error',
-             error_message = COALESCE(error_message, '上次生成未完成（服务已重启），已保留已生成的片段，可点击重试。'),
+             error_message = COALESCE(error_message,
+               CASE WHEN (SELECT explanation_language FROM books WHERE id = nodes.book_id) IS NOT 'en' THEN ? ELSE ? END),
              generation_token = NULL,
              updated_at = ?
          WHERE status = 'streaming'`,
       )
-      .run(now);
-    const interrupted = this.#db.prepare('SELECT rowid, turns_json FROM nodes WHERE turns_json IS NOT NULL AND generation_token IS NOT NULL').all();
-    for (const row of interrupted) {
-      const turns = JSON.parse(String(row.turns_json));
-      if (recoverTurns(turns)) this.#db.prepare('UPDATE nodes SET turns_json=? WHERE rowid=?').run(JSON.stringify(turns),row.rowid!);
-    }
+      .run(...interruptedMessages.node, now);
     // 重写只登记生成编号，原稿和原有状态一直有效。服务重启后注销旧请求。
     this.#db.prepare('UPDATE nodes SET generation_token = NULL WHERE generation_token IS NOT NULL').run();
   }
@@ -649,7 +680,7 @@ export class BookStore {
 
   #insertSourceWithChunks(bookId: string, src: BookSource, replacing = false): void {
     if (replacing) this.#sourceChanged(bookId);
-    if (src.content === undefined) throw new Error('缺少资料原文，不能写入书库。');
+    if (src.content === undefined) throw new Error(uiText('缺少资料原文，不能写入书库。', 'Cannot save this source to the library because its text is missing.'));
     this.#db
       .prepare(
         `INSERT INTO sources (id, book_id, title, kind, origin, content, char_count, meta_json, added_at, provenance)
@@ -735,7 +766,7 @@ export class BookStore {
         this.#db.prepare('UPDATE books SET draft_expires_at=NULL WHERE id=?').run(draft.id);
       }
       if (history && this.#db.prepare('SELECT 1 FROM books WHERE id = ?').get(book.id)) {
-        throw new Error('新书编号冲突，已取消恢复，请重新导入。');
+        throw new Error(uiText('新书编号冲突，已取消恢复，请重新导入。', 'The new book ID is already in use. Restore canceled. Import the backup again.'));
       }
       this.#db
         .prepare(
@@ -773,7 +804,7 @@ export class BookStore {
       // Reconcile chapters & nodes cleanly in one atomic transaction
       writeChapterChanges(this.#db, book.id, before?.chapters ?? [], book.chapters);
       if (before) {
-        if (!isDeepStrictEqual(before.sources, book.sources)) throw new Error('请通过资料管理修改原文。');
+        if (!isDeepStrictEqual(before.sources, book.sources)) throw new Error(uiText('请通过资料管理修改原文。', 'Use the source manager to edit the source text.'));
       } else {
         for (const src of book.sources?.slice(draft?.sourceIds.length ?? 0) ?? []) {
           this.#insertSourceWithChunks(book.id, src);
@@ -1090,7 +1121,7 @@ export class BookStore {
     const revision = this.#sourceRevisions.get(book.id);
     const paperOnly = requestsQuestionsOnly(book, chapter, question);
     const checked = (answer: import('../ai/source-context.js').GroundedSourceContext) => {
-      if (revision !== this.#sourceRevisions.get(book.id)) throw new Error('资料已变化，请刷新后重试。');
+      if (revision !== this.#sourceRevisions.get(book.id)) throw new Error(uiText('资料已变化，请刷新后重试。', 'The sources have changed. Refresh and try again.'));
       if (paperOnly) return questionContext(answer, book.sources ?? [], this.#library.chunks(book.id));
       return answer;
     };
@@ -1198,9 +1229,12 @@ export class BookStore {
 
   async attachOriginalFile(bookId: string, sourceId: string, format: OriginalFormat, bytes: Buffer, confirmImages = false) {
     const previous = await this.getBookSource(bookId, sourceId);
-    if (!previous) throw new Error('找不到该资料，可能已被移除。');
+    if (!previous) throw new MissingItemError('找不到该资料，可能已被移除。', 'Source not found. It may have been removed.');
     if (uploadedDocumentFormat(previous) !== format) {
-      throw new Error('只能为已上传的 ' + format.toUpperCase() + ' 资料补选原件。');
+      throw new Error(uiText(
+        '只能为已上传的 ' + format.toUpperCase() + ' 资料补选原件。',
+        `You can only reattach the original file for an uploaded ${format.toUpperCase()} source.`,
+      ));
     }
     const parsed = format === 'pdf' ? await extractPdfTextWithMeta(bytes, previous.title, previous)
       : await extractPptxTextWithMeta(bytes, previous.title);
@@ -1209,17 +1243,20 @@ export class BookStore {
       const counts = [previous.meta?.slideCount, previous.meta?.pageCount];
       if (counts.some(count => count !== undefined && count !== parsed.slideCount) ||
           previous.content.replace(/\r\n?/g, '\n').normalize('NFC') !== parsed.content.normalize('NFC')) {
-        throw new Error('幻灯片张数、正文或讲师备注与现有资料不一致。请选择当时上传的 PPTX，已有资料和引用已保留。');
+        throw new Error(uiText(
+          '幻灯片张数、正文或讲师备注与现有资料不一致。请选择当时上传的 PPTX，已有资料和引用已保留。',
+          'The slide count, text, or speaker notes differ from the saved source. Choose the original PPTX file. Your sources and citations are unchanged.',
+        ));
       }
       if (!parsed.hasText && !confirmImages) return { confirmImageSlides: parsed.slideCount };
     }
     return this.#enqueue(bookId, async () => {
       const source = this.#library.readOne(bookId, sourceId);
       if (!source || source.content !== previous.content || uploadedDocumentFormat(source) !== format) {
-        throw new Error('资料已变化，请刷新后再补选原件。');
+        throw new Error(uiText('资料已变化，请刷新后再补选原件。', 'The source has changed. Refresh before selecting the original file again.'));
       }
       return this.#originals.save(source, bytes, original => this.#runInTx(() => {
-        if (!original) throw new Error('请选择原件。');
+        if (!original) throw new Error(uiText('请选择原件。', 'Choose the original file.'));
         this.#originals.link(bookId, source, original);
         // Only legacy PDF extraction needs a refresh. Linking slides never rewrites citations or chunks.
         if (format === 'pdf' && (source.content !== parsed.content || source.meta?.docFormat !== 'pdf' || !source.meta.pageCount)) {
@@ -1239,7 +1276,7 @@ export class BookStore {
   }
 
   async stageSource(draftId: string | undefined, file: NewSource, bytes?: Buffer) {
-    if (file.kind !== 'file' && file.kind !== 'text') throw new Error('请上传文本或文档。');
+    if (file.kind !== 'file' && file.kind !== 'text') throw new Error(uiText('请上传文本或文档。', 'Upload text or a document.'));
     await this.#ensureMigrated();
     const source = newDocument({ ...file, id: undefined, provenance: 'user' }, new Date().toISOString());
     return this.#originals.save(source, bytes, original => this.#runInTx(() => {
@@ -1314,10 +1351,10 @@ export class BookStore {
         prepareBackup(JSON.parse(json), MAX_CHAPTERS_PER_BOOK, id);
       const [first, second] = book.sources ?? [];
       if (first?.origin !== 'scope.pdf' || second?.origin !== 'practice.pdf' || book.learningMode !== 'review') {
-        throw new Error('随附示例书与原件不匹配。');
+        throw new Error(uiText('随附示例书与原件不匹配。', 'The sample book does not match the bundled source files.'));
       }
       return this.#originals.save(first, scope, left => this.#originals.save(second, practice, right => {
-        if (!left || !right) throw new Error('示例书缺少原件。');
+        if (!left || !right) throw new Error(uiText('示例书缺少原件。', 'The original files for the sample book are missing.'));
         this.#writeBookTransaction(book, undefined, undefined, { quizAttempts, reviewCards, answerVersions }, () => {
           this.#originals.link(id, first, left);
           this.#originals.link(id, second, right);
@@ -1352,14 +1389,17 @@ export class BookStore {
   }): Promise<Book> {
     await this.#ensureMigrated();
     if (!input.chapters.length || input.chapters.length > MAX_CHAPTERS_PER_BOOK) {
-      throw new Error(`请保留至少一章，最多 ${MAX_CHAPTERS_PER_BOOK} 章。请调整目录后再试。`);
+      throw new Error(uiText(
+        `请保留至少一章，最多 ${MAX_CHAPTERS_PER_BOOK} 章。请调整目录后再试。`,
+        `A book needs 1 to ${MAX_CHAPTERS_PER_BOOK} chapters. Adjust the outline and try again.`,
+      ));
     }
     const id = input.sourceDraft?.id ?? `book_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const now = new Date().toISOString();
     const staged = input.sourceDraft ? this.#library.checkDraft(input.sourceDraft, 'summary') : [];
     const initialSources = [...staged, ...(input.sources ?? []).map(s => newDocument(s, now))];
     assertSourceCapacity(initialSources);
-    if (new Set(initialSources.map(source => source.id)).size !== initialSources.length) throw new Error('同一本书的资料编号不能重复。');
+    if (new Set(initialSources.map(source => source.id)).size !== initialSources.length) throw new Error(uiText('同一本书的资料编号不能重复。', 'Source IDs must be unique within a book.'));
     const book: Book = {
       id,
       title: input.title.trim(),
@@ -1404,7 +1444,7 @@ export class BookStore {
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => {
       const book = this.#readBookFromDb(bookId);
-      if (!book) throw new Error('找不到对应的书本。');
+      if (!book) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       const before = structuredClone(book);
       const result = await updater(book);
       if (!isDeepStrictEqual(before, book)) {
@@ -1422,7 +1462,7 @@ export class BookStore {
     return this.#enqueue(bookId, async () => this.#runInTx(() => {
       const book = this.#readBookFromDb(bookId);
       const chapter = book?.chapters.find(ch => ch.id === chapterId);
-      if (!book || !chapter) throw new Error('找不到对应的章节。');
+      if (!book || !chapter) throw new MissingItemError('找不到对应的章节。', 'Chapter not found.');
       const previous = structuredClone(chapter);
       const result = update(chapter, book);
       if (!isDeepStrictEqual(previous, chapter)) {
@@ -1461,9 +1501,9 @@ export class BookStore {
       this.#runInTx(() => {
         const chapter = this.#readChapters(bookId, chapterId)[0];
         const node = chapter?.nodes[nodeId];
-        if (!chapter || !node) throw new Error('找不到该节点。');
+        if (!chapter || !node) throw new MissingItemError('找不到该节点。', 'Node not found.');
         if (node.generationToken || node.status === 'streaming')
-          throw new Error('请先等待本节点生成结束，或停止生成。');
+          throw new Error(uiText('请先等待本节点生成结束，或停止生成。', 'Wait for this node to finish generating or stop generation first.'));
         const previous = structuredClone(chapter);
         edit(node);
         node.updatedAt = chapter.updatedAt = new Date().toISOString();
@@ -1500,8 +1540,8 @@ export class BookStore {
   deleteDiscussionTurn(bookId: string, chapterId: string, nodeId: string, turnId: string, updatedAt: string) {
     return this.#editAnswer(bookId, chapterId, nodeId, node => {
       const turn = node.turns?.find(t => t.id === turnId);
-      if (!turn) throw new Error('找不到这轮追问。');
-      if (turn.updatedAt !== updatedAt) throw new Error('这轮追问已变化，请刷新后重新确认。');
+      if (!turn) throw new MissingItemError('找不到这轮追问。', 'Follow-up not found.');
+      if (turn.updatedAt !== updatedAt) throw new Error(uiText('这轮追问已变化，请刷新后重新确认。', 'This follow-up has changed. Refresh and confirm again.'));
       node.turns = node.turns!.filter(t => t.id !== turnId);
       if (!node.turns.length) delete node.turns;
       this.#db
@@ -1583,36 +1623,39 @@ export class BookStore {
     options?: { allowDeletePopulated?: boolean },
   ): Promise<Book> {
     const { book } = await this.mutateBook(bookId, async (current) => {
-      if (patch.title !== undefined && !patch.title.trim()) throw new Error('书名不能为空。');
-      if (patch.chapters?.some(ch => !ch.title.trim())) throw new Error('章节标题不能为空。');
+      if (patch.title !== undefined && !patch.title.trim()) throw new Error(uiText('书名不能为空。', 'Enter a book title.'));
+      if (patch.chapters?.some(ch => !ch.title.trim())) throw new Error(uiText('章节标题不能为空。', 'Enter a title for each chapter.'));
       if (patch.chapters && (patch.chapters.length < 1 || patch.chapters.length > MAX_CHAPTERS_PER_BOOK)) {
-        throw new Error(`请保留至少一章，最多 ${MAX_CHAPTERS_PER_BOOK} 章。`);
+        throw new Error(uiText(`请保留至少一章，最多 ${MAX_CHAPTERS_PER_BOOK} 章。`, `Keep 1 to ${MAX_CHAPTERS_PER_BOOK} chapters.`));
       }
-      if (patch.deleteChapters?.length && !patch.chapters) throw new Error('删除章节时请提交完整目录。');
+      if (patch.deleteChapters?.length && !patch.chapters) throw new Error(uiText('删除章节时请提交完整目录。', 'Include the full outline when deleting chapters.'));
       if (patch.baseOutline !== undefined && patch.baseOutline !== outlineSnapshot(current)) {
-        throw new Error('目录已变化，请刷新后重新编辑。');
+        throw new Error(uiText('目录已变化，请刷新后重新编辑。', 'The outline has changed. Refresh and edit it again.'));
       }
       if (patch.chapters) {
         const existingById = new Map(current.chapters.map((ch) => [ch.id, ch]));
         const retained = new Set<string>();
         for (const { id } of patch.chapters) {
           if (id === undefined) continue;
-          if (!existingById.has(id)) throw new Error('目录中有不存在的章节，请刷新后重新编辑。');
-          if (retained.has(id)) throw new Error('目录中不能重复使用同一章节。');
+          if (!existingById.has(id)) throw new Error(uiText('目录中有不存在的章节，请刷新后重新编辑。', 'A chapter in the outline no longer exists. Refresh and edit the outline again.'));
+          if (retained.has(id)) throw new Error(uiText('目录中不能重复使用同一章节。', 'A chapter can appear only once in the outline.'));
           retained.add(id);
         }
         const removed = current.chapters.filter(ch => !retained.has(ch.id));
         if (options?.allowDeletePopulated === false) {
           const populated = removed.find(ch => Object.keys(ch.nodes).length);
-          if (populated) throw new Error(`自动调整目录不得删除已生成的章节「${populated.title}」。`);
+          if (populated) throw new Error(uiText(
+            `自动调整目录不得删除已生成的章节「${populated.title}」。`,
+            `Automatic outline changes cannot remove “${populated.title}” because it already has generated content.`,
+          ));
         }
-        if (patch.baseOutline === undefined) throw new Error('缺少原目录，请刷新后重新编辑。');
+        if (patch.baseOutline === undefined) throw new Error(uiText('缺少原目录，请刷新后重新编辑。', 'The original outline is missing. Refresh and edit it again.'));
         if (removed.length !== (patch.deleteChapters?.length ?? 0)) {
-          throw new Error('删除范围与确认的章节不一致，请重新编辑目录。');
+          throw new Error(uiText('删除范围与确认的章节不一致，请重新编辑目录。', 'The chapters selected for deletion differ from those you confirmed. Edit the outline again.'));
         }
         const confirmations = new Map(patch.deleteChapters?.map(item => [item.id, item]));
         for (const chapter of removed) {
-          await verifiedDeletion(chapter, confirmations.get(chapter.id));
+          await verifiedDeletion(chapter, confirmations.get(chapter.id), undefined, deletionError);
         }
 
         const now = new Date().toISOString();
@@ -1672,8 +1715,8 @@ export class BookStore {
   ): Promise<{ book: Book; deletedIds: string[] }> {
     const { book, result } = await this.mutateBook(bookId, async (current) => {
       const chapter = current.chapters.find((ch) => ch.id === chapterId);
-      if (!chapter) throw new Error('找不到对应的章节。');
-      const nodes = await verifiedDeletion(chapter, confirmation, nodeId);
+      if (!chapter) throw new MissingItemError('找不到对应的章节。', 'Chapter not found.');
+      const nodes = await verifiedDeletion(chapter, confirmation, nodeId, deletionError);
       const toDelete = nodes.map(n => n.id);
       const target = nodes[0]!;
       const parent = target.parentId ? chapter.nodes[target.parentId] : undefined;
@@ -1719,12 +1762,12 @@ export class BookStore {
     return this.#enqueue(bookId, async () => {
       const structuralChange = patch.kind !== undefined || patch.branchStyle !== undefined || patch.parentId !== undefined;
       const chapter = this.#readChapters(bookId, chapterId, structuralChange ? undefined : nodeId)[0];
-      if (!chapter) throw new Error('找不到对应的章节。');
+      if (!chapter) throw new MissingItemError('找不到对应的章节。', 'Chapter not found.');
       const node = Object.hasOwn(chapter.nodes, nodeId) ? chapter.nodes[nodeId] : undefined;
-      if (!node) throw new Error('找不到对应的知识节点。');
+      if (!node) throw new MissingItemError('找不到对应的知识节点。', 'Node not found.');
 
       const nextTitle = patch.title !== undefined ? patch.title.trim() : node.title;
-      if (patch.title !== undefined && !nextTitle) throw new Error('节点标题不能为空。');
+      if (patch.title !== undefined && !nextTitle) throw new Error(uiText('节点标题不能为空。', 'Enter a node title.'));
       const nextMastery = patch.mastery !== undefined ? patch.mastery : node.mastery;
 
       if (!structuralChange) {
@@ -1767,11 +1810,11 @@ export class BookStore {
       // Structural edits touch only this chapter and its affected parents.
       const previous = structuredClone(chapter);
       if (node.status === 'streaming' || node.generationToken) {
-        throw new Error('该节点正在生成中，请等待完成后再转换或移动。');
+        throw new Error(uiText('该节点正在生成中，请等待完成后再转换或移动。', 'This node is still being generated. Wait until it finishes before changing its type or moving it.'));
       }
       const isRoot = chapter.rootNodeId === nodeId || node.parentId === null;
       if (isRoot) {
-        throw new Error('章节根节点不能更改类型或移动位置。');
+        throw new Error(uiText('章节根节点不能更改类型或移动位置。', 'You cannot move the root node of a chapter or change its type.'));
       }
 
       const currentRole = getNodeRole(node);
@@ -1804,10 +1847,10 @@ export class BookStore {
       let targetParentId: string | null = node.parentId;
       if (patch.parentId !== undefined) {
         if (!Object.hasOwn(chapter.nodes, patch.parentId)) {
-          throw new Error('找不到目标父节点。');
+          throw new MissingItemError('找不到目标父节点。', 'The selected parent node was not found.');
         }
         if (patch.parentId === nodeId || isDescendant(patch.parentId, nodeId)) {
-          throw new Error('不能把节点移动到自身或其子节点下面。');
+          throw new Error(uiText('不能把节点移动到自身或其子节点下面。', 'You cannot move a node under itself or one of its descendants.'));
         }
         targetParentId = patch.parentId;
       } else if (currentRole === 'leaf' && nextRole === 'trunk') {
@@ -1815,11 +1858,11 @@ export class BookStore {
       }
 
       if (!targetParentId || !Object.hasOwn(chapter.nodes, targetParentId)) {
-        throw new Error('目标父节点无效。');
+        throw new Error(uiText('目标父节点无效。', 'The selected parent node is invalid.'));
       }
       const targetParent = chapter.nodes[targetParentId]!;
       if (nextRole === 'trunk' && getNodeRole(targetParent) !== 'trunk') {
-        throw new Error('主线节点只能挂在主线节点之下。');
+        throw new Error(uiText('主线节点只能挂在主线节点之下。', 'A main path node can only be placed under another main path node.'));
       }
 
       // Demoting a trunk to leaf: guard against breaking downstream child trunks
@@ -1829,7 +1872,7 @@ export class BookStore {
           return Boolean(child && getNodeRole(child) === 'trunk');
         });
         if (hasChildTrunks) {
-          throw new Error('该主线节点下面已有后续路线，请先处理下游主线后再转为旁支。');
+          throw new Error(uiText('该主线节点下面已有后续路线，请先处理下游主线后再转为旁支。', 'Move the remaining main path sections before turning this node into a branch.'));
         }
         if (node.outlinePartId && chapter.outline?.parts) {
           for (const part of chapter.outline.parts) {
@@ -1910,12 +1953,12 @@ export class BookStore {
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => {
       const chapter = this.#readChapters(bookId, chapterId, nodeId)[0];
-      if (!chapter) throw new Error('找不到对应的章节。');
+      if (!chapter) throw new MissingItemError('找不到对应的章节。', 'Chapter not found.');
       const node = Object.hasOwn(chapter.nodes, nodeId) ? chapter.nodes[nodeId] : undefined;
-      if (!node) throw new Error('找不到对应的知识节点。');
+      if (!node) throw new MissingItemError('找不到对应的知识节点。', 'Node not found.');
 
       if (expectedContent !== undefined && node.content !== expectedContent) {
-        throw new Error('讲解已更新，请对照新内容重新复述。');
+        throw new Error(uiText('讲解已更新，请对照新内容重新复述。', 'The explanation has changed. Read the new version and explain it again in your own words.'));
       }
       const now = new Date().toISOString();
       const nextMastery: MasteryStatus = check.passed ? 'mastered' : 'digesting';
@@ -1960,7 +2003,7 @@ export class BookStore {
       const book = this.#readBookFromDb(bookId);
       const chapter = book?.chapters.find(ch => ch.id === chapterId);
       if (!book || !chapter || chapter.title !== expectedTitle) {
-        throw new Error('章节已变化，请回到当前章节重新查找。');
+        throw new Error(uiText('章节已变化，请回到当前章节重新查找。', 'The chapter has changed. Return to the chapter and search again.'));
       }
       const sources = book.sources ??= [];
       const byUrl = new Map(sources.filter(s => s.kind === 'url' && s.origin && classifyAuthorityUrl(s.origin))
@@ -2011,7 +2054,7 @@ export class BookStore {
     const source = newDocument(input, now);
     return this.#enqueue(bookId, () => this.#originals.save(source, bytes, original => this.#runInTx(() => {
       const updated = this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ? AND draft_expires_at IS NULL').run(now, bookId);
-      if (!updated.changes) throw new Error('找不到对应的书本。');
+      if (!updated.changes) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       this.#library.checkRoom(bookId, source.provenance);
       this.#insertSourceWithChunks(bookId, source);
       if (original) this.#originals.link(bookId, source, original);
@@ -2030,14 +2073,14 @@ export class BookStore {
     meta?: BookSourceMeta,
   ): Promise<{ book: Book; source: BookSource }> {
     const cleanContent = content.trimEnd();
-    if (!cleanContent.trim()) throw new Error('参考资料正文不能为空。');
+    if (!cleanContent.trim()) throw new Error(uiText('参考资料正文不能为空。', 'The source text cannot be empty.'));
     assertBookId(bookId);
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => {
       const book = this.#readBookFromDb(bookId);
-      if (!book) throw new Error('找不到对应的书本。');
+      if (!book) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       const existing = (book.sources ?? []).find((s) => s.id === sourceId);
-      if (!existing) throw new Error('找不到对应的参考资料。');
+      if (!existing) throw new MissingItemError('找不到对应的参考资料。', 'Source not found.');
       const now = new Date().toISOString();
       const updatedSource: BookSource = {
         ...existing,
@@ -2062,7 +2105,7 @@ export class BookStore {
     assertBookId(bookId);
     await this.#ensureMigrated();
     const initial = await this.getBook(bookId, 'summary');
-    if (!initial) throw new Error('找不到对应的书本。');
+    if (!initial) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
     const localSources = (initial.sources ?? []).filter((s) => s.kind === 'local-file' && s.origin);
     if (localSources.length === 0) {
       return { book: initial, refreshedIds: [] };
@@ -2088,7 +2131,7 @@ export class BookStore {
       const change = this.#db.prepare(
         'UPDATE books SET explanation_language = ?, exam_answer_language = ?, updated_at = ? WHERE id = ? AND draft_expires_at IS NULL',
       ).run(language.explanationLanguage, language.examAnswerLanguage ?? null, new Date().toISOString(), bookId);
-      if (!change.changes) throw new Error('找不到对应的书本。');
+      if (!change.changes) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       return this.#readBookFromDb(bookId)!;
     });
   }
@@ -2098,7 +2141,7 @@ export class BookStore {
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => {
       const book = this.#readBookFromDb(bookId);
-      if (!book) throw new Error('找不到对应的书本。');
+      if (!book) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       const now = new Date().toISOString();
       this.#db
         .prepare('UPDATE books SET learning_mode = ?, updated_at = ? WHERE id = ?')
@@ -2122,10 +2165,10 @@ export class BookStore {
       this.#runInTx(() => {
         const current = this.#readBookFromDb(bookId);
         if (!current) {
-          throw new Error('找不到对应的书本。');
+          throw new MissingItemError('找不到对应的书本。', 'Book not found.');
         }
         if (current.chapters.length >= MAX_CHAPTERS_PER_BOOK) {
-          throw new Error(`单本书最多支持 ${MAX_CHAPTERS_PER_BOOK} 个章节。`);
+          throw new Error(uiText(`单本书最多支持 ${MAX_CHAPTERS_PER_BOOK} 个章节。`, `A book can have up to ${MAX_CHAPTERS_PER_BOOK} chapters.`));
         }
         const chapter: Chapter = {
           id, index:current.chapters.length+1, title:input.title, summary:input.summary, keyConcepts:input.keyConcepts,
@@ -2146,7 +2189,7 @@ export class BookStore {
     return this.#enqueue(bookId, async () => {
       const change = this.#db.prepare('UPDATE books SET focus_directive = ?, updated_at = ? WHERE id = ?')
         .run(focusDirective.trim() || null, new Date().toISOString(), bookId);
-      if (!change.changes) throw new Error('找不到对应的书本。');
+      if (!change.changes) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       return this.#readBookFromDb(bookId)!;
     });
   }
@@ -2170,10 +2213,13 @@ export class BookStore {
   ): Promise<Book> {
     const { book } = await this.mutateBook(bookId, (current) => {
       if (current.chapters.length + (ops.inserts?.length ?? 0) > MAX_CHAPTERS_PER_BOOK) {
-        throw new Error(`每本书最多 ${MAX_CHAPTERS_PER_BOOK} 章，剩余位置不足。目录未修改，请减少新增章节后重试。`);
+        throw new Error(uiText(
+          `每本书最多 ${MAX_CHAPTERS_PER_BOOK} 章，剩余位置不足。目录未修改，请减少新增章节后重试。`,
+          `This would exceed the limit of ${MAX_CHAPTERS_PER_BOOK} chapters per book. The outline is unchanged. Try adding fewer chapters.`,
+        ));
       }
       if (options.basePlan !== undefined && options.basePlan !== adaptationSnapshot(current)) {
-        throw new Error('目录已变化，或资料和学习方向已更新。请刷新后重新规划。');
+        throw new Error(uiText('目录已变化，或资料和学习方向已更新。请刷新后重新规划。', 'The outline, sources, or study settings have changed. Refresh and plan the outline again.'));
       }
       const now = new Date().toISOString();
       if (options.diagnostic) current.diagnostic = options.diagnostic;
@@ -2183,7 +2229,7 @@ export class BookStore {
 
       for (const upd of ops.updates ?? []) {
         const ch = byId.get(upd.id);
-        if (!ch) throw new Error('待调整的章节已变化，请重新规划目录。');
+        if (!ch) throw new Error(uiText('待调整的章节已变化，请重新规划目录。', 'A chapter you planned to edit has changed. Plan the outline again.'));
         // An adaptation adds coverage. Replacing an existing set here can drop every
         // previous assignment when the model responds with just the newly supplied IDs.
         if (upd.sourceRefs?.length) {
@@ -2226,16 +2272,16 @@ export class BookStore {
       for (const ins of ops.inserts ?? []) {
         const anchor = ins.afterChapterId;
         if (anchor != null && !byId.has(anchor)) {
-          throw new Error('插入位置对应的章节已变化，请重新规划目录。');
+          throw new Error(uiText('插入位置对应的章节已变化，请重新规划目录。', 'The chapter at the insertion point has changed. Plan the outline again.'));
         }
         const title = ins.title.trim();
-        if (!title) throw new Error('新增章节标题不能为空。');
+        if (!title) throw new Error(uiText('新增章节标题不能为空。', 'Enter a title for the new chapter.'));
         const newCh: Chapter = {
           id: `ch_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
           index: 0,
           title,
           ...sourceBindings(ins.sourceRefs, current.sources, false),
-          summary: ins.summary.trim() || '深入理解本章核心原理与应用。',
+          summary: ins.summary.trim() || studyText(current, '深入理解本章核心原理与应用。', 'Explore the key ideas in this chapter and how to apply them.'),
           keyConcepts: (ins.keyConcepts ?? []).map((k) => k.trim()).filter(Boolean).slice(0, 6),
           status: 'pending',
           nodes: {},
@@ -2278,17 +2324,17 @@ export class BookStore {
     assertBookId(input.bookId);
     await this.#ensureMigrated();
     if ([input.selectedIndex, input.correctIndex].some(i => !Number.isInteger(i) || i < 0 || i >= input.options.length)) {
-      throw new Error('所选答案或正确答案超出选项范围。');
+      throw new Error(uiText('所选答案或正确答案超出选项范围。', 'The selected or correct answer is outside the available choices.'));
     }
     return this.#enqueue(input.bookId, async () => this.#runInTx(() => {
       const node = this.#readChapters(input.bookId, input.chapterId, input.nodeId)[0]?.nodes[input.nodeId];
-      if (!node || node.id !== input.nodeId) throw new Error('找不到对应的知识节点，请刷新后再试。');
+      if (!node || node.id !== input.nodeId) throw new MissingItemError('找不到对应的知识节点，请刷新后再试。', 'Node not found. Refresh and try again.');
       const answer = getAnswer(node, input.turnId);
-      if (node.generationToken || answer.status !== 'ready') throw new Error('题目尚未核对完成，请稍后再试。');
+      if (node.generationToken || answer.status !== 'ready') throw new Error(uiText('题目尚未核对完成，请稍后再试。', 'This question is still being checked. Try again shortly.'));
       const { item, conflict } = currentQuiz(answer, input.questionHash, input.version);
-      if (conflict) throw new Error('本题答案存疑，暂不判分。请先核对或重新出题。');
+      if (conflict) throw new Error(uiText('本题答案存疑，暂不判分。请先核对或重新出题。', 'The answer is in doubt. Check it or generate a new question before grading.'));
       if (item.question !== input.questionText || !isDeepStrictEqual(item.options, input.options) || item.answerIndex !== input.correctIndex) {
-        throw new Error('提交的题目或答案与书中内容不一致，请刷新后再答。');
+        throw new Error(uiText('提交的题目或答案与书中内容不一致，请刷新后再答。', 'The submitted question or answer does not match the book. Refresh and answer again.'));
       }
       const isCorrect = input.selectedIndex === item.answerIndex;
       const now = new Date().toISOString();
@@ -2396,7 +2442,7 @@ export class BookStore {
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => {
       const book = this.#readBookFromDb(bookId);
-      if (!book) throw new Error('找不到对应的书本。');
+      if (!book) throw new MissingItemError('找不到对应的书本。', 'Book not found.');
       const existing = book.sources ?? [];
       if (!existing.some((s) => s.id === sourceId)) {
         return { book: structuredClone(book), deleted: false };

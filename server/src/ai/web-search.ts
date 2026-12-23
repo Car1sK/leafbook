@@ -1,18 +1,23 @@
 import { z } from 'zod';
+import { uiText } from '../languages.js';
 import type { AIProviderManager } from './provider.js';
 import type { SettingsStore } from '../storage/settings-store.js';
 
-export const keySearchSchema = z.enum(['deepseek', 'tavily', 'bocha']);
+const invalidService = () => uiText('请选择支持的搜索服务。', 'Choose a supported search service.');
+const invalidKey = () => uiText('密钥格式不正确。', 'Invalid search API key format.');
+export const keySearchSchema = z.enum(['deepseek', 'tavily', 'bocha'], { error: invalidService });
 export type KeySearch = z.infer<typeof keySearchSchema>;
 export const SEARCH_ENDPOINTS = {
   deepseek: 'https://api.deepseek.com/v1/tools/search',
   tavily: 'https://api.tavily.com/search',
   bocha: 'https://api.bocha.cn/v1/web-search',
 } as const satisfies Record<KeySearch, string>;
-export const searchUpdateSchema = z.object({
-  provider: z.enum(['off', 'chatgpt', ...keySearchSchema.options]),
-  apiKey: z.string().trim().min(1).max(2048).regex(/^[!-~]+$/, '密钥格式不正确。').optional(),
-}).strict();
+export const searchUpdateSchema = z.strictObject({
+  provider: z.enum(['off', 'chatgpt', ...keySearchSchema.options], { error: invalidService }),
+  apiKey: z.string({ error: invalidKey }).trim()
+    .min(1, { error: () => uiText('请填写搜索密钥。', 'Enter the search API key.') })
+    .max(2048, { error: invalidKey }).regex(/^[!-~]+$/, { error: invalidKey }).optional(),
+}, { error: () => uiText('搜索设置无效，请检查所选服务和密钥。', 'Check the selected search service and API key.') });
 export type SearchUpdate = z.infer<typeof searchUpdateSchema>;
 export type SearchConfig = { provider: SearchUpdate['provider']; configured: Record<KeySearch, boolean> };
 export type SupplementalSearch = (query: string, signal: AbortSignal) => Promise<string[]>;
@@ -39,17 +44,26 @@ function searchBody(provider: KeySearch, query: string) {
 export async function requestSearchUrls(
   provider: KeySearch, key: string, query: string, signal: AbortSignal, fetchImpl: typeof fetch = fetch,
 ): Promise<string[]> {
-  const response = await fetchImpl(SEARCH_ENDPOINTS[provider], {
-    method: 'POST', signal, redirect: 'error', body: JSON.stringify(searchBody(provider, query)),
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error('搜索服务暂不可用，请检查搜索密钥和可用额度。');
+  try {
+    const response = await fetchImpl(SEARCH_ENDPOINTS[provider], {
+      method: 'POST', signal, redirect: 'error', body: JSON.stringify(searchBody(provider, query)),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+    } else {
+      const json: unknown = await response.json();
+      const results = provider === 'bocha' ? bochaResponse.parse(json).data.webPages.value : resultsResponse.parse(json).results;
+      return results.map(({ url }) => url).slice(0, 8);
+    }
+  } catch {
+    // Network and parsing errors can quote the request or the upstream response.
+    signal.throwIfAborted();
+    throw new Error(uiText('无法获取搜索结果，请检查网络和搜索服务后重试。',
+      'Could not retrieve search results. Check your connection and search service, then try again.'));
   }
-  const json: unknown = await response.json();
-  const results = provider === 'bocha' ? bochaResponse.parse(json).data.webPages.value : resultsResponse.parse(json).results;
-  return results.map(({ url }) => url).slice(0, 8);
+  throw new Error(uiText('搜索服务暂不可用，请检查搜索密钥和可用额度。',
+    'The search service is unavailable. Check your search API key and remaining quota.'));
 }
 
 // Project the effective provider without rewriting the user's saved preference.

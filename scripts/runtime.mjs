@@ -76,8 +76,11 @@ function built({ inputs }) {
   }
 }
 
-function fail(message) {
-  if (mode !== 'check') console.error('[LeafBook] ' + message);
+function fail(zh, en) {
+  // This script also runs before dependencies or compiled modules are available.
+  const locale = [process.env.LC_ALL, process.env.LC_MESSAGES, process.env.LANG]
+    .find(value => value && /^[a-z]{2,3}(?:[-_.@]|$)/i.test(value)) || Intl.DateTimeFormat().resolvedOptions().locale;
+  if (mode !== 'check') console.error('[LeafBook] ' + (/^(?:zh|cmn)(?:[-_.@]|$)/i.test(locale) ? zh : en));
   process.exitCode = 1;
 }
 
@@ -85,13 +88,15 @@ async function main() {
   // start.cmd checks before parsing this module. npm start comes here directly.
   const version = process.versions.node;
   if (mode === 'start' && Number(version.split('.')[0]) < 24)
-    return fail(`当前 Node.js 版本为 v${version}。请到 https://nodejs.org/ 安装 Node.js 24 或更高版本后重试。`);
+    return fail(`当前 Node.js 版本为 v${version}。请到 https://nodejs.org/ 安装 Node.js 24 或更高版本后重试。`,
+      `You have Node.js v${version}. Install Node.js 24 or later from https://nodejs.org/ and try again.`);
 
   let state;
   try {
     state = source();
   } catch {
-    return fail('文件不完整。请先完整解压压缩包，再从解压目录启动。');
+    return fail('文件不完整。请先完整解压压缩包，再从解压目录启动。',
+      'Some files are missing. Extract the entire archive, then start LeafBook from the extracted folder.');
   }
 
   if (mode === 'installed' || mode === 'prepare') {
@@ -108,16 +113,19 @@ async function main() {
         writeFileSync(installMarker, state.digest);
       }
     } catch {
-      return fail('无法记录安装结果。请检查项目文件夹的写入权限后重试。');
+      return fail('无法记录安装结果。请检查项目文件夹的写入权限后重试。',
+        'LeafBook could not save the installation status. Check that you can write to the project folder and try again.');
     }
     if (mode === 'prepare' && !built(state)) process.exitCode = 3;
     return;
   }
 
   if (mode === 'start' && !installed(state))
-    return fail('当前版本的依赖不完整。请运行 npm ci --no-audit --no-fund 和 npm run build 后重试。');
+    return fail('当前版本的依赖不完整。请运行 npm ci --no-audit --no-fund 和 npm run build 后重试。',
+      'Some dependencies are missing or out of date. Run npm ci --no-audit --no-fund and then npm run build. Try again when both finish.');
   if (!['start', 'check', 'mark'].includes(mode) || !built(state))
-    return fail('当前版本还没有构建完成。请在项目目录运行 npm run build 后重试。');
+    return fail('当前版本还没有构建完成。请在项目目录运行 npm run build 后重试。',
+      'This version is not ready to run. Run npm run build in the project folder and try again.');
   if (mode === 'start') await import('../server/dist/index.js');
 }
 

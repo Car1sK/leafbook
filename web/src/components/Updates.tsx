@@ -8,6 +8,7 @@ import type {
 } from '../../../server/src/shared/updates';
 import { LOCAL_PROTOCOL } from '../../../server/src/shared/protocol';
 import { requestJson } from '../lib/api';
+import { t, useLanguage } from '../lib/language';
 import '../styles/updates.css';
 
 const autoKey = 'leafbook:updates-auto';
@@ -34,14 +35,15 @@ function save(key: string, value: string) {
 }
 
 export function useAppUpdates() {
+  useLanguage();
   const [auto, setAuto] = useState(() => preference(autoKey) !== 'off');
   const [ignored, setIgnored] = useState(() => preference(ignoredKey));
   const [supported, setSupported] = useState<boolean>();
   const [status, setStatus] = useState<UpdateStatus>();
   const [busy, setBusy] = useState<'check' | UpdateSource>();
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ text: () => string } | null>(null);
   const [received, setReceived] = useState(0);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<'latest' | 'downloaded' | ''>('');
   const running = useRef<AbortController | null>(null);
   const lastAttempt = useRef(0);
 
@@ -52,7 +54,7 @@ export function useAppUpdates() {
     lastAttempt.current = Date.now();
     setBusy('check');
     if (manual) {
-      setError('');
+      setError(null);
       setFeedback('');
     }
     try {
@@ -63,10 +65,12 @@ export function useAppUpdates() {
       });
       if (task.signal.aborted) return;
       setStatus(next);
-      setError('');
-      if (manual) setFeedback(next.updateAvailable ? '' : '已是最新正式版');
+      setError(null);
+      if (manual) setFeedback(next.updateAvailable ? '' : 'latest');
     } catch {
-      if (manual && !task.signal.aborted) setError('暂时连不上 GitHub。稍后再试，或直接打开发布页。');
+      if (manual && !task.signal.aborted) setError({
+        text: () => t('暂时连不上 GitHub。稍后再试，或直接打开发布页。', 'Can’t reach GitHub. Try again later or open the releases page.'),
+      });
     } finally {
       if (running.current === task) {
         running.current = null;
@@ -139,7 +143,7 @@ export function useAppUpdates() {
     running.current = task;
     setReceived(0);
     setBusy(source);
-    setError('');
+    setError(null);
     setFeedback('');
     try {
       const data: UpdateDownloadRequest = { version: status.latestVersion, filename: asset.filename, source };
@@ -152,7 +156,7 @@ export function useAppUpdates() {
       });
       if (!response.ok) {
         const result = await response.json().catch(() => null);
-        setError(result?.error?.message || '下载失败，请稍后重试。');
+        setError({ text: () => result?.error?.message || t('下载失败，请稍后重试。', 'Download failed. Try again later.') });
         return;
       }
       if (response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream') throw Error();
@@ -166,9 +170,11 @@ export function useAppUpdates() {
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      setFeedback('校验通过，已交给浏览器保存。请退出旧服务后再运行安装包。');
+      setFeedback('downloaded');
     } catch {
-      if (!task.signal.aborted) setError('下载未完成，请重试或切换下载来源。');
+      if (!task.signal.aborted) setError({
+        text: () => t('下载未完成，请重试或切换下载来源。', 'Download incomplete. Try again or switch download sources.'),
+      });
     } finally {
       running.current = null;
       setBusy(undefined);
@@ -188,8 +194,12 @@ export function useAppUpdates() {
     received,
     busy,
     auto,
-    error,
-    feedback,
+    error: error?.text() ?? '',
+    feedback: feedback === 'latest'
+      ? t('已是最新正式版', 'You have the latest stable release.')
+      : feedback === 'downloaded'
+        ? t('校验通过，已交给浏览器保存。请退出旧服务后再运行安装包。', 'Download verified and sent to your browser. Quit the current LeafBook service before running the installer.')
+        : '',
     check,
     download,
     setAutomatic,
@@ -205,6 +215,7 @@ export function useAppUpdates() {
 }
 type Updates = ReturnType<typeof useAppUpdates>;
 export function UpdateNotice({ updates: u, onOpen }: { updates: Updates; onOpen: () => void }) {
+  useLanguage();
   if (!u.notify && u.busy !== 'mirror' && u.busy !== 'github') return null;
   const version = u.status?.latestVersion;
   return (
@@ -212,16 +223,17 @@ export function UpdateNotice({ updates: u, onOpen }: { updates: Updates; onOpen:
       type="button"
       className="update-badge"
       onClick={onOpen}
-      aria-label={'查看新版 ' + version}
-      title={'可更新至 LeafBook ' + version}
+      aria-label={t(`查看新版 ${version}`, `View update ${version}`)}
+      title={t(`可更新至 LeafBook ${version}`, `Update to LeafBook ${version}`)}
     >
       {u.busy && u.busy !== 'check' ? <Loader2 className="spin" size={14} /> : <ArrowDownToLine size={14} />}
-      <span>新版 {version}</span>
+      <span>{t(`新版 ${version}`, `Update ${version}`)}</span>
     </button>
   );
 }
 
 export function UpdatePanel({ updates: u }: { updates: Updates }) {
+  const language = useLanguage();
   const status = u.status;
   const available = status?.updateAvailable;
   const [expanded, setExpanded] = useState(Boolean(available || u.error || u.feedback));
@@ -230,23 +242,31 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
   const selected = assets.find((a) => a.format === format) ?? assets[0];
   const downloading = u.busy === 'mirror' || u.busy === 'github';
   const show = expanded || downloading;
+  const checkedAt = status?.checkedAt && new Date(status.checkedAt).toLocaleString(language, {
+    month: language === 'en' ? 'short' : 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
   useEffect(() => {
     if (available || u.error || u.feedback) setExpanded(true);
   }, [available, u.error, u.feedback]);
   if (u.supported === false)
     return (
       <div className="app-updates" role="status">
-        请重启 LeafBook 并刷新页面，启用伴学和版本更新。
+        {t('请重启 LeafBook 并刷新页面，启用伴学和版本更新。', 'Restart LeafBook and refresh this page to enable Learn by doing and software updates.')}
       </div>
     );
   if (!u.supported) return null;
   return (
-    <section className="app-updates" aria-label="软件更新">
+    <section className="app-updates" aria-label={t('软件更新', 'Software updates')}>
       <div className="app-updates__row">
         <button type="button" className="link-btn" aria-expanded={show} onClick={() => setExpanded(!show)}>
           {available
-            ? '版本更新 · ' + status.currentVersion + ' → ' + status.latestVersion
-            : '版本更新' + (status ? ' · ' + status.currentVersion : '')}
+            ? t(`版本更新 · ${status.currentVersion} → ${status.latestVersion}`, `Update · ${status.currentVersion} → ${status.latestVersion}`)
+            : status
+              ? t(`版本更新 · ${status.currentVersion}`, `Updates · ${status.currentVersion}`)
+              : t('版本更新', 'Updates')}
           {show ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
         <button
@@ -259,7 +279,7 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
           }}
         >
           <RefreshCw size={12} className={u.busy === 'check' ? 'spin' : ''} />
-          {u.busy === 'check' ? '正在检查' : '检查更新'}
+          {u.busy === 'check' ? t('正在检查', 'Checking…') : t('检查更新', 'Check for updates')}
         </button>
       </div>
       {show && (
@@ -272,7 +292,7 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
                   <div className="app-updates__file">
                     {assets.length > 1 ? (
                       <select
-                        aria-label="安装包格式"
+                        aria-label={t('安装包格式', 'Installer format')}
                         disabled={downloading}
                         value={selected.format}
                         onChange={(e) => setFormat(e.target.value)}
@@ -294,16 +314,17 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
                         <Loader2 className="spin" size={13} />{' '}
                         {u.received > 0
                           ? u.received >= selected.size
-                            ? '正在校验…'
-                            : '已接收 ' +
-                              displaySize(u.received) +
-                              ' · ' +
-                              Math.floor((100 * u.received) / selected.size) +
-                              '%'
-                          : '正在连接' + (u.busy === 'github' ? ' GitHub' : '镜像') + '…'}
+                            ? t('正在校验…', 'Verifying…')
+                            : t(
+                                `已接收 ${displaySize(u.received)} · ${Math.floor((100 * u.received) / selected.size)}%`,
+                                `Received ${displaySize(u.received)} · ${Math.floor((100 * u.received) / selected.size)}%`,
+                              )
+                          : u.busy === 'github'
+                            ? t('正在连接 GitHub…', 'Connecting to GitHub…')
+                            : t('正在连接镜像…', 'Connecting to mirror…')}
                       </span>
                       <button type="button" className="link-btn" onClick={u.cancel}>
-                        取消下载
+                        {t('取消下载', 'Cancel download')}
                       </button>
                     </div>
                   ) : (
@@ -314,7 +335,7 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
                         disabled={!!u.busy}
                         onClick={() => void u.download(selected, 'github')}
                       >
-                        官方下载
+                        {t('官方下载', 'Official download')}
                       </button>
                       <button
                         type="button"
@@ -322,16 +343,16 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
                         disabled={!!u.busy}
                         onClick={() => void u.download(selected, 'mirror')}
                       >
-                        镜像下载
+                        {t('镜像下载', 'Use mirror')}
                       </button>
                     </div>
                   )}
                   <small>
-                    两条线路都只下载安装包，校验通过后需手动运行。镜像由第三方 gh-proxy.com 加速。安装前请备份书库。
+                    {t('两条线路都只下载安装包，校验通过后需手动运行。镜像由第三方 gh-proxy.com 加速。安装前请备份书库。', 'Both options download the installer only. The mirror uses the third-party service gh-proxy.com. After verification, back up your library and run the installer yourself.')}
                   </small>
                 </>
               ) : (
-                <p>暂无可自动校验的本机安装包，请查看 GitHub 发布页。</p>
+                <p>{t('暂无可自动校验的本机安装包，请查看 GitHub 发布页。', 'No installer for this system can be verified automatically. Check the GitHub releases page.')}</p>
               )}
             </div>
           )}
@@ -343,7 +364,7 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
           {u.feedback && <span role="status">{u.feedback}</span>}
           <label className="app-updates__auto">
             <input type="checkbox" checked={u.auto} onChange={(e) => u.setAutomatic(e.target.checked)} />
-            启动后自动检查 GitHub 正式版
+            {t('启动后自动检查 GitHub 正式版', 'Check GitHub for stable releases on startup')}
           </label>
           <div className="app-updates__row">
             <a
@@ -352,23 +373,15 @@ export function UpdatePanel({ updates: u }: { updates: Updates }) {
               rel="noreferrer noopener"
               href={status?.githubReleaseUrl ?? 'https://github.com/Car1sK/leafbook/releases/latest'}
             >
-              GitHub 发布页 <ExternalLink size={12} />
+              {t('GitHub 发布页', 'GitHub releases')} <ExternalLink size={12} />
             </a>
             {u.notify && !downloading && (
               <button type="button" className="link-btn" onClick={u.ignore}>
-                忽略此版本
+                {t('忽略此版本', 'Skip this version')}
               </button>
             )}
-            {!u.notify && status?.checkedAt && (
-              <small>
-                上次检查{' '}
-                {new Date(status.checkedAt).toLocaleString('zh-CN', {
-                  month: 'numeric',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </small>
+            {!u.notify && checkedAt && (
+              <small>{t(`上次检查 ${checkedAt}`, `Last checked ${checkedAt}`)}</small>
             )}
           </div>
         </>

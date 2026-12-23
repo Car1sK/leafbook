@@ -4,6 +4,7 @@ import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, parse, relative, resolve, sep } from 'node:path';
 import type { BookSourceMeta, LocalFilePreviewItem } from '../types.js';
+import { SourceError } from './source-text.js';
 
 export function sourceContentHash(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
@@ -54,9 +55,12 @@ const SENSITIVE_NAME_PATTERNS = [
 ];
 const PRIVATE_DIR = /^(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.docker|\.git|\.env(?:\..*)?|\.secrets?|\.credentials?|secrets?|credentials?)$/i;
 const PRIVATE_PATH = /(?:^|\/)(?:\.config\/(?:gh|gcloud|study-book)|(?:library\/application support|appdata\/local)\/studybook)(?:\/|$)/i;
-const PRIVATE_REASON = '出于安全保护，不能读取凭据目录、密钥或数据库文件。';
-const LINK_REASON = '为保护本地文件，请直接选择原文件或目录，不能通过链接读取。';
-const SIZE_REASON = '单个本地文本或代码文件请控制在 5 MB 以内。';
+const privateFile = () => new SourceError('出于安全保护，不能读取凭据目录、密钥或数据库文件。',
+  'For your security, LeafBook cannot read credential folders, keys or database files.');
+const linkedFile = () => new SourceError('为保护本地文件，请直接选择原文件或目录，不能通过链接读取。',
+  'For your security, select the original file or folder directly. LeafBook cannot follow links.');
+const fileChanged = () => new SourceError('文件已变化，请重新选择。', 'The file has changed. Select it again.');
+const readFailure = () => new SourceError('读取文件内容失败。', 'Could not read the file. Check that you have permission to open it.');
 
 // An application can use a different directory from the platform default. Protect
 // all active stores, including when BookStore refreshes old sources automatically.
@@ -88,7 +92,7 @@ async function protectedPaths() {
     try {
       paths.add(pathKey(await realpath(dir)));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(PRIVATE_REASON);
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw privateFile();
     }
   }
   return paths;
@@ -103,12 +107,14 @@ function isPrivate(path: string, protectedDirs: Set<string>) {
   return false;
 }
 
-function fileProblem(path: string): string | undefined {
+// Directory scans only need to know whether to skip a file.
+function fileProblem(path: string): (() => SourceError) | undefined {
   const name = basename(path).toLowerCase();
-  if (SENSITIVE_NAME_PATTERNS.some(pattern => pattern.test(name))) return PRIVATE_REASON;
+  if (SENSITIVE_NAME_PATTERNS.some(pattern => pattern.test(name))) return privateFile;
   const ext = extname(name);
   if (!ALLOWED_EXTENSIONS.has(ext) && !ALLOWED_FILENAMES.has(name)) {
-    return '暂不支持该文件类型（' + (ext || '无扩展名') + '），仅支持纯文本与源代码文件。';
+    return () => new SourceError('暂不支持该文件类型（' + (ext || '无扩展名') + '），仅支持纯文本与源代码文件。',
+      `Unsupported file type (${ext || 'no extension'}). Choose a plain text or source code file.`);
   }
 }
 
@@ -133,17 +139,17 @@ function hasCredentialData(path: string, text: string) {
 
 function localPath(input: string) {
   const path = expandUserPath(input);
-  if (!path) throw new Error('请输入本地文件或目录的完整路径。');
+  if (!path) throw new SourceError('请输入本地文件或目录的完整路径。', 'Enter the full path to a local file or folder.');
   const abs = resolve(path);
   // No network shares, device namespaces, alternate data streams or ambiguous names.
   if (process.platform === 'win32' && (!/^[a-z]:\\/i.test(abs) || /:|[. ](?:\\|$)/.test(abs.slice(2)))) {
-    throw new Error('请选择本机磁盘上的普通文件或目录。');
+    throw new SourceError('请选择本机磁盘上的普通文件或目录。', 'Choose a regular file or folder on a local drive.');
   }
   return abs;
 }
 
 async function checkedPath(path: string, protectedDirs: Set<string>) {
-  if (isPrivate(path, protectedDirs)) throw new Error(PRIVATE_REASON);
+  if (isPrivate(path, protectedDirs)) throw privateFile();
   // macOS exposes system-owned /var and /tmp under /private. Check the full
   // canonical prefix without granting the same exception to arbitrary links.
   const physical = process.platform === 'darwin' && /^\/(?:var|tmp)\//.test(path)
@@ -155,28 +161,29 @@ async function checkedPath(path: string, protectedDirs: Set<string>) {
   for (const name of physical.slice(root.length).split(sep)) {
     current = join(current, name);
     info = await lstat(current, { bigint: true });
-    if (info.isSymbolicLink()) throw new Error(LINK_REASON);
+    if (info.isSymbolicLink()) throw linkedFile();
   }
   const actual = await realpath(path);
-  if (isPrivate(actual, protectedDirs)) throw new Error(PRIVATE_REASON);
+  if (isPrivate(actual, protectedDirs)) throw privateFile();
   if (pathKey(physical) !== pathKey(actual)) {
-    if (process.platform !== 'win32' || !/~\d/.test(path)) throw new Error(LINK_REASON);
+    if (process.platform !== 'win32' || !/~\d/.test(path)) throw linkedFile();
     const longName = await lstat(actual, {bigint:true});
     if (longName.isSymbolicLink() || longName.dev !== info!.dev || longName.ino !== info!.ino) {
-      throw new Error(LINK_REASON);
+      throw linkedFile();
     }
-    if (longName.isFile() && fileProblem(actual)) throw new Error(PRIVATE_REASON);
+    if (longName.isFile() && fileProblem(actual)) throw privateFile();
   }
-  if (info!.isFile() && info!.nlink !== 1n) throw new Error(LINK_REASON);
+  if (info!.isFile() && info!.nlink !== 1n) throw linkedFile();
   return info!;
 }
 
 async function readCheckedFile(path: string, st: BigIntStats) {
-  if (!st.isFile()) throw new Error('请勾选具体的普通文件。');
+  if (!st.isFile()) throw new SourceError('请勾选具体的普通文件。', 'Select a regular file.');
   const problem = fileProblem(path);
-  if (problem) throw new Error(problem);
-  if (st.size === 0n) throw new Error('文件为空。');
-  if (st.size > MAX_LOCAL_FILE_BYTES) throw new Error(SIZE_REASON);
+  if (problem) throw problem();
+  if (st.size === 0n) throw new SourceError('文件为空。', 'The file is empty.');
+  if (st.size > MAX_LOCAL_FILE_BYTES) throw new SourceError('单个本地文本或代码文件请控制在 5 MB 以内。',
+    'Each local text or code file must be 5 MB or smaller.');
 
   // Pin the object we checked. Never reopen by name or follow a replacement
   // link between checking size/identity and reading the preview or source.
@@ -184,9 +191,9 @@ async function readCheckedFile(path: string, st: BigIntStats) {
   try {
     const opened = await file.stat({ bigint: true });
     if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== st.dev || opened.ino !== st.ino) {
-      throw new Error(LINK_REASON);
+      throw linkedFile();
     }
-    if (opened.size !== st.size) throw new Error('文件已变化，请重新选择。');
+    if (opened.size !== st.size) throw fileChanged();
     const raw = Buffer.alloc(Number(st.size) + 1);
     let offset = 0;
     while (offset < raw.length) {
@@ -194,10 +201,11 @@ async function readCheckedFile(path: string, st: BigIntStats) {
       if (!bytesRead) break;
       offset += bytesRead;
     }
-    if (offset !== raw.length - 1) throw new Error('文件已变化，请重新选择。');
-    if (raw.subarray(0, offset).includes(0)) throw new Error('检测到二进制内容，仅支持纯文本与代码文件。');
+    if (offset !== raw.length - 1) throw fileChanged();
+    if (raw.subarray(0, offset).includes(0)) throw new SourceError('检测到二进制内容，仅支持纯文本与代码文件。',
+      'This file contains binary data. Choose a plain text or source code file.');
     const text = raw.toString('utf8', 0, offset).replace(/\r\n?/g, '\n');
-    if (hasCredentialData(path, text)) throw new Error(PRIVATE_REASON);
+    if (hasCredentialData(path, text)) throw privateFile();
     return text;
   } finally {
     await file.close();
@@ -223,7 +231,7 @@ async function inspectSingleFile(path: string, root: string, st: BigIntStats) {
     item.lineCount = lineCount(text);
     item.previewSnippet = text.split('\n', 4).join('\n').trim().slice(0, 220);
   } catch (error) {
-    item.reason = error instanceof Error && !('code' in error) ? error.message : '读取文件内容失败。';
+    item.reason = error instanceof SourceError ? error.message : readFailure().message;
   }
   return item;
 }
@@ -237,7 +245,8 @@ export async function previewLocalPath(inputPath: string) {
   try {
     st = await checkedPath(abs, protectedDirs);
   } catch (error) {
-    if (!(error instanceof Error) || 'code' in error) throw new Error('找不到路径或无读取权限。');
+    if (!(error instanceof SourceError)) throw new SourceError('找不到路径或无读取权限。',
+      'The path was not found or you do not have permission to read it.');
     items.push({ ...previewItem(abs, dirname(abs)), reason: error.message });
     return result;
   }
@@ -245,11 +254,13 @@ export async function previewLocalPath(inputPath: string) {
     items.push(await inspectSingleFile(abs, dirname(abs), st));
     return result;
   }
-  if (!st.isDirectory()) throw new Error('仅支持本地普通文件或文件夹路径。');
+  if (!st.isDirectory()) throw new SourceError('仅支持本地普通文件或文件夹路径。', 'Choose a regular local file or folder.');
   result.isDirectory = true;
 
   async function walk(dir: string, depth: number): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true });
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => {
+      throw new SourceError('无法读取目录，请检查读取权限。', 'Could not read the folder. Check your access permissions.');
+    });
     entries.sort((a, b) => Number(a.isDirectory()) - Number(b.isDirectory()) || a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (items.length >= MAX_BROWSE_ENTRIES) {
@@ -275,7 +286,7 @@ export async function previewLocalPath(inputPath: string) {
 
 async function readSource(abs: string, st: BigIntStats, customTitle?: string) {
   const content = (await readCheckedFile(abs, st)).trimEnd();
-  if (content.trim().length < 5) throw new Error('文件有效正文过短。');
+  if (content.trim().length < 5) throw new SourceError('文件有效正文过短。', 'The file contains too little text to import.');
   return {
     title: (customTitle?.trim() || basename(abs)).slice(0, 100),
     origin: abs,
@@ -290,8 +301,13 @@ async function readSource(abs: string, st: BigIntStats, customTitle?: string) {
 
 export async function readLocalFileForSource(inputPath: string, customTitle?: string) {
   const path = localPath(inputPath);
-  const st = await checkedPath(path, await protectedPaths());
-  return readSource(path, st, customTitle);
+  try {
+    const st = await checkedPath(path, await protectedPaths());
+    return await readSource(path, st, customTitle);
+  } catch (error) {
+    if (error instanceof SourceError) throw error;
+    throw readFailure();
+  }
 }
 
 export async function checkLocalFileChanged(

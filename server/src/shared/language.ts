@@ -30,7 +30,7 @@ export function isLanguage(value: unknown): value is Language {
 }
 
 export function systemLanguage(locale: string): Language {
-  return /^(?:zh|cmn)(?:[-_]|$)/i.test(locale) ? 'zh-CN' : 'en';
+  return /^(?:zh|cmn)(?:[-_.@]|$)/i.test(locale) ? 'zh-CN' : 'en';
 }
 
 export function resolvedInterface(prefs: LanguagePreferences): Language {

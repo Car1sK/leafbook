@@ -8,12 +8,19 @@ import type {
   CompanionTarget,
   TranscriptPreview,
 } from '../../../server/src/shared/companion';
-import { companionApi, pointType, speaker } from '../lib/companion';
+import { companionApi, connectionChanged, pointType } from '../lib/companion';
+import { defaultExplanationLanguage, languageOf, studyText, t, useLanguage, type Language } from '../lib/language';
 import { CompanionInput } from './CompanionInput';
 import '../styles/companion.css';
 
 type Props = { connected: boolean; onSettings: () => void; settingsOpen?: boolean };
 type ProjectData = { project: CompanionProject; entries: CompanionEntry[] };
+const followUpPrompts = [
+  ['这是什么？', 'What does this mean?'],
+  ['用例子讲明白', 'Show me an example'],
+  ['怎样验收？', 'How can I check it?'],
+] as const;
+
 function merge<T extends { id: string }>(item: T, items: T[]) {
   return [item, ...items.filter((v) => v.id !== item.id)];
 }
@@ -31,6 +38,7 @@ function FollowLink({
   following: boolean;
   setFollowing: (next: boolean) => void;
 }) {
+  useLanguage();
   const [pending, setPending] = useState<TranscriptPreview>();
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -68,7 +76,7 @@ function FollowLink({
       <label className="companion-option">
         <input
           type="checkbox"
-          aria-label="跟随会话"
+          aria-label={t('跟随会话', 'Follow chat')}
           checked={following}
           onChange={(e) => {
             setFollowing(e.target.checked);
@@ -76,42 +84,45 @@ function FollowLink({
             setError(false);
           }}
         />
-        跟随会话 · {link.threadId.slice(0, 8)}
+        {t(`跟随会话 · ${link.threadId.slice(0, 8)}`, `Follow chat · ${link.threadId.slice(0, 8)}`)}
       </label>
       {error ? (
-        <small role="status">读取失败，已停止跟随。</small>
+        <small role="status">{t('读取失败，已停止跟随。', 'Couldn’t read the chat. Following is off.')}</small>
       ) : pending ? (
         <button type="button" className="link-btn" onClick={() => open(pending)}>
-          预览新增对话
+          {t('预览新增对话', 'Preview new messages')}
         </button>
       ) : (
-        <small>仅在此页可见时检查，不自动发送给模型。</small>
+        <small>{t('仅在此页可见时检查，不自动发送给模型。', 'Checks only while this page is visible. Nothing is sent automatically.')}</small>
       )}
     </div>
   );
 }
 
 export function Companion({ connected, onSettings, settingsOpen }: Props) {
+  useLanguage();
   const [projects, setProjects] = useState<CompanionProject[]>([]);
   const [current, setCurrent] = useState<ProjectData>();
+  const [draftLanguage, setDraftLanguage] = useState<Language>();
   const [watched, watch] = useState<string>();
   const [view, setView] = useState<'import' | 'point' | 'quiet'>('import');
   const [incoming, setIncoming] = useState<TranscriptPreview>();
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [showReuse, setShowReuse] = useState(false);
   const [target, setTarget] = useState<CompanionTarget>();
   const [refresh, setRefresh] = useState(0);
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(true);
   const request = useRef<AbortController | null>(null);
   const project = current?.project;
+  const explanationLanguage = project ? languageOf(project) : draftLanguage ?? defaultExplanationLanguage();
   const entry = current?.entries.find((e) => e.id === selected);
   const point = entry?.insight;
   const [askBusy, setAskBusy] = useState(false);
   function clear() {
-    setNotice('');
+    setShowReuse(false);
     setError('');
     setQuestion('');
     setIncoming(undefined);
@@ -124,6 +135,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
   function open(data?: ProjectData) {
     clear();
     watch(undefined);
+    if (!data) setDraftLanguage(undefined);
     setCurrent(data);
     setSelected(data?.entries[0]?.id ?? '');
     setView(data?.entries.length ? 'point' : 'import');
@@ -140,7 +152,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
     setProjects((list) => merge(project, list));
     setSelected(entry.id);
     setView(entry.insight ? 'point' : 'quiet');
-    if (reused) setNotice('已找到相同片段的分析，本次没有重复请求模型。');
+    setShowReuse(reused);
   }
 
   useEffect(() => {
@@ -157,7 +169,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
         }
       })
       .catch(() => {
-        if (!signal.aborted) setError('无法读取伴学记录，请刷新后重试。');
+        if (!signal.aborted) setError(t('无法读取伴学记录，请刷新后重试。', 'Couldn’t load your history. Refresh and try again.'));
       })
       .finally(() => {
         if (!signal.aborted) setLoading(false);
@@ -193,15 +205,23 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
       await fn(controller.signal);
     } catch (e) {
       if (!controller.signal.aborted) {
-        const msg = e instanceof Error ? e.message : '操作未完成，请重试。';
-        setError(msg);
-        if (msg.includes('连接已改变')) updateTarget();
+        setError(e instanceof Error ? e.message : t('操作未完成，请重试。', 'That didn’t work. Please try again.'));
+        if (connectionChanged(e)) updateTarget();
       }
     } finally {
       setBusy(false);
       setAskBusy(false);
       request.current = null;
     }
+  }
+  function changeLanguage(next: Language) {
+    if (!project) return setDraftLanguage(next);
+    void perform(async (signal) => {
+      const { project: saved } = await companionApi.setLanguage(project.id, next, signal);
+      setProjects((list) => list.map((p) => (p.id === saved.id ? saved : p)));
+      setCurrent((prev) => prev && { ...prev, project: saved });
+      setShowReuse(false);
+    });
   }
   function updateEntry(saved: CompanionEntry) {
     setCurrent((prev) => prev && { ...prev, entries: prev.entries.map((e) => (e.id === saved.id ? saved : e)) });
@@ -216,13 +236,18 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
     if (!project || !entry || !target || !question.trim()) return;
     setAskBusy(true);
     void perform(async (signal) => {
-      updateEntry((await companionApi.ask(project.id, entry.id, target.ticket, question.trim(), signal)).entry);
+      const result = await companionApi.ask(project.id, entry.id, target.ticket, question.trim(), signal, explanationLanguage);
+      updateEntry(result.entry);
       setQuestion('');
     });
   }
   function remove() {
-    if (!project || !window.confirm('删除「' + project.title + '」的全部伴学记录和关联？原始对话与书本会保留。'))
-      return;
+    if (!project) return;
+    const prompt = t(
+      `删除「${project.title}」的全部伴学记录和关联？原始对话与书本会保留。`,
+      `Delete all learning history and chat links for “${project.title}”? Your original chats and books will be kept.`,
+    );
+    if (!window.confirm(prompt)) return;
     void perform(async (signal) => {
       await companionApi.remove(project.id, signal);
       setProjects((list) => list.filter((p) => p.id !== project.id));
@@ -233,7 +258,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
   if (loading)
     return (
       <p className="companion-loading" role="status">
-        正在打开伴学…
+        {t('正在打开伴学…', 'Opening Learn by doing…')}
       </p>
     );
   return (
@@ -242,7 +267,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
         <div className="companion-row companion-project">
           <select
             className="text-input"
-            aria-label="伴学项目"
+            aria-label={t('伴学项目', 'Learning project')}
             disabled={busy}
             value={project?.id ?? ''}
             onChange={(e) => {
@@ -251,7 +276,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
               else void perform(async (signal) => open(await companionApi.details(id, signal)));
             }}
           >
-            <option value="">新项目</option>
+            <option value="">{t('新项目', 'New project')}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.title}
@@ -271,27 +296,40 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                   }}
                 >
                   <Plus size={14} />
-                  继续导入
+                  {t('继续导入', 'Import more')}
                 </button>
               )}
               <button type="button" disabled={busy} className="link-btn" onClick={() => open()}>
-                新项目
+                {t('新项目', 'New project')}
               </button>
               <button
                 type="button"
                 disabled={busy}
                 className="link-btn companion-delete"
-                aria-label="删除伴学项目"
-                title="删除伴学项目"
+                aria-label={t('删除伴学项目', 'Delete learning project')}
+                title={t('删除伴学项目', 'Delete learning project')}
                 onClick={remove}
               >
                 <Trash2 size={13} />
-                删除项目
+                {t('删除项目', 'Delete project')}
               </button>
             </div>
           )}
         </div>
       )}
+      <label className="companion-row">
+        {t('讲解语言', 'Explanation language')}
+        <select
+          className="text-input"
+          aria-label={t('讲解语言', 'Explanation language')}
+          value={explanationLanguage}
+          disabled={busy}
+          onChange={(e) => changeLanguage(e.target.value as Language)}
+        >
+          <option value="zh-CN">{t('简体中文', 'Simplified Chinese')}</option>
+          <option value="en">{t('英语', 'English')}</option>
+        </select>
+      </label>
       {view !== 'import' && !busy && project?.links[0] && (
         <FollowLink
           key={project.id + project.links[0].threadId}
@@ -311,19 +349,25 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
           {error}
         </span>
       )}
-      {notice && <small role="status">{notice}</small>}
+      {showReuse && (
+        <small role="status">
+          {t('已找到相同片段的分析，本次没有重复请求模型。', 'Showing the saved analysis for this excerpt. Nothing was sent again.')}
+        </small>
+      )}
       {view === 'import' ? (
         <>
           {current?.entries.length ? (
             <button type="button" disabled={busy} className="link-btn" onClick={() => choose(current.entries[0]!.id)}>
               <ArrowLeft size={13} />
-              返回讲解
+              {t('返回讲解', 'Back to explanation')}
             </button>
           ) : null}
           <CompanionInput
             incoming={incoming}
             key={project?.id ?? 'new'}
             project={project}
+            explanationLanguage={explanationLanguage}
+            disabled={busy}
             target={target}
             onAnalysis={added}
             onUnlink={remember}
@@ -339,8 +383,11 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
               <div className="companion-quiet" role="status">
                 <Check size={18} />
                 <div>
-                  <strong>可以继续手头的工作</strong>
-                  <p>这段对话里暂时没有值得停下来学的地方。遇到新的选择或难点时再导入。</p>
+                  <strong>{t('可以继续手头的工作', 'You can keep going')}</strong>
+                  <p>{t(
+                    '这段对话里暂时没有值得停下来学的地方。遇到新的选择或难点时再导入。',
+                    'Nothing in this chat needs a closer look yet. Import more when you face a decision or get stuck.',
+                  )}</p>
                 </div>
               </div>
             )}
@@ -349,13 +396,19 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                 <span className="companion-kicker">{pointType[point.kind]}</span>
                 <h2>{point.title}</h2>
                 <blockquote>
-                  <span>{speaker[point.role]}的原话</span>
+                  <span>
+                    {{
+                      user: t('我的原话', 'You wrote'),
+                      assistant: t('AI的原话', 'The AI wrote'),
+                      text: t('对话片段的原话', 'Original excerpt'),
+                    }[point.role]}
+                  </span>
                   {point.quote}
                 </blockquote>
                 <p>{point.explanation}</p>
-                <h3>怎么判断</h3>
+                <h3>{t('怎么判断', 'How to decide')}</h3>
                 <p>{point.criterion}</p>
-                <h3>下一步怎么验证</h3>
+                <h3>{t('下一步怎么验证', 'What to check next')}</h3>
                 <p>{point.verify}</p>
                 <div className="companion-actions">
                   <button
@@ -367,10 +420,10 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                     {entry.state === 'learned' ? (
                       <>
                         <Check size={14} />
-                        已理解 · 撤销
+                        {t('已理解 · 撤销', 'Got it · Undo')}
                       </>
                     ) : (
-                      '我理解了'
+                      t('我理解了', 'Got it')
                     )}
                   </button>
                   <button
@@ -379,7 +432,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                     disabled={busy}
                     onClick={() => mark(entry.state === 'dismissed' ? 'open' : 'dismissed')}
                   >
-                    {entry.state === 'dismissed' ? '恢复这条' : '暂时略过'}
+                    {entry.state === 'dismissed' ? t('恢复这条', 'Restore') : t('暂时略过', 'Skip for now')}
                   </button>
                 </div>
                 {entry.discussion.map((v, i) => (
@@ -396,15 +449,15 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                   }}
                 >
                   <div className="companion-actions">
-                    {['这是什么？', '用例子讲明白', '怎样验收？'].map((q) => (
+                    {followUpPrompts.map(([zh, en]) => (
                       <button
                         type="button"
-                        key={q}
+                        key={zh}
                         disabled={busy}
                         className="link-btn"
-                        onClick={() => setQuestion(q)}
+                        onClick={() => setQuestion(studyText(project, zh, en))}
                       >
-                        {q}
+                        {t(zh, en)}
                       </button>
                     ))}
                   </div>
@@ -413,34 +466,37 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                       className="text-input"
                       value={question}
                       maxLength={500}
-                      placeholder="还有哪一步没看懂？"
-                      aria-label="伴学追问"
+                      placeholder={t('还有哪一步没看懂？', 'Which step is still unclear?')}
+                      aria-label={t('伴学追问', 'Follow-up question')}
                       onChange={(e) => setQuestion(e.target.value)}
                       disabled={busy}
                     />
                     {askBusy ? (
                       <button type="button" className="secondary-btn" onClick={() => request.current?.abort()}>
                         <Loader2 size={14} className="spin" />
-                        停止
+                        {t('停止', 'Stop')}
                       </button>
                     ) : target ? (
                       <button type="submit" disabled={busy || !question.trim()} className="primary-btn">
-                        追问
+                        {t('追问', 'Ask')}
                       </button>
                     ) : (
                       <button type="button" className="secondary-btn" onClick={onSettings}>
-                        连接模型
+                        {t('连接模型', 'Connect a model')}
                       </button>
                     )}
                   </div>
-                  {target && <small>仅把当前讲解、引用原话和这次问题发送给 {target.label}。</small>}
+                  {target && <small>{t(
+                    `仅把当前讲解、引用原话和这次问题发送给 ${target.label}。`,
+                    `Only this explanation, the original quote and your question will be sent to ${target.label}.`,
+                  )}</small>}
                 </form>
               </article>
             )}
           </div>
           {!!current?.entries.length && (
-            <nav aria-label="项目学习记录" className="companion-history">
-              <h3>项目学习记录</h3>
+            <nav aria-label={t('项目学习记录', 'Project history')} className="companion-history">
+              <h3>{t('项目学习记录', 'Project history')}</h3>
               {current.entries.map((item) => (
                 <button
                   key={item.id}
@@ -452,7 +508,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                   {item.state === 'learned' ? <Check size={14} /> : <ChevronRight size={14} />}
                   <span>
                     {item.insight?.title}
-                    {item.state === 'dismissed' ? ' · 已略过' : ''}
+                    {item.state === 'dismissed' ? t(' · 已略过', ' · Skipped') : ''}
                   </span>
                 </button>
               ))}

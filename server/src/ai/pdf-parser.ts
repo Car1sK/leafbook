@@ -1,7 +1,7 @@
 import type { BookSourceMeta, SourceDocument } from '../types.js';
 import type { PDFPageProxy } from 'unpdf/pdfjs';
 import { parseDocument, type ParseJob } from './document-parser.js';
-import { appendixPattern, cleanPagedText, MAX_SOURCE_CHARS, referenceHeading, resumesAfterReferences } from './source-text.js';
+import { appendixPattern, cleanPagedText, MAX_SOURCE_CHARS, referenceHeading, resumesAfterReferences, SourceError } from './source-text.js';
 import { sourceMetaWithSkeleton } from './source-skeleton.js';
 import { PdfMathLimitError, placePdfMath, type PdfItem as TextItem } from './pdf-math.js';
 
@@ -193,11 +193,13 @@ export function extractPdfTextWithMeta(buffer: Buffer, title = '', original?: So
 }
 
 function densePage(page: number) {
-  return new Error('PDF 第 ' + page + ' 页的文字或图形过于密集，请简化该页、拆分内容或转为文本后上传。');
+  return new SourceError('PDF 第 ' + page + ' 页的文字或图形过于密集，请简化该页、拆分内容或转为文本后上传。',
+    `Page ${page} of this PDF has too much text or graphics. Simplify the page, split the content or export it as text before uploading.`);
 }
 
 function tooComplex() {
-  return new Error('这份 PDF 的内容过于复杂，请按章节拆分或导出为文本后上传。');
+  return new SourceError('这份 PDF 的内容过于复杂，请按章节拆分或导出为文本后上传。',
+    'This PDF is too complex to process. Split it by chapter or export it as text before uploading.');
 }
 
 type TextContent = Awaited<ReturnType<PDFPageProxy['getTextContent']>>;
@@ -235,16 +237,21 @@ async function pageItems(page: PDFPageProxy, n: number, budget: Budget) {
 }
 
 export async function parsePdf(bytes: Uint8Array, title: string, original?: ParseJob['original']) {
-  if (!bytes.length) throw new Error('PDF 文件为空。');
+  if (!bytes.length) throw new SourceError('PDF 文件为空。', 'The PDF is empty.');
   const { getDocumentProxy, registerImageDecoders } = await import('unpdf');
   registerImageDecoders();
   const doc = await getDocumentProxy(bytes);
   try {
     const totalPages = doc.numPages;
-    if (!Number.isSafeInteger(totalPages) || totalPages < 1) throw new Error('PDF 页数异常，请重新导出后上传。');
-    if (totalPages > MAX_PAGES) throw new Error('单份 PDF 最多 ' + MAX_PAGES + ' 页，请按章节拆分后上传。');
-    const mismatch = '页数或正文与现有资料不一致。请选用当时上传的同一份 PDF，已有资料和引用已保留。';
-    if (original?.meta?.pageCount && original.meta.pageCount !== totalPages) throw new Error(mismatch);
+    if (!Number.isSafeInteger(totalPages) || totalPages < 1) throw new SourceError('PDF 页数异常，请重新导出后上传。',
+      'The PDF has an invalid page count. Export it again and upload the new file.');
+    if (totalPages > MAX_PAGES) throw new SourceError('单份 PDF 最多 ' + MAX_PAGES + ' 页，请按章节拆分后上传。',
+      `Each PDF can have up to ${MAX_PAGES} pages. Split it by chapter before uploading.`);
+    const mismatch = () => new SourceError(
+      '页数或正文与现有资料不一致。请选用当时上传的同一份 PDF，已有资料和引用已保留。',
+      'The page count or text differs from the saved source. Choose the same PDF you originally uploaded. Your source and citations are unchanged.',
+    );
+    if (original?.meta?.pageCount && original.meta.pageCount !== totalPages) throw mismatch();
 
     const sizes: PageSize[] = [];
     const pages: Line[][] = [], prior: Line[][] = [];
@@ -284,13 +291,15 @@ export async function parsePdf(bytes: Uint8Array, title: string, original?: Pars
         try {
           const { fnArray } = await page.getOperatorList();
           if (fnArray.some(op => op === OPS.paintImageXObject || op === OPS.paintInlineImageXObject || op === OPS.paintImageMaskXObject)) {
-            throw new Error('检测到该 PDF（共 ' + totalPages + ' 页）为纯图片扫描件，建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。');
+            throw new SourceError('检测到该 PDF（共 ' + totalPages + ' 页）为纯图片扫描件，建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。',
+              `This ${totalPages}-page PDF appears to be an image-only scan. Convert it to Markdown with MinerU or Doc2X before importing.`);
           }
         } finally {
           page.cleanup();
         }
       }
-      throw new Error('未能从该 PDF（共 ' + totalPages + ' 页）提取出有效文字（可能是纯图片扫描件），建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。');
+      throw new SourceError('未能从该 PDF（共 ' + totalPages + ' 页）提取出有效文字（可能是纯图片扫描件），建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。',
+        `Could not extract usable text from this ${totalPages}-page PDF. It may be a scan. Try converting it to Markdown with MinerU or Doc2X before importing.`);
     }
 
     const bookmarks: string[] = [];
@@ -311,11 +320,12 @@ export async function parsePdf(bytes: Uint8Array, title: string, original?: Pars
       // Before coordinate-based parsing, empty pages were omitted and PDF text order was retained.
       const text = plain.map((p, i) => p.trim() ? '<!-- page:' + (i+1) + ' -->\n' + p.trim() : '')
         .filter(Boolean).join('\n\n');
-      if (!samePages(original.content, text)) throw new Error(mismatch);
+      if (!samePages(original.content, text)) throw mismatch();
     }
     const plainChars = content.replace(/<!--\s*(?:page:\d+|ref-section:(?:start|end))\s*-->/g, '').trim().length;
     if (plainChars < MIN_TEXT_CHARS) {
-      throw new Error('检测到该 PDF（共 ' + totalPages + ' 页）几乎没有可提取文字（可能是纯图片扫描件），建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。');
+      throw new SourceError('检测到该 PDF（共 ' + totalPages + ' 页）几乎没有可提取文字（可能是纯图片扫描件），建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。',
+        `This ${totalPages}-page PDF has very little readable text. It may be a scan. Try converting it to Markdown with MinerU or Doc2X before importing.`);
     }
     const meta: BookSourceMeta = { docFormat: 'pdf', pageCount: totalPages, referencesExcludedCount };
     return { content, pageCount: totalPages, meta: sourceMetaWithSkeleton({ title, content, meta }) };

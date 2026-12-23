@@ -3,6 +3,7 @@ import type { LookupFunction } from 'node:net';
 import { promisify } from 'node:util';
 import { Agent, Dispatcher1Wrapper, EnvHttpProxyAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
 import type { ProxyMode, ProxyPublicStatus } from '../types.js';
+import { uiText } from '../languages.js';
 import { windowsSystemTool } from '../security/system-tools.js';
 
 const execFileAsync = promisify(execFile);
@@ -10,6 +11,18 @@ const execFileAsync = promisify(execFile);
 const REG_INTERNET_SETTINGS = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 const ALWAYS_BYPASS = ['localhost', '127.0.0.1', '::1', '[::1]'];
 const SYSTEM_PROXY_TTL_MS = 3_000;
+
+// A warning may originate at startup and outlive several UI language changes.
+export const proxyWarnings = {
+  migration: [
+    '暂时无法加密旧代理认证信息。请恢复系统加密服务，或重新填写代理地址。',
+    'Cannot encrypt the previous proxy credentials. Restore the system encryption service or enter the proxy address again.',
+  ],
+  credentials: [
+    '代理认证信息无法读取。已保留代理地址，请重新填写认证信息或切换连接方式。',
+    'Cannot read the saved proxy credentials. The proxy address is unchanged. Enter your credentials again or change the connection method.',
+  ],
+} as const;
 
 const proxyRoutes = new WeakMap<Dispatcher, EnvHttpProxyAgent.Options>();
 
@@ -44,34 +57,34 @@ export interface DetectedSystemProxy {
 export function normalizeProxyUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new Error('代理地址不能为空，例如 http://127.0.0.1:7890');
+    throw new Error(uiText('代理地址不能为空，例如 http://127.0.0.1:7890', 'Enter a proxy address, such as http://127.0.0.1:7890.'));
   }
   if (/^socks\d*h?:\/\//i.test(trimmed)) {
-    throw new Error('暂不支持直接填 SOCKS 协议地址，请填写代理软件的 HTTP / 混合端口（如 Clash 的 http://127.0.0.1:7890 或 7897、v2rayN 的 http://127.0.0.1:10809）。');
+    throw new Error(uiText('暂不支持直接填 SOCKS 协议地址，请填写代理软件的 HTTP / 混合端口（如 Clash 的 http://127.0.0.1:7890 或 7897、v2rayN 的 http://127.0.0.1:10809）。', 'SOCKS URLs are unsupported. Use the HTTP or mixed port in your proxy app, such as http://127.0.0.1:7890 or port 7897 for Clash, or http://127.0.0.1:10809 for v2rayN.'));
   }
   const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`;
   let parsed: URL;
   try {
     parsed = new URL(withScheme);
   } catch {
-    throw new Error('代理地址格式无效，请输入类似 http://127.0.0.1:7890 的地址。');
+    throw new Error(uiText('代理地址格式无效，请输入类似 http://127.0.0.1:7890 的地址。', 'Invalid proxy address. Enter an address such as http://127.0.0.1:7890.'));
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('代理地址仅支持 http:// 或 https://（请使用代理软件的 HTTP 或混合端口）。');
+    throw new Error(uiText('代理地址仅支持 http:// 或 https://（请使用代理软件的 HTTP 或混合端口）。', 'Proxy URLs must start with http:// or https://. Use the HTTP or mixed port in your proxy app.'));
   }
   if (!parsed.hostname) {
-    throw new Error('代理地址缺少主机名或端口，例如 http://127.0.0.1:7890。');
+    throw new Error(uiText('代理地址缺少主机名或端口，例如 http://127.0.0.1:7890。', 'Enter the host and port for the proxy, such as http://127.0.0.1:7890.'));
   }
   if (!trimmed.includes('@')) return parsed.origin;
   if (!parsed.username || /[/?#\\].*@/.test(withScheme.slice(withScheme.indexOf('://') + 3))) {
-    throw new Error('代理认证格式无效，请填写用户名并对密码中的特殊字符进行 URL 编码。');
+    throw new Error(uiText('代理认证格式无效，请填写用户名并对密码中的特殊字符进行 URL 编码。', 'Enter a proxy username and URL-encode any special characters in the password.'));
   }
   try {
     const user = encodeURIComponent(decodeURIComponent(parsed.username));
     const password = parsed.password ? `:${encodeURIComponent(decodeURIComponent(parsed.password))}` : '';
     return `${parsed.protocol}//${user}${password}@${parsed.host}`;
   } catch {
-    throw new Error('代理认证信息编码无效，请检查用户名和密码。');
+    throw new Error(uiText('代理认证信息编码无效，请检查用户名和密码。', 'Invalid proxy credentials. Check the URL encoding of the username and password.'));
   }
 }
 
@@ -347,7 +360,8 @@ function readEnvProxy(): { httpProxy?: string; httpsProxy?: string; noProxy: str
 export class ProxyManager {
   #mode: ProxyMode = 'system';
   #customUrl = '';
-  #warning?: string;
+  #warning?: readonly [string, string];
+  #unsupportedProtocol = false;
   #activeKey = 'direct';
   #activeDispatcher: Dispatcher | undefined;
   #lastStatus: ProxyPublicStatus = {
@@ -373,7 +387,10 @@ export class ProxyManager {
     const normalized = customUrl?.trim() ? normalizeProxyUrl(customUrl) : '';
     ++this.#configuration;
     this.#mode = mode;
-    this.#warning = opts?.warning;
+    const warning = opts?.warning;
+    this.#warning = warning
+      ? Object.values(proxyWarnings).find(([zh, en]) => warning === zh || warning === en) ?? [warning, warning]
+      : undefined;
     this.#customUrl = normalized;
     return this.refresh({ force: opts?.forceRefresh ?? true });
   }
@@ -382,6 +399,7 @@ export class ProxyManager {
   #publish(source: ProxyPublicStatus['source'], effective?: string, system?: DetectedSystemProxy): ProxyPublicStatus {
     const effectiveUrl = effective ? new URL(effective).origin : undefined;
     const known = system?.rawServer ? parseWindowsProxyServer(system.rawServer).httpsProxy : undefined;
+    this.#unsupportedProtocol = source === 'direct' && !!system?.unsupportedProtocol;
     this.#lastStatus = {
       mode: this.#mode,
       source,
@@ -389,9 +407,6 @@ export class ProxyManager {
       ...(effectiveUrl ? { effectiveUrl } : {}),
       ...(source === 'system' ? { detectedSystemUrl: effectiveUrl } : {}),
       ...(known ? { lastKnownSystemAddress: new URL(known).origin } : {}),
-      ...(source === 'direct' && system?.unsupportedProtocol
-        ? { warning: '系统代理协议暂不支持，请改用代理软件的 HTTP / 混合端口或在下方手动填写。' }
-        : {}),
     };
     return this.getStatus();
   }
@@ -477,7 +492,11 @@ export class ProxyManager {
   }
 
   getStatus(): ProxyPublicStatus {
-    return { ...this.#lastStatus, ...(this.#warning ? {warning: this.#warning} : {}) };
+    const warning = this.#warning ? uiText(...this.#warning) : this.#unsupportedProtocol
+      ? uiText('系统代理协议暂不支持，请改用代理软件的 HTTP / 混合端口或在下方手动填写。',
+        'The system proxy protocol is unsupported. Use the HTTP or mixed port in your proxy app, or enter the address below.')
+      : undefined;
+    return { ...this.#lastStatus, ...(warning ? { warning } : {}) };
   }
 
   #swapDispatcher(nextKey: string, factory: () => Dispatcher): void {

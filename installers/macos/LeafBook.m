@@ -1,6 +1,12 @@
 #import <Cocoa/Cocoa.h>
 #import <dispatch/dispatch.h>
 
+static BOOL useChinese(void) {
+    NSString *locale = NSLocale.preferredLanguages.firstObject ?: NSLocale.currentLocale.localeIdentifier;
+    NSString *language = [NSLocale componentsFromLocaleIdentifier:locale][NSLocaleLanguageCode];
+    return [language isEqualToString:@"zh"] || [language isEqualToString:@"cmn"];
+}
+
 // Drain stderr while the service runs. Keep only a short diagnostic in memory.
 static NSString *readDiagnostic(NSFileHandle *stream) {
     NSMutableData *tail = [NSMutableData data];
@@ -33,9 +39,10 @@ static NSString *readDiagnostic(NSFileHandle *stream) {
     [bar addItem:item];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"LeafBook"];
     item.submenu = menu;
-    [menu addItemWithTitle:@"打开书库" action:@selector(openLibrary:) keyEquivalent:@"o"].target = self;
+    BOOL zh = useChinese();
+    [menu addItemWithTitle:(zh ? @"打开书库" : @"Open Library") action:@selector(openLibrary:) keyEquivalent:@"o"].target = self;
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"退出 LeafBook" action:@selector(terminate:) keyEquivalent:@"q"];
+    [menu addItemWithTitle:(zh ? @"退出 LeafBook" : @"Quit LeafBook") action:@selector(terminate:) keyEquivalent:@"q"];
     NSApp.mainMenu = bar;
     [self openLibrary:nil];
 }
@@ -43,9 +50,11 @@ static NSString *readDiagnostic(NSFileHandle *stream) {
 - (void)showError:(NSString *)details {
     NSAlert *alert = [NSAlert new];
     alert.alertStyle = NSAlertStyleCritical;
-    alert.messageText = @"无法打开 LeafBook 书库";
-    alert.informativeText = details.length ? details : @"本地服务意外退出。请重新打开 LeafBook。";
-    [alert addButtonWithTitle:@"好"];
+    BOOL zh = useChinese();
+    alert.messageText = zh ? @"无法打开 LeafBook 书库" : @"LeafBook couldn’t open your library";
+    alert.informativeText = details.length ? details : (zh ? @"本地服务意外退出。请重新打开 LeafBook。"
+                                                       : @"The local service stopped unexpectedly. Please reopen LeafBook.");
+    [alert addButtonWithTitle:(zh ? @"好" : @"OK")];
     if (@available(macOS 14.0, *)) [NSApp activate];
     else [NSApp activateIgnoringOtherApps:YES];
     [alert runModal];
@@ -69,6 +78,10 @@ static NSString *readDiagnostic(NSFileHandle *stream) {
     if (_quitting || _tasks.count >= 2 || NSApp.modalWindow) return;
     NSURL *payload = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"payload" isDirectory:YES];
     NSTask *task = [NSTask new];
+    // Finder can launch an app without the shell's locale variables.
+    NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+    if (![environment[@"LANG"] length]) environment[@"LANG"] = useChinese() ? @"zh_CN.UTF-8" : @"en_US.UTF-8";
+    task.environment = environment;
     task.currentDirectoryURL = payload;
     task.executableURL = [payload URLByAppendingPathComponent:@"runtime/node"];
     task.arguments = @[@"--no-warnings=ExperimentalWarning",

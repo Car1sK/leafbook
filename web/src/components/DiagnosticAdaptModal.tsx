@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import { useEffect, useState } from 'react';
 import { Check, Compass, Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -19,13 +20,14 @@ export function DiagnosticAdaptModal({
   onToast,
   onClose,
 }: DiagnosticAdaptModalProps) {
+  const language = useLanguage();
   const [questions, setQuestions] = useState<DiagnosticQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [userNote, setUserNote] = useState('');
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [adapting, setAdapting] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | Parameters<typeof t> | null>(null);
 
   useEscapeStack(open, onClose, 38);
 
@@ -51,7 +53,7 @@ export function DiagnosticAdaptModal({
       setQuestions(res.questions);
       setAnswers({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : '生成摸底题失败，请重试。');
+      setError(err instanceof Error ? err.message : ['生成摸底题失败，请重试。', 'Couldn’t create the placement quiz. Try again.']);
     } finally {
       setLoadingQuestions(false);
     }
@@ -73,7 +75,7 @@ export function DiagnosticAdaptModal({
       });
 
     if (answeredList.length === 0 && !userNote.trim()) {
-      setError('请先勾选摸底题选项，或写一句你想调整的学习重点。');
+      setError(['请先勾选摸底题选项，或写一句你想调整的学习重点。', 'Answer at least one question or describe what you’d like to focus on.']);
       return;
     }
 
@@ -86,33 +88,35 @@ export function DiagnosticAdaptModal({
       });
       onUpdated(res.book);
       setSummary(res.summary);
-      onToast('目录已无损调整，所有已学内容完整保留。');
+      onToast(t('目录已无损调整，所有已学内容完整保留。', 'Outline updated. All your previous lessons are intact.'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '自适应调整目录失败。');
+      setError(err instanceof Error ? err.message : ['自适应调整目录失败。', 'Couldn’t update the outline.']);
     } finally {
       setAdapting(false);
     }
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="摸底与调整路线">
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('摸底与调整路线', 'Placement quiz and study path')}>
       <div className="modal-card diagnostic-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h3>
-              <Compass size={16} /> 摸底并调整路线
+              <Compass size={16} /> {t('摸底并调整路线', 'Adjust your study path')}
             </h3>
             <p className="modal-sub">
-              跳过你已掌握的基础章节、补强薄弱部分；<strong>不会删除</strong>任何已生成的学习笔记。
+              {language === 'en'
+                ? <>Skip the basics you know and focus on weaker areas. <strong>All your study notes are kept.</strong></>
+                : <>跳过你已掌握的基础章节、补强薄弱部分；<strong>不会删除</strong>任何已生成的学习笔记。</>}
             </p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭弹窗">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('关闭弹窗', 'Close dialog')}>
             <X size={16} />
           </button>
         </div>
 
         <form className="diagnostic-modal__body" onSubmit={handleApplyAdapt}>
-          {error && <div className="inline-alert inline-alert--error">{error}</div>}
+          {error && <div className="inline-alert inline-alert--error">{typeof error === 'string' ? error : t(...error)}</div>}
           {summary && (
             <div className="inline-alert inline-alert--ok">
               <Check size={14} /> {summary}
@@ -121,7 +125,7 @@ export function DiagnosticAdaptModal({
 
           {questions.length === 0 ? (
             <div className="diagnostic-modal__intro">
-              <p>先做 3 道摸底题定位基础，也可以直接在下方写明你想调整的方向（如：“已熟悉基础语法，想重点补实战架构”）。</p>
+              <p>{t('先做 3 道摸底题定位基础，也可以直接在下方写明你想调整的方向（如：“已熟悉基础语法，想重点补实战架构”）。', 'Take a 3-question quiz or describe what you want to change below. For example, “I know basic syntax and want to focus on real-world architecture.”')}</p>
               <button
                 type="button"
                 className="btn btn--soft"
@@ -130,11 +134,11 @@ export function DiagnosticAdaptModal({
               >
                 {loadingQuestions ? (
                   <>
-                    <Loader2 size={14} className="spin" /> 正在出 3 道摸底题…
+                    <Loader2 size={14} className="spin" /> {t('正在出 3 道摸底题…', 'Preparing 3 questions…')}
                   </>
                 ) : (
                   <>
-                    <Sparkles size={14} /> 生成 3 道摸底题
+                    <Sparkles size={14} /> {t('生成 3 道摸底题', 'Create a 3-question quiz')}
                   </>
                 )}
               </button>
@@ -171,11 +175,11 @@ export function DiagnosticAdaptModal({
           )}
 
           <div className="field-group">
-            <label htmlFor="adapt-note">补充调整说明（选填）</label>
+            <label htmlFor="adapt-note">{t('补充调整说明（选填）', 'What would you like to change? (optional)')}</label>
             <input
               id="adapt-note"
               type="text"
-              placeholder="例如：跳过基础安装，在状态机之后加一章实战排错…"
+              placeholder={t('例如：跳过基础安装，在状态机之后加一章实战排错…', 'Skip setup and add a hands-on troubleshooting chapter after state machines…')}
               value={userNote}
               onChange={(e) => setUserNote(e.target.value)}
             />
@@ -183,16 +187,16 @@ export function DiagnosticAdaptModal({
 
           <div className="modal-footer">
             <button type="button" className="btn btn--ghost" onClick={onClose}>
-              {summary ? '完成' : '取消'}
+              {summary ? t('完成', 'Done') : t('取消', 'Cancel')}
             </button>
             <button type="submit" className="btn btn--primary" disabled={adapting}>
               {adapting ? (
                 <>
-                  <Loader2 size={14} className="spin" /> 正在调整目录…
+                  <Loader2 size={14} className="spin" /> {t('正在调整目录…', 'Updating outline…')}
                 </>
               ) : (
                 <>
-                  <Sparkles size={14} /> 应用调整
+                  <Sparkles size={14} /> {t('应用调整', 'Apply changes')}
                 </>
               )}
             </button>

@@ -23,7 +23,12 @@ export const assets = [
 
 export function readAsset(folder: string, asset: (typeof assets)[number]) {
   const data = readFileSync(join(folder, asset.path));
-  if (data.length !== asset.bytes || createHash('sha256').update(data).digest('hex') !== asset.sha256)
-    throw new Error('本地语义模型校验失败，请重新获取模型。');
+  if (data.length !== asset.bytes || createHash('sha256').update(data).digest('hex') !== asset.sha256) {
+    // The offline preparation script loads this .ts file directly in Node, outside the HTTP server.
+    const locale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale;
+    throw new Error(/^(?:zh|cmn)(?:[-_]|$)/i.test(locale)
+      ? '本地语义模型校验失败，请重新获取模型。'
+      : 'The local semantic search model failed verification. Download it again.');
+  }
   return data;
 }

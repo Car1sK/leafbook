@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
@@ -12,14 +13,15 @@ interface CitationPillProps {
 }
 
 export function CitationPill({ citations, children, footer, onSelect }: CitationPillProps) {
+  useLanguage();
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const first = citations[0]!;
   const multiple = citations.length > 1;
   const title = multiple
-    ? `选择引用页 · ${first.sourceTitle}`
+    ? t(`选择引用页 · ${first.sourceTitle}`, `Choose a cited page · ${first.sourceTitle}`)
     : footer
       ? first.sourceTitle + (first.heading ? ` · ${first.heading}` : '')
-      : `查看原文溯源：${first.sourceTitle}`;
+      : t(`查看原文溯源：${first.sourceTitle}`, `View source · ${first.sourceTitle}`);
   return (
     <>
       <button
@@ -124,14 +126,14 @@ function CitationPages({
       ref={panel}
       className="citation-pages"
       role="dialog"
-      aria-label={`选择引用页 · ${citations[0]!.sourceTitle}`}
+      aria-label={t(`选择引用页 · ${citations[0]!.sourceTitle}`, `Choose a cited page · ${citations[0]!.sourceTitle}`)}
     >
       {citations.map((citation, index) => (
         <button
           key={citation.tag}
           type="button"
           data-citation-tag={citation.tag}
-          aria-label={`第 ${citation.pageNum} 页`}
+          aria-label={t(`第 ${citation.pageNum} 页`, `Page ${citation.pageNum}`)}
           title={citation.heading}
           onKeyDown={event => {
             const next = {

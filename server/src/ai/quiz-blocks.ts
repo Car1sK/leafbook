@@ -6,6 +6,9 @@ import type { QuizCheck } from '../shared/quiz.js';
 import type { Answer } from '../storage/answers.js';
 import { hashQuizQuestion, parseQuizPayload, quizKey, quizIdentity, type ParsedQuizItem } from '../shared/quiz.js';
 
+import { uiText } from '../languages.js';
+import { studyText, type StudyLanguages } from '../shared/language.js';
+
 export interface QuizRef {
   key: string;
   item: ParsedQuizItem;
@@ -67,17 +70,17 @@ export function replaceOneQuiz(text: string, row: QuizRef, replacement: object) 
 
 export function currentQuiz(answer: Answer, id: string, version?: number) {
   if (version !== undefined && version !== (answer.version ?? 1))
-    throw new Error('当前版本已经改变，请重新打开题目。');
+    throw new Error(uiText('当前版本已经改变，请重新打开题目。', 'This version changed. Open the quiz again.'));
   const found = quizzesIn(answer.content)
     .map(row => ({ ...row, ...quizIdentity(row.item, answer.quality?.quizzes) }))
     .filter(row => row.hash === id);
   const first = found[0];
   if (!first || (answer.quality?.quizzes?.length && !first.check) || found.some(row => row.key !== first.key))
-    throw new Error('题目已变更或不存在，请刷新后再答。');
+    throw new Error(uiText('题目已变更或不存在，请刷新后再答。', 'This question changed or is no longer available. Refresh and try again.'));
   const conflict =
     first.item.conflict ??
     quizConflict(first.item) ??
-    (first.check?.status === 'conflict' ? first.check.reason || '核对结果有分歧。' : undefined);
+    (first.check?.status === 'conflict' ? first.check.reason || uiText('核对结果有分歧。', 'The checks disagree.') : undefined);
   return { ...first, conflict };
 }
 
@@ -106,9 +109,9 @@ export function contradictoryQuestions(rows: QuizRef[]) {
 
 export function changedQuiz(answer: Answer, edit: QuizEdit) {
   if (answer.status !== 'ready' || answer.content !== edit.original)
-    throw new Error('讲解已经改变，请重新打开题目。');
+    throw new Error(uiText('讲解已经改变，请重新打开题目。', 'This lesson changed. Reopen the quiz.'));
   const old = currentQuiz(answer, edit.questionHash, edit.from);
-  if (!old.conflict) throw new Error('这道题已经处理过了。');
+  if (!old.conflict) throw new Error(uiText('这道题已经处理过了。', 'This question was already resolved.'));
   const content = replaceOneQuiz(answer.content, old, edit.replacement);
   const quizzes: QuizCheck[] = [];
   let inserted = false;
@@ -118,11 +121,11 @@ export function changedQuiz(answer: Answer, edit: QuizEdit) {
   for (const row of rows) {
     if (row.from === old.from && row.index === old.index) {
       if (row.key !== edit.check.key || row.item.conflict || quizConflict(row.item))
-        throw new Error('新答案仍有冲突，已保留原题。');
+        throw new Error(uiText('新答案仍有冲突，已保留原题。', 'The new answer still conflicts with the explanation. The original question was kept.'));
       quizzes.push(edit.check);
       inserted = true;
     } else {
-      if (row.key === edit.check.key) throw new Error('新题与现有题目重复。请重新出题。');
+      if (row.key === edit.check.key) throw new Error(uiText('新题与现有题目重复。请重新出题。', 'The new question duplicates an existing one. Try another.'));
       const { hash, check } = quizIdentity(row.item, answer.quality?.quizzes);
       if (quizzes.some(q => q.key === row.key)) continue;
       if (check) {
@@ -135,37 +138,38 @@ export function changedQuiz(answer: Answer, edit: QuizEdit) {
       legacyIds.add(hash);
       quizzes.push(
         conflicts.has(hash)
-          ? { key: row.key, id, status: 'conflict', reason: '相同题目给出了不同的正确选项。' }
-          : { key: row.key, id, status: 'unverified', reason: '旧题未经独立核对。' },
+          ? { key: row.key, id, status: 'conflict', reason: studyText(answer.generationLanguages, '相同题目给出了不同的正确选项。', 'The same question has conflicting answer keys.') }
+          : { key: row.key, id, status: 'unverified', reason: studyText(answer.generationLanguages, '旧题未经独立核对。', 'This older question has not been independently checked.') },
       );
     }
   }
-  if (!inserted) throw new Error('新题格式不完整，已保留原题。');
+  if (!inserted) throw new Error(uiText('新题格式不完整，已保留原题。', 'The new question is incomplete. The original was kept.'));
   return { content, quality: { ...answer.quality, quizzes } };
 }
 
-export function exportQuizzes(text: string, checks?: QuizCheck[]) {
+export function exportQuizzes(text: string, checks?: QuizCheck[], study?: StudyLanguages) {
+  const t = (zh: string, en: string) => studyText(study, zh, en);
   const blocks = new Map(quizzesIn(text).map(row => [row.from, row]));
   for (const ref of [...blocks.values()].reverse()) {
     const lines = parseQuizPayload(ref.block)
       .map(({ raw, item }) => {
         if (!item) return ['```json', JSON.stringify(raw, null, 2), '```'].join('\n');
         const { check } = quizIdentity(item, checks);
-        const parts = [`**随堂小测**：${item.question}`, ''];
+        const parts = [t('**随堂小测**：', '**Quiz** — ') + item.question, ''];
         item.options.forEach((opt, i) => parts.push(`- ${String.fromCharCode(65 + i)}. ${opt}`));
-        if (item.hint) parts.push('', `**提示**：${item.hint}`);
+        if (item.hint) parts.push('', t('**提示**：', '**Hint** — ') + item.hint);
         if (check?.status === 'conflict' || item.conflict || quizConflict(item)) {
-          parts.push('', '**答案存疑，暂不判分。**');
+          parts.push('', t('**答案存疑，暂不判分。**', '**Grading paused. Check the disputed answer.**'));
         } else {
           const label =
             check?.status === 'confirmed'
-              ? '手动确认的答案'
+              ? t('手动确认的答案', 'Answer confirmed by the reader')
               : check?.status === 'unverified'
-                ? '参考答案（未完成核验）'
-                : '参考答案';
+                ? t('参考答案（未完成核验）', 'Suggested answer (unverified)')
+                : t('参考答案', 'Suggested answer');
           parts.push(
             '',
-            `**${label}**：${String.fromCharCode(65 + item.answerIndex)}${item.explanation ? ' — ' + item.explanation : ''}`,
+            `**${label}**${t('：', ' — ')}${String.fromCharCode(65 + item.answerIndex)}${item.explanation ? ' — ' + item.explanation : ''}`,
           );
         }
         return parts

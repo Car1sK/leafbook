@@ -1,3 +1,4 @@
+import { t, useLanguage } from './language';
 import { useEffect, useRef, useState } from 'react';
 import { DOCUMENT_UPLOAD_MB, MAX_SOURCES_PER_BOOK, TEXT_UPLOAD_MB } from '../../../server/src/source-limits';
 import { api, ApiError } from './api';
@@ -8,13 +9,43 @@ export { MAX_SOURCES_PER_BOOK, MAX_AUTO_SOURCES_PER_BOOK } from '../../../server
 
 export function uploadFormat(file: File) {
   const name = file.name.toLowerCase();
-  if (name.endsWith('.ppt')) throw new Error('请另存为 PPTX 或 PDF 后再上传。');
+  if (name.endsWith('.ppt')) throw new Error(t('请另存为 PPTX 或 PDF 后再上传。', 'Save the presentation as a PPTX or PDF, then upload it.'));
   const format = file.type === 'application/pdf' || name.endsWith('.pdf') ? 'pdf'
     : file.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' || name.endsWith('.pptx') ? 'pptx'
     : 'text';
   const limit = format === 'text' ? TEXT_UPLOAD_MB : DOCUMENT_UPLOAD_MB;
-  if (file.size > limit * 1024 * 1024) throw new Error(`文件超过 ${limit} MB，请拆分后再导入。`);
+  if (file.size > limit * 1024 * 1024) throw new Error(t(`文件超过 ${limit} MB，请拆分后再导入。`, `This file exceeds ${limit} MB. Split it into smaller files before importing.`));
   return format;
+}
+
+export function sourceKindLabel(kind: BookSource['kind']) {
+  if (kind === 'local-file') return t('本地源码', 'Local code');
+  if (kind === 'url') return t('网页', 'Web page');
+  if (kind === 'file') return t('文档', 'Document');
+  return t('文本', 'Text');
+}
+
+// Only localize the labels assigned by source discovery. Preserve custom labels.
+export function sourceAuthorityLabel(label: string) {
+  switch (label) {
+    case '公开一手': return t(label, 'Primary source');
+    case '百科参考': return t(label, 'Encyclopedia');
+    case '开源教材': return t(label, 'Open textbook');
+    case '开放论文': return t(label, 'Open-access paper');
+    case '名校公开课': return t(label, 'Open course');
+    case '官方文档': return t(label, 'Official documentation');
+    case '公开文档': return t(label, 'Public document');
+    default: return label;
+  }
+}
+
+export function sourceProvenanceLabel(source: BookSource) {
+  const label = source.meta?.authorityLabel || (source.provenance === 'auto-primary' ? '公开一手' : '百科参考');
+  return t(`自动核实 · ${label}`, `Auto-verified · ${sourceAuthorityLabel(label)}`);
+}
+
+export function sourceLineCount(count: number) {
+  return t(`${count} 行`, count === 1 ? '1 line' : `${count} lines`);
 }
 
 export function unassignedSources(book: Book) {
@@ -63,7 +94,8 @@ export function useSourceIndex(book: Book, open = true) {
 }
 
 export function useSourceDocument(bookId: string, source?: BookSource, requestId?: object | null, figures?: string) {
-  const [loaded, setLoaded] = useState<{ key: string; value?: SourceDocument; error?: string }>();
+  useLanguage();
+  const [loaded, setLoaded] = useState<{ key: string; value?: SourceDocument; error?: string | null }>();
   const [retry, setRetry] = useState(0);
   const id = source?.id;
   const key = JSON.stringify([bookId, id, source?.meta?.contentHash, retry]);
@@ -75,26 +107,37 @@ export function useSourceDocument(bookId: string, source?: BookSource, requestId
       .then(({ source: value }) => {
         if (!controller.signal.aborted) setLoaded({key, value});
       }).catch(err => {
-        if (!controller.signal.aborted) setLoaded({key, error: err instanceof Error ? err.message : '无法读取原文。'});
+        if (!controller.signal.aborted) setLoaded({key, error: err instanceof Error ? err.message : null});
       });
     return () => controller.abort();
   }, [bookId, id, key, requestId, figures]);
-  return { ...(loaded?.key === key ? loaded : {}), retry: () => setRetry(n => n + 1) };
+  const result = loaded?.key === key ? loaded : undefined;
+  return {
+    ...result,
+    error: result?.error === null ? t('无法读取原文。', 'Couldn’t load the source.') : result?.error,
+    retry: () => setRetry(n => n + 1),
+  };
 }
 
 export function useSourceBatch() {
-  const [progress, setProgress] = useState('');
+  useLanguage();
+  const [step, setStep] = useState<{ current: number; total: number } | 'stopping'>();
+  const progress = step === 'stopping' ? t('完成当前文件后停止', 'Stopping after this file…')
+    : step ? t(`正在导入 ${step.current} / ${step.total}`, `Importing ${step.current} of ${step.total}`) : '';
   const run = useRef<{stop: boolean} | null>(null);
   useEffect(() => () => { if (run.current) run.current.stop = true; }, []);
   function stop() {
     if (run.current) {
       run.current.stop = true;
-      setProgress('完成当前文件后停止');
+      setStep('stopping');
     }
   }
   async function process<T>(items: T[], remaining: number, name: (t: T) => string, add: (item: T) => Promise<void>) {
     if (run.current || !items.length) return '';
-    if (items.length > remaining) return `本书还可添加 ${remaining} 份资料。这次选了 ${items.length} 份，请减少后重试。`;
+    if (items.length > remaining) return t(
+      `本书还可添加 ${remaining} 份资料。这次选了 ${items.length} 份，请减少后重试。`,
+      `You selected ${items.length}. This book has room for ${remaining} more. Select fewer sources and try again.`,
+    );
     const current = { stop: false };
     run.current = current;
     const errors: string[] = [];
@@ -102,16 +145,23 @@ export function useSourceBatch() {
     try {
       for (const item of items) {
         if (current.stop) break;
-        setProgress(`正在导入 ${completed + 1} / ${items.length}`);
+        setStep({ current: completed + 1, total: items.length });
         try { await add(item); }
-        catch (error) { errors.push(`「${name(item)}」${error instanceof Error ? error.message : '导入失败。'}`); }
+        catch (error) {
+          const file = name(item);
+          const reason = error instanceof Error ? error.message : t('导入失败。', 'Import failed.');
+          errors.push(t(`「${file}」${reason}`, `“${file}” · ${reason}`));
+        }
         completed++;
       }
     } finally {
       run.current = null;
-      setProgress('');
+      setStep(undefined);
     }
-    if (current.stop && completed < items.length) errors.push(`已停止，剩余 ${items.length - completed} 份未导入。`);
+    if (current.stop && completed < items.length) {
+      const left = items.length - completed;
+      errors.push(t(`已停止，剩余 ${left} 份未导入。`, `Stopped with ${left === 1 ? '1 file' : `${left} files`} left to import.`));
+    }
     return errors.join('\n');
   }
   return { progress, process, stop };
@@ -196,7 +246,7 @@ export function useSourceDraft(setError: (message: string | null) => void) {
       setError(null);
     } catch (err) {
       await handleDraftChange(err);
-      setError(err instanceof Error ? err.message : '移除失败，请重试。');
+      setError(err instanceof Error ? err.message : t('移除失败，请重试。', 'Couldn’t remove the source. Try again.'));
     } finally { setRemoving(false); }
   }
   const sourceDraft: SourceDraft | undefined = id.current && sources.length

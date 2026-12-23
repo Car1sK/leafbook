@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { t } from './language';
 import { getDocument, GlobalWorkerOptions, PDFDataRangeTransport } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
@@ -16,10 +17,10 @@ export function loadOriginalPdf(url: string, size: number, signal: AbortSignal, 
       signal: controller.signal,
     }).then(async res => {
       if (res.status !== 206 || res.headers.get('content-range') !== `bytes ${begin}-${end - 1}/${size}`) {
-        throw new Error('原件读取范围不匹配。');
+        throw new Error(t('原件读取范围不匹配。', 'The original file returned an unexpected byte range.'));
       }
       const chunk = new Uint8Array(await res.arrayBuffer());
-      if (chunk.length !== end - begin) throw new Error('原件不完整。');
+      if (chunk.length !== end - begin) throw new Error(t('原件不完整。', 'The original file is incomplete.'));
       if (!controller.signal.aborted) stream.onDataRange(begin, chunk);
     }).catch(() => {
       if (controller.signal.aborted) return;

@@ -6,6 +6,8 @@ import { spreadIndexes } from '../ai/source-chunks.js';
 import { containsQuestion } from '../ai/review-materials.js';
 import type { ReviewIndex } from '../ai/review-evidence.js';
 import { sourceTitle } from '../ai/source-name.js';
+import { sourceLimitError } from '../ai/source-text.js';
+import { uiText } from '../languages.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, MAX_SOURCE_CHARS } from '../source-limits.js';
 import type { OriginalFormat } from '../shared/document-format.js';
@@ -16,8 +18,8 @@ import { isPaged, SourcePageChecks } from './source-page-check.js';
 export class SourceDraftError extends Error {
   constructor(readonly code: 'draft_changed' | 'draft_expired') {
     super(code === 'draft_changed'
-      ? '这批资料已变化，请核对最新清单后再建书。'
-      : '这批资料已用于建书或已过期，请重新选择文件。');
+      ? uiText('这批资料已变化，请核对最新清单后再建书。', 'The sources have changed. Review the updated list before creating the book.')
+      : uiText('这批资料已用于建书或已过期，请重新选择文件。', 'These sources have already been used to create a book or have expired. Select the files again.'));
   }
 }
 
@@ -44,13 +46,15 @@ function cleanSummary(meta?: BookSourceMeta) {
 
 export function newDocument(input: NewSource, now: string): SourceDocument {
   const title = sourceTitle(input.title);
-  if (input.origin?.includes('\0') && input.kind !== 'file') throw new Error('资料来源地址包含无效字符，请重新选择。');
+  if (input.origin?.includes('\0') && input.kind !== 'file') throw new Error(uiText('资料来源地址包含无效字符，请重新选择。',
+    'The source address contains invalid characters. Select the source again.'));
   const origin = input.origin?.replaceAll('\0', '').trim();
   const meta = cleanSummary(input.meta);
   const content = input.kind === 'local-file' ? input.content.trimEnd() : input.content.trim();
-  if (!content.trim()) throw new Error('参考资料正文不能为空。');
+  if (!content.trim()) throw new Error(uiText('参考资料正文不能为空。', 'The source must contain text.'));
   if (input.kind !== 'local-file' && content.length > MAX_SOURCE_CHARS + 2000) {
-    throw new Error('单份资料文字超过 200 万字，请拆分后导入。');
+    throw new Error(uiText('单份资料文字超过 200 万字，请拆分后导入。',
+      'This source exceeds the 2 million character limit. Split it into smaller files before importing.'));
   }
   return {
     id: input.id ?? 'src_' + randomUUID().replace(/-/g, ''),
@@ -332,7 +336,7 @@ export class SourceLibrary {
     const isUser = provenance === 'user';
     const total = this.db.prepare(`SELECT count(*) AS n FROM sources WHERE book_id = ? AND provenance ${isUser ? '=' : '<>'} 'user'`).get(id);
     const limit = isUser ? MAX_SOURCES_PER_BOOK : MAX_AUTO_SOURCES_PER_BOOK;
-    if (Number(total?.n) >= limit) throw new Error(`每本书最多放 ${limit} 份${isUser ? '用户' : '自动'}资料，请减少后再试。`);
+    if (Number(total?.n) >= limit) throw sourceLimitError(limit, isUser);
   }
 
   listDraft(id: string, projection: 'summary' | 'outline' = 'summary'): BookSource[] {

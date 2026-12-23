@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
+import { uiText } from '../languages.js';
 import type { CredentialEncryption } from '../shared/account.js';
 import { runCredentialTool } from './system-tools.js';
 import { createWindowsDpapiEncryption } from './dpapi.js';
@@ -30,10 +31,10 @@ export interface MacKeychainStore {
  */
 export function encryptAesGcm(key: Buffer, plaintext: string): Uint8Array {
   if (key.byteLength !== MASTER_KEY_BYTES) {
-    throw new Error('Invalid AES-256 master key length.');
+    throw new Error(uiText('AES-256 主密钥长度无效。', 'Invalid AES-256 master key length.'));
   }
   if (typeof plaintext !== 'string' || plaintext.length === 0) {
-    throw new Error('Cannot encrypt empty credential payload.');
+    throw new Error(uiText('凭据为空，无法加密。', 'Cannot encrypt empty credentials.'));
   }
   const iv = randomBytes(IV_BYTES);
   const versionByte = Buffer.from([CIPHER_VERSION]);
@@ -47,13 +48,14 @@ export function encryptAesGcm(key: Buffer, plaintext: string): Uint8Array {
 
 export function decryptAesGcm(key: Buffer, ciphertext: Uint8Array): string {
   if (key.byteLength !== MASTER_KEY_BYTES) {
-    throw new Error('Invalid AES-256 master key length.');
+    throw new Error(uiText('AES-256 主密钥长度无效。', 'Invalid AES-256 master key length.'));
   }
   if (!(ciphertext instanceof Uint8Array) || ciphertext.byteLength <= 1 + IV_BYTES + AUTH_TAG_BYTES) {
-    throw new Error('Invalid or truncated encrypted credential payload.');
+    throw new Error(uiText('加密凭据无效或不完整。', 'The encrypted credentials are invalid or incomplete.'));
   }
   if (ciphertext[0] !== CIPHER_VERSION) {
-    throw new Error(`Unsupported credential ciphertext version: ${ciphertext[0]}`);
+    throw new Error(uiText(`不支持此加密凭据版本（${ciphertext[0]}）。`,
+      `Unsupported encrypted credential version (${ciphertext[0]}).`));
   }
   const versionByte = Buffer.from([ciphertext[0]]);
   const iv = Buffer.from(ciphertext.subarray(1, 1 + IV_BYTES));
@@ -81,7 +83,7 @@ function createNativeMacKeychainStore(): MacKeychainStore {
 
     async getMasterKeyHex(): Promise<string | null> {
       if (process.platform !== 'darwin') {
-        throw new Error('macOS Keychain is only available on macOS.');
+        throw new Error(uiText('macOS Keychain 仅限 macOS 使用。', 'macOS Keychain is only available on macOS.'));
       }
       try {
         const { stdout } = await execFileAsync(
@@ -93,16 +95,16 @@ function createNativeMacKeychainStore(): MacKeychainStore {
       } catch (error) {
         // errSecItemNotFound. A locked or denied keychain isn't an empty one.
         if ((error as { code?: number }).code === 44) return null;
-        throw new Error('无法读取 macOS Keychain 中的密钥。请检查钥匙串访问权限。');
+        throw new Error(uiText('无法读取 macOS Keychain 中的密钥。请检查钥匙串访问权限。', 'Cannot read the key from macOS Keychain. Check your keychain permissions.'));
       }
     },
 
     async setMasterKeyHex(hexKey: string): Promise<void> {
       if (process.platform !== 'darwin') {
-        throw new Error('macOS Keychain is only available on macOS.');
+        throw new Error(uiText('macOS Keychain 仅限 macOS 使用。', 'macOS Keychain is only available on macOS.'));
       }
       if (!HEX_KEY_RE.test(hexKey)) {
-        throw new Error('Invalid master key format.');
+        throw new Error(uiText('主密钥格式无效。', 'Invalid master key format.'));
       }
       // Pass secret via `security -i` stdin so the master key never appears in process argv / `ps`.
       const commandLine = `add-generic-password -a ${MAC_KEYCHAIN_ACCOUNT} -s ${MAC_KEYCHAIN_SERVICE} -l ${MAC_KEYCHAIN_LABEL} -w ${hexKey}\n`;
@@ -110,7 +112,7 @@ function createNativeMacKeychainStore(): MacKeychainStore {
       // Read back to verify persistence (`security -i` may return exit 0 even if an interactive line failed)
       const persisted = await this.getMasterKeyHex();
       if (persisted?.toLowerCase() !== hexKey.toLowerCase()) {
-        throw new Error('Failed to verify master key persistence in macOS Keychain.');
+        throw new Error(uiText('无法确认主密钥已保存到 macOS Keychain。', 'Cannot verify that macOS Keychain saved the master key.'));
       }
     },
   };
@@ -140,7 +142,7 @@ export function createMacKeychainEncryption(store: MacKeychainStore = createNati
     const loadTask = (async () => {
       let hex = await store.getMasterKeyHex();
       if (hex === null) {
-        if (!createIfMissing) throw new Error('Master key not found in macOS Keychain.');
+        if (!createIfMissing) throw new Error(uiText('macOS Keychain 中未找到主密钥。', 'Master key not found in macOS Keychain.'));
         const candidate = randomBytes(MASTER_KEY_BYTES).toString('hex');
         try {
           await store.setMasterKeyHex(candidate);
@@ -149,10 +151,10 @@ export function createMacKeychainEncryption(store: MacKeychainStore = createNati
           // Another process can win after our first read. Only the persistent
           // key can be used, including when security -i reports a duplicate.
           hex = await store.getMasterKeyHex();
-          if (hex === null) throw new Error('无法在 macOS Keychain 中保存密钥。请检查钥匙串访问权限。');
+          if (hex === null) throw new Error(uiText('无法在 macOS Keychain 中保存密钥。请检查钥匙串访问权限。', 'Cannot save the key in macOS Keychain. Check your keychain permissions.'));
         }
       }
-      if (!HEX_KEY_RE.test(hex)) throw new Error('Stored macOS Keychain master key is corrupted.');
+      if (!HEX_KEY_RE.test(hex)) throw new Error(uiText('macOS Keychain 中的主密钥已损坏。', 'The master key in macOS Keychain is damaged.'));
       cachedMasterKey = Buffer.from(hex, 'hex');
       return cachedMasterKey;
     })();
@@ -189,9 +191,14 @@ export const UNSUPPORTED_CREDENTIALS = 'unsupported';
 export const CREDENTIAL_SUPPORT_MESSAGE =
   '当前系统暂不支持安全保存密钥。此功能仅支持 Windows 和 macOS。可以继续阅读或使用无需密钥的本机 Ollama。';
 
+export function credentialSupportMessage() {
+  return uiText(CREDENTIAL_SUPPORT_MESSAGE,
+    'Secure credential storage is available only on Windows and macOS. You can still read or use local Ollama without an API key.');
+}
+
 export function createPlatformCredentialEncryption(): CredentialEncryption {
   if (process.platform === 'darwin') return createMacKeychainEncryption();
   if (process.platform === 'win32') return createWindowsDpapiEncryption();
-  const unavailable = async (): Promise<never> => { throw new Error(CREDENTIAL_SUPPORT_MESSAGE); };
+  const unavailable = async (): Promise<never> => { throw new Error(credentialSupportMessage()); };
   return { id: UNSUPPORTED_CREDENTIALS, isAvailable: () => false, encrypt: unavailable, decrypt: unavailable };
 }

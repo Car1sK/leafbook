@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../lib/language';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, CheckCircle2, CornerDownLeft, Loader2, Search, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -12,6 +13,7 @@ interface GlobalSearchModalProps {
 }
 
 export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }: GlobalSearchModalProps) {
+  const language = useLanguage();
   const [query, setQuery] = useState('');
   const [scopeCurrentBook, setScopeCurrentBook] = useState(false);
   const [hits, setHits] = useState<NodeSearchHit[]>([]);
@@ -80,7 +82,7 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="全局知识搜索">
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('全局知识搜索', 'Search all books')}>
       <div className="modal-card search-modal" onClick={(e) => e.stopPropagation()} onKeyDown={handleKeyDown}>
         <div className="search-modal__input-row">
           <Search size={17} className="search-modal__icon" />
@@ -88,7 +90,7 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
             ref={inputRef}
             type="text"
             className="search-modal__input"
-            placeholder="搜索所有书本的正文、旁支概念叶或代码关键词…"
+            placeholder={t('搜索所有书本的正文、旁支概念叶或代码关键词…', 'Search lessons, side questions and code…')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -98,12 +100,12 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
               type="button"
               className={`search-modal__scope-btn${scopeCurrentBook ? ' is-active' : ''}`}
               onClick={() => setScopeCurrentBook((v) => !v)}
-              title="切换仅搜当前书或搜全部书本"
+              title={t('切换仅搜当前书或搜全部书本', 'Switch between this book and all books')}
             >
-              {scopeCurrentBook ? '仅本书' : '全部书'}
+              {scopeCurrentBook ? t('仅本书', 'This book') : t('全部书', 'All books')}
             </button>
           )}
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭搜索">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('关闭搜索', 'Close search')}>
             <X size={16} />
           </button>
         </div>
@@ -111,10 +113,12 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
         <div className="search-modal__results">
           {!query.trim() ? (
             <div className="search-modal__hint">
-              输入中英文关键词，按 <kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 直达对应节点。
+              {language === 'en'
+                ? <>Type keywords in English or Chinese. Use <kbd>↑</kbd> <kbd>↓</kbd> to select and <kbd>Enter</kbd> to open.</>
+                : <>输入中英文关键词，按 <kbd>↑</kbd> <kbd>↓</kbd> 选择，<kbd>Enter</kbd> 直达对应节点。</>}
             </div>
           ) : hits.length === 0 && !loading ? (
-            <div className="search-modal__hint">没有找到与「{query.trim()}」匹配的知识点。</div>
+            <div className="search-modal__hint">{t(`没有找到与「${query.trim()}」匹配的知识点。`, `No results for “${query.trim()}”.`)}</div>
           ) : (
             hits.map((hit, idx) => (
               <button
@@ -131,11 +135,11 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
                   <span className="search-modal__item-title">{hit.title}</span>
                   <div className="search-modal__item-badges">
                     <span className={`search-modal__role search-modal__role--${hit.role}`}>
-                      {hit.role === 'trunk' ? '主干' : '概念叶'}
+                      {hit.role === 'trunk' ? t('主干', 'Main path') : t('概念叶', 'Side question')}
                     </span>
                     {hit.mastery === 'mastered' && (
                       <span className="search-modal__mastered">
-                        <CheckCircle2 size={11} /> 已吃透
+                        <CheckCircle2 size={11} /> {t('已吃透', 'Mastered')}
                       </span>
                     )}
                   </div>
@@ -143,7 +147,7 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
                 <div className="search-modal__item-meta">
                   <BookOpen size={11} />
                   <span>
-                    《{hit.bookTitle}》 · 第 {hit.chapterIndex} 章 {hit.chapterTitle}
+                    {t(`《${hit.bookTitle}》 · 第 ${hit.chapterIndex} 章 ${hit.chapterTitle}`, `${hit.bookTitle} · Chapter ${hit.chapterIndex} · ${hit.chapterTitle}`)}
                   </span>
                 </div>
                 {hit.snippet && <p className="search-modal__item-snippet">{hit.snippet}</p>}
@@ -154,9 +158,9 @@ export function GlobalSearchModal({ open, currentBookId, onJumpToHit, onClose }:
 
         <div className="search-modal__foot">
           <span>
-            <CornerDownLeft size={11} /> 回车跳转 · <kbd>Esc</kbd> 关闭
+            <CornerDownLeft size={11} /> {language === 'en' ? <>Enter to open · <kbd>Esc</kbd> to close</> : <>回车跳转 · <kbd>Esc</kbd> 关闭</>}
           </span>
-          <span>本机即时检索</span>
+          <span>{t('本机即时检索', 'Local search')}</span>
         </div>
       </div>
     </div>
