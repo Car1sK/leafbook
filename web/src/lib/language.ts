@@ -6,7 +6,7 @@ export { languageOf, studyText } from '../../../server/src/shared/language';
 export type { Language, StudyLanguages } from '../../../server/src/shared/language';
 
 const listeners = new Set<() => void>();
-let preferences: LanguagePreferences = { systemLanguage: systemLanguage(globalThis.navigator?.language ?? 'zh-CN') };
+let preferences: LanguagePreferences = { uiLanguage: 'zh-CN', systemLanguage: systemLanguage(globalThis.navigator?.language ?? 'zh-CN') };
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };

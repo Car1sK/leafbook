@@ -257,6 +257,9 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
   ensureColumn('books', 'draft_expires_at', 'INTEGER');
   ensureColumn('books', 'learning_mode', "TEXT DEFAULT 'deep'");
   ensureColumn('books', 'focus_directive', 'TEXT');
+  ensureColumn('books', 'explanation_language', "TEXT CHECK(explanation_language IN ('zh-CN','en'))");
+  ensureColumn('books', 'exam_answer_language', 'TEXT');
+  ensureColumn('nodes', 'generation_languages_json', 'TEXT');
   ensureColumn('chapters', 'source_refs_json', 'TEXT');
   ensureColumn('books', 'diagnostic_json', 'TEXT');
   ensureColumn('books', 'reference_anchors_json', 'TEXT');
@@ -284,7 +287,7 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
       INSERT OR IGNORE INTO unused_originals (format,digest) VALUES (OLD.format,OLD.digest);
     END;
   `);
-  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '11')`).run();
+  db.prepare(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '12')`).run();
   addKanaTerms(db);
   return db;
 }

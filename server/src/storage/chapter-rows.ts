@@ -34,8 +34,8 @@ export function writeChapterChanges(db: DatabaseSync, bookId: string, before: Ch
   const saveNode = db.prepare(`INSERT INTO nodes
     (id, book_id, chapter_id, parent_id, children_ids_json, kind, role, branch_style, outline_part_id, title,
      anchor_json, question, content, status, mastery, feynman_json, citations_json, error_message, generation_token,
-     model_used, provider_used, usage_json, created_at, updated_at, turns_json, answer_number, answer_count, quality_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     model_used, provider_used, usage_json, created_at, updated_at, turns_json, answer_number, answer_count, quality_json, generation_languages_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(book_id, chapter_id, id) DO UPDATE SET
       parent_id=excluded.parent_id, children_ids_json=excluded.children_ids_json, kind=excluded.kind, role=excluded.role,
       branch_style=excluded.branch_style, outline_part_id=excluded.outline_part_id, title=excluded.title,
@@ -43,7 +43,7 @@ export function writeChapterChanges(db: DatabaseSync, bookId: string, before: Ch
       mastery=excluded.mastery, feynman_json=excluded.feynman_json, citations_json=excluded.citations_json,
       error_message=excluded.error_message, generation_token=excluded.generation_token, model_used=excluded.model_used,
       provider_used=excluded.provider_used, usage_json=excluded.usage_json, turns_json=excluded.turns_json, answer_number=excluded.answer_number,
-      answer_count=excluded.answer_count, quality_json=excluded.quality_json, created_at=excluded.created_at, updated_at=excluded.updated_at`);
+      answer_count=excluded.answer_count, quality_json=excluded.quality_json, generation_languages_json=excluded.generation_languages_json, created_at=excluded.created_at, updated_at=excluded.updated_at`);
 
   for (const chapter of after) {
     const prev = old.get(chapter.id);
@@ -66,7 +66,7 @@ export function writeChapterChanges(db: DatabaseSync, bookId: string, before: Ch
         node.question ?? null, node.content ?? '', node.status, node.mastery ?? null, jsonField(node.feynman),
         jsonField(node.citations), node.errorMessage ?? null, node.generationToken ?? null, node.modelUsed ?? null,
         node.providerUsed ?? null, jsonField(node.usage), node.createdAt, node.updatedAt,
-        jsonField(node.turns), node.version ?? 1, node.versionCount ?? 1, jsonField(node.quality));
+        jsonField(node.turns), node.version ?? 1, node.versionCount ?? 1, jsonField(node.quality), jsonField(node.generationLanguages));
       // Checkpoints persist text without indexing. Even identical final text must become searchable.
       if (!prior || prior.status === 'streaming' || prior.title !== node.title ||
           prior.question !== node.question || prior.content !== node.content || !isDeepStrictEqual(prior.turns, node.turns)) {

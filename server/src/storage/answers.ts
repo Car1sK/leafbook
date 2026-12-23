@@ -15,7 +15,7 @@ export function getAnswer(node: KnowledgeNode, turnId?: string): Answer {
   return turn;
 }
 
-const fields = ['content', 'status', 'citations', 'errorMessage', 'modelUsed', 'providerUsed', 'usage', 'quality'] as const;
+const fields = ['content', 'status', 'citations', 'errorMessage', 'modelUsed', 'providerUsed', 'usage', 'quality', 'generationLanguages'] as const;
 function snapshot(answer: Answer) {
   return Object.fromEntries(fields.filter((k) => answer[k] !== undefined).map((k) => [k, answer[k]]));
 }

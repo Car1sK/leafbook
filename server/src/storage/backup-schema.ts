@@ -1,5 +1,6 @@
 import { quizzesIn } from '../ai/quiz-blocks.js';
 import { z } from 'zod';
+import { studyLanguagesSchema } from '../languages.js';
 import { protectSharedCopy, publicLink } from './sharing-privacy.js';
 import { referenceAnchorSchema } from '../ai/reference-anchors.js';
 import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, MAX_SOURCE_REFS } from '../source-limits.js';
@@ -55,6 +56,7 @@ const quality = z.object({
 }).strict();
 
 const response = z.object({
+  generationLanguages: studyLanguagesSchema.optional(),
   quality: quality.optional(),
   content: text(4_000_000), status: z.enum(['ready', 'error']),
   errorMessage: text(64_000).optional(), modelUsed: text(512).optional(),
@@ -119,6 +121,7 @@ const chapter = z.object({
 }).strict();
 
 const book = z.object({
+  ...studyLanguagesSchema.partial().shape,
   id: id.refine(value => value.length >= 4), title: text(512).refine(s => s.trim().length > 0), overview: text(32_000),
   background: text(4000).optional(), goal: text(4000).optional(), focusDirective: text(4000).optional(),
   learningMode: z.enum(['deep', 'review', 'fast']).optional(),

@@ -359,6 +359,7 @@ export interface Book extends StudyLanguages {
 
 export interface BookSummary extends StudyLanguages {
   isExample?: boolean;
+  exampleLanguage?: StudyLanguages['explanationLanguage'];
   learningMode?: LearningMode;
   focusDirective?: string;
   id: string;

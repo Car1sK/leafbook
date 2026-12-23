@@ -294,6 +294,7 @@ export interface Book extends StudyLanguages {
 
 export interface BookSummary extends StudyLanguages {
   isExample?: boolean;
+  exampleLanguage?: StudyLanguages['explanationLanguage'];
   id: string;
   title: string;
   background?: string;

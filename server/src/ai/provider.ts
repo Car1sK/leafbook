@@ -272,6 +272,7 @@ export class AIProviderManager {
         providerMode: 'api-key',
         supportsCredentialStorage,
         theme: settings.theme,
+        ...this.#settingsStore.languages,
         proxy,
         chatgpt: {
           installer: { downloadUrl: componentInfo.downloadUrl, licenseUrl: componentInfo.licenseUrl,
@@ -301,6 +302,7 @@ export class AIProviderManager {
       providerMode: settings.providerMode,
       supportsCredentialStorage,
       ...(settings.theme ? { theme: settings.theme } : {}),
+      ...this.#settingsStore.languages,
       ...(proxy ? { proxy } : {}),
       chatgpt: {
         available: true,

@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { LOCAL_PROTOCOL } from '../src/shared/protocol.js';
 import { expect } from 'vitest';
 import { browserTest } from './browser-fixture.js';
 
@@ -17,7 +18,7 @@ const filename = 'LeafBook-1.2.0-Windows-x64-Setup.exe';
 async function fixtureHost(page: Page) {
   await page.route('http://127.0.0.1/', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   await page.goto('http://127.0.0.1/');
-  await page.route('**/api/health', (r) => r.fulfill({ json: { ok: true, app: 'study-book', protocol: 4 } }));
+  await page.route('**/api/health', (r) => r.fulfill({ json: { ok: true, app: 'study-book', protocol: LOCAL_PROTOCOL } }));
   const local = {
     currentVersion: '1.1.9',
     checkedAt: null,

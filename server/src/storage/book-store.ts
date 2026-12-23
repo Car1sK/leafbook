@@ -14,6 +14,8 @@ import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO
 import { filterReferences } from '../ai/source-text.js';
 import { buildChunksForSource } from '../ai/source-chunks.js';
 import { withFigureContext } from '../ai/figure-context.js';
+import { languageOf, type Language, type StudyLanguages } from '../shared/language.js';
+import { studyLanguagesSchema } from '../languages.js';
 import { SourceLanguages } from './source-languages.js';
 import { relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
@@ -370,6 +372,10 @@ export interface SourceChunkHit {
   heading?: string;
   text: string;
   score: number;
+}
+
+function exampleKey(language: Language) {
+  return language === 'en' ? 'example_book_en' : 'example_book';
 }
 
 export class BookStore {
@@ -733,8 +739,8 @@ export class BookStore {
       }
       this.#db
         .prepare(
-          `INSERT INTO books (id, title, background, goal, overview, learning_mode, focus_directive, diagnostic_json, reference_anchors_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO books (id, title, background, goal, overview, learning_mode, focus_directive, explanation_language, exam_answer_language, diagnostic_json, reference_anchors_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              background = excluded.background,
@@ -742,6 +748,8 @@ export class BookStore {
              overview = excluded.overview,
              learning_mode = excluded.learning_mode,
              focus_directive = excluded.focus_directive,
+             explanation_language = excluded.explanation_language,
+             exam_answer_language = excluded.exam_answer_language,
              diagnostic_json = excluded.diagnostic_json,
              reference_anchors_json = excluded.reference_anchors_json,
              updated_at = excluded.updated_at`,
@@ -754,6 +762,8 @@ export class BookStore {
           book.overview,
           book.learningMode ?? 'deep',
           book.focusDirective ?? null,
+          languageOf(book),
+          book.examAnswerLanguage ?? null,
           book.diagnostic ? JSON.stringify(book.diagnostic) : null,
           book.referenceAnchors ? JSON.stringify(book.referenceAnchors) : null,
           book.createdAt,
@@ -800,7 +810,7 @@ export class BookStore {
       .prepare(
         `SELECT id, chapter_id, parent_id, children_ids_json, kind, branch_style, outline_part_id, title,
                 anchor_json, question, content, status, mastery, feynman_json, citations_json, error_message,
-                generation_token, model_used, provider_used, usage_json, created_at, updated_at, turns_json, answer_number, answer_count, quality_json
+                generation_token, model_used, provider_used, usage_json, created_at, updated_at, turns_json, answer_number, answer_count, quality_json, generation_languages_json
          FROM nodes WHERE book_id = ?${onlyId ? ' AND chapter_id = ?' : ''}${nodeId ? ' AND id = ?' : ''}`,
       )
       .all(...params, ...(nodeId ? [nodeId] : [])) as Array<{
@@ -826,6 +836,7 @@ export class BookStore {
       usage_json: string | null;
       turns_json: string | null;
       quality_json: string | null;
+      generation_languages_json: string | null;
       answer_number: number;
       answer_count: number;
       created_at: string;
@@ -864,6 +875,7 @@ export class BookStore {
         ...(row.provider_used ? { providerUsed: row.provider_used } : {}),
         ...(usage ? { usage } : {}),
         ...(row.quality_json ? { quality: JSON.parse(row.quality_json) } : {}),
+        ...(row.generation_languages_json ? { generationLanguages: JSON.parse(row.generation_languages_json) } : {}),
         ...(row.turns_json ? { turns: JSON.parse(row.turns_json) } : {}),
         ...(row.answer_count > 1 ? { version:row.answer_number, versionCount:row.answer_count } : {}),
         createdAt: row.created_at,
@@ -898,7 +910,7 @@ export class BookStore {
 
   #readBookFromDb(bookId: string, projection: SourceProjection = 'summary'): Book | undefined {
     const bRow = this.#db
-      .prepare('SELECT id, title, background, goal, overview, learning_mode, focus_directive, diagnostic_json, reference_anchors_json, created_at, updated_at FROM books WHERE id = ? AND draft_expires_at IS NULL')
+      .prepare('SELECT id, title, background, goal, overview, learning_mode, focus_directive, explanation_language, exam_answer_language, diagnostic_json, reference_anchors_json, created_at, updated_at FROM books WHERE id = ? AND draft_expires_at IS NULL')
       .get(bookId) as
       | {
           id: string;
@@ -908,6 +920,8 @@ export class BookStore {
           overview: string;
           learning_mode: LearningMode | null;
           focus_directive: string | null;
+          explanation_language: Language | null;
+          exam_answer_language: string | null;
           diagnostic_json: string | null;
           reference_anchors_json: string | null;
           created_at: string;
@@ -929,6 +943,8 @@ export class BookStore {
       ...(bRow.goal !== null ? { goal: bRow.goal } : {}),
       overview: bRow.overview,
       learningMode: bRow.learning_mode ?? 'deep',
+      explanationLanguage: bRow.explanation_language ?? 'zh-CN',
+      ...(bRow.exam_answer_language ? { examAnswerLanguage: bRow.exam_answer_language } : {}),
       ...(bRow.focus_directive ? { focusDirective: bRow.focus_directive } : {}),
       ...(diagnostic ? { diagnostic } : {}),
       ...(referenceAnchors ? { referenceAnchors } : {}),
@@ -945,6 +961,7 @@ export class BookStore {
   async listBooks(): Promise<BookSummary[]> {
     await this.#ensureMigrated();
     const example = this.#exampleId();
+    const enExample = this.#exampleId('en');
     const rows = this.#db
       .prepare(
         `SELECT
@@ -954,6 +971,8 @@ export class BookStore {
            b.goal,
            b.overview,
            b.learning_mode,
+           b.explanation_language,
+           b.exam_answer_language,
            b.focus_directive,
            b.created_at,
            b.updated_at,
@@ -977,6 +996,8 @@ export class BookStore {
       updated_at: string;
       learning_mode: LearningMode | null;
       focus_directive: string | null;
+      explanation_language: Language | null;
+      exam_answer_language: string | null;
       chapter_count: number;
       generated_chapter_count: number;
       total_nodes: number;
@@ -993,8 +1014,10 @@ export class BookStore {
       ...(r.goal !== null ? { goal: r.goal } : {}),
       overview: r.overview,
       learningMode: r.learning_mode ?? 'deep',
+      explanationLanguage: r.explanation_language ?? 'zh-CN',
+      ...(r.exam_answer_language ? { examAnswerLanguage: r.exam_answer_language } : {}),
       ...(r.focus_directive ? { focusDirective: r.focus_directive } : {}),
-      ...(r.id === example ? { isExample: true } : {}),
+      ...(r.id === example || r.id === enExample ? { isExample: true, exampleLanguage: r.id === enExample ? 'en' as const : 'zh-CN' as const } : {}),
       chapterCount: Number(r.chapter_count),
       generatedChapterCount: Number(r.generated_chapter_count),
       totalNodes: Number(r.total_nodes),
@@ -1258,31 +1281,31 @@ export class BookStore {
     });
   }
 
-  #exampleId() {
-    return this.#db.prepare("SELECT value FROM schema_meta WHERE key='example_book'").get()?.value as string | undefined;
+  #exampleId(language: Language = 'zh-CN') {
+    return this.#db.prepare('SELECT value FROM schema_meta WHERE key=?').get(exampleKey(language))?.value as string | undefined;
   }
 
   // Run after legacy migration, before serving the shelf. The marker survives
   // deletion so opening the app again never reverses a user's choice.
-  async openExample(reason: 'startup' | 'requested'): Promise<Book | undefined> {
+  async openExample(reason: 'startup' | 'requested', language: Language = 'zh-CN'): Promise<Book | undefined> {
     await this.#ensureMigrated();
     return this.#enqueue('example:install', async () => {
-      const previous = this.#exampleId();
-      if (previous !== undefined && reason === 'startup') return;
+      const previous = this.#exampleId(language);
+      if (reason === 'startup' && (previous !== undefined || this.#exampleId(language === 'en' ? 'zh-CN' : 'en') !== undefined)) return;
       if (previous) {
         const saved = this.#readBookFromDb(previous, 'summary');
         if (saved) return saved;
       }
-      const mark = this.#db.prepare("INSERT OR REPLACE INTO schema_meta (key,value) VALUES ('example_book',?)");
+      const mark = this.#db.prepare('INSERT OR REPLACE INTO schema_meta (key,value) VALUES (?,?)');
       if (reason === 'startup' && this.#db.prepare('SELECT 1 FROM books WHERE draft_expires_at IS NULL LIMIT 1').get()) {
-        mark.run('');
+        mark.run(exampleKey(language), '');
         return;
       }
 
       // Only read the three fixed, bundled assets, never a path supplied by a backup.
       const folder = new URL('../../../examples/bounds/', import.meta.url);
       const [json, scope, practice] = await Promise.all([
-        readFile(new URL('study-book.json', folder), 'utf8'),
+        readFile(new URL(language === 'en' ? 'study-book.en.json' : 'study-book.json', folder), 'utf8'),
         readFile(new URL('scope.pdf', folder)),
         readFile(new URL('practice.pdf', folder)),
       ]);
@@ -1298,7 +1321,7 @@ export class BookStore {
         this.#writeBookTransaction(book, undefined, undefined, { quizAttempts, reviewCards, answerVersions }, () => {
           this.#originals.link(id, first, left);
           this.#originals.link(id, second, right);
-          mark.run(id);
+          mark.run(exampleKey(language), id);
         });
         return this.#readBookFromDb(id, 'summary');
       }));
@@ -1314,7 +1337,7 @@ export class BookStore {
     return book;
   }
 
-  async createBook(input: {
+  async createBook(input: StudyLanguages & {
     title: string;
     background?: string;
     goal?: string;
@@ -1345,6 +1368,8 @@ export class BookStore {
       overview: input.overview.trim(),
       ...(input.focusDirective?.trim() ? { focusDirective: input.focusDirective.trim() } : {}),
       learningMode: input.learningMode ?? 'deep',
+      ...studyLanguagesSchema.parse({ explanationLanguage: input.explanationLanguage ?? 'zh-CN',
+        ...(input.examAnswerLanguage ? { examAnswerLanguage: input.examAnswerLanguage } : {}) }),
       ...(input.diagnostic ? { diagnostic: input.diagnostic } : {}),
       ...(input.referenceAnchors ? { referenceAnchors: input.referenceAnchors } : {}),
       sources: initialSources,
@@ -2053,6 +2078,19 @@ export class BookStore {
       }
     }
     return { book: latestBook, refreshedIds };
+  }
+
+  async setBookLanguages(bookId: string, preferences: StudyLanguages): Promise<Book> {
+    assertBookId(bookId);
+    const language = studyLanguagesSchema.parse(preferences);
+    await this.#ensureMigrated();
+    return this.#enqueue(bookId, async () => {
+      const change = this.#db.prepare(
+        'UPDATE books SET explanation_language = ?, exam_answer_language = ?, updated_at = ? WHERE id = ? AND draft_expires_at IS NULL',
+      ).run(language.explanationLanguage, language.examAnswerLanguage ?? null, new Date().toISOString(), bookId);
+      if (!change.changes) throw new Error('找不到对应的书本。');
+      return this.#readBookFromDb(bookId)!;
+    });
   }
 
   async setBookLearningMode(bookId: string, mode: LearningMode): Promise<Book> {

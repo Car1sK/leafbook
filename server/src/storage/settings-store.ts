@@ -1,4 +1,6 @@
 import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { isLanguage, type Language, type LanguagePreferences } from '../shared/language.js';
 import { rm } from 'node:fs/promises';
 import type { CredentialEncryption } from '../shared/account.js';
 import { CREDENTIAL_SUPPORT_MESSAGE, UNSUPPORTED_CREDENTIALS } from '../security/platform-crypto.js';
@@ -85,6 +87,22 @@ function cleanSettings({ proxyAuth, migrationWarning, ...settings }: StoredSetti
 
 export class SettingsStore {
   #connectionRevision = 0;
+  #language: LanguagePreferences = { uiLanguage: 'zh-CN', defaultExplanationLanguage: 'interface', systemLanguage: 'zh-CN' };
+
+  get languages(): Readonly<LanguagePreferences> { return this.#language; }
+
+  // Resolve this before opening the example. An older preferences file or library
+  // without language choices must not switch a returning reader to English.
+  async initializeLanguages(os: Language, hasLibrary: boolean) {
+    const fresh = !hasLibrary && !existsSync(this.#settingsPath);
+    if (fresh) await this.updateSettings({ uiLanguage: 'system' });
+    const settings = await this.getSettings();
+    this.#language = {
+      uiLanguage: settings.uiLanguage ?? 'zh-CN',
+      defaultExplanationLanguage: settings.defaultExplanationLanguage ?? 'interface',
+      systemLanguage: os,
+    };
+  }
   get connectionRevision() { return this.#connectionRevision; }
   get secretDir() { return dirname(this.#settingsPath); }
 
@@ -166,6 +184,9 @@ export class SettingsStore {
       apiKeyModel: typeof raw.apiKeyModel === 'string' && raw.apiKeyModel.trim() ? raw.apiKeyModel : defaults.apiKeyModel,
       ...(raw.localOllama === true ? { localOllama: true } : {}),
       ...(typeof raw.theme === 'string' ? { theme: raw.theme } : {}),
+      ...(raw.uiLanguage === 'system' || isLanguage(raw.uiLanguage) ? { uiLanguage: raw.uiLanguage } : {}),
+      ...(raw.defaultExplanationLanguage === 'interface' || isLanguage(raw.defaultExplanationLanguage)
+        ? { defaultExplanationLanguage: raw.defaultExplanationLanguage } : {}),
       proxyMode,
       proxyUrl: url ? new URL(url).origin : '',
       ...(raw.proxyAuth ? { proxyAuth: raw.proxyAuth } : {}),
@@ -252,6 +273,8 @@ export class SettingsStore {
       apiBaseUrl: string;
       apiKeyModel: string;
       theme: string;
+      uiLanguage: NonNullable<LanguagePreferences['uiLanguage']>;
+      defaultExplanationLanguage: NonNullable<LanguagePreferences['defaultExplanationLanguage']>;
       proxyMode: ProxyMode;
       proxyUrl: string;
     }>,
@@ -273,6 +296,8 @@ export class SettingsStore {
         ...(patch.apiBaseUrl !== undefined ? { apiBaseUrl: normalizeBaseUrl(patch.apiBaseUrl) } : {}),
         ...(patch.apiKeyModel !== undefined ? { apiKeyModel: patch.apiKeyModel.trim() } : {}),
         ...(patch.theme !== undefined ? { theme: patch.theme } : {}),
+        ...(patch.uiLanguage !== undefined ? { uiLanguage: patch.uiLanguage } : {}),
+        ...(patch.defaultExplanationLanguage !== undefined ? { defaultExplanationLanguage: patch.defaultExplanationLanguage } : {}),
         proxyMode: nextProxyMode,
         proxyUrl: nextProxyUrl,
       };
@@ -285,6 +310,11 @@ export class SettingsStore {
       }
       // Persist the origin and its encrypted authentication in the same atomic replacement.
       await atomicWriteJson(this.#settingsPath, next);
+      this.#language = {
+        systemLanguage: this.#language.systemLanguage,
+        uiLanguage: next.uiLanguage ?? 'zh-CN',
+        defaultExplanationLanguage: next.defaultExplanationLanguage ?? 'interface',
+      };
       if (next.providerMode !== current.providerMode || next.apiBaseUrl !== current.apiBaseUrl ||
           next.apiKeyModel !== current.apiKeyModel || next.chatgptModel !== current.chatgptModel) this.#connectionRevision++;
       return cleanSettings(next);

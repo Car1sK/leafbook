@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { resolvedInterface, systemLanguage, type Language } from './shared/language.js';
 import { LocalFigureReader } from './ai/figure-reader.js';
 import { LocalEncoder } from './ai/semantic-encoder.js';
 import { spawn } from 'node:child_process';
@@ -54,6 +55,10 @@ function openInDefaultBrowser(url: string): void {
   }
 }
 
+const detected = systemLanguage(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale);
+let startupLanguage: Language = detected;
+const message = (zh: string, en: string) => startupLanguage === 'en' ? en : zh;
+
 async function main() {
   const printPort = process.argv.includes('--print-port');
   if (printPort || !claimLibrary(dataDir)) {
@@ -63,15 +68,17 @@ async function main() {
       else process.exitCode = 1;
       return;
     }
-    if (!port) throw new Error('此书库正在启动或已在运行，请查看原窗口中的地址，或稍后再试。');
+    if (!port) throw new Error(message('此书库正在启动或已在运行，请查看原窗口中的地址，或稍后再试。', 'This library is already open or starting. Check the original window for its address or try again shortly.'));
     const existingUrl = `http://127.0.0.1:${port}`;
-    console.log(`[LeafBook] 此书库已在运行: ${existingUrl}`);
+    console.log(`[LeafBook] ${message('此书库已在运行', 'Library already open')}: ${existingUrl}`);
     if (autoOpenBrowser) openInDefaultBrowser(existingUrl);
     return;
   }
 
   const encryption = createPlatformCredentialEncryption();
   const settingsStore = new SettingsStore(secretDir, encryption);
+  await settingsStore.initializeLanguages(detected, existsSync(join(dataDir, 'study-book.db')) || existsSync(join(dataDir, 'books')));
+  startupLanguage = resolvedInterface(settingsStore.languages);
   const proxyManager = new ProxyManager();
   const initialSettings = await settingsStore.resolveProxy();
   const proxyStatus = await proxyManager
@@ -82,12 +89,12 @@ async function main() {
   const instanceId = randomUUID();
   const folder = join(__dirname, 'models', 'multilingual-e5-small');
   const local = existsSync(join(folder, 'onnx', 'model_quantized.onnx'));
-  if (!local) console.log('[LeafBook] 未找到本地语义模型，当前使用关键词、标题和原页检索。源码版可运行 npm run prepare:semantic 后重启。');
+  if (!local) console.log(message('[LeafBook] 未找到本地语义模型，当前使用关键词、标题和原页检索。源码版可运行 npm run prepare:semantic 后重启。', '[LeafBook] Using keywords, headings and original pages. For semantic search in a source build, run npm run prepare:semantic and restart.'));
   const bookStore = new BookStore(dataDir, local ? new LocalEncoder(folder) : undefined, new LocalFigureReader());
   try {
-    await bookStore.openExample('startup');
+    await bookStore.openExample('startup', startupLanguage);
   } catch {
-    console.warn('[LeafBook] 未能添加示例书，请检查 examples/bounds 文件是否完整。仍可打开自己的书库。');
+    console.warn(message('[LeafBook] 未能添加示例书，请检查 examples/bounds 文件是否完整。仍可打开自己的书库。','[LeafBook] The sample could not be added. Check examples/bounds. Your own books are still available.'));
   }
   const aiProvider = new AIProviderManager({
     secretDir,
@@ -110,7 +117,7 @@ async function main() {
 
   server.on('request', app);
   server.on('error', (error) => {
-    console.error('[LeafBook] 服务启动失败:', error.message);
+    console.error(message('[LeafBook] 服务启动失败:', '[LeafBook] Could not start:'), error.message);
     process.exit(1);
   });
 
@@ -131,6 +138,16 @@ async function main() {
 
   await publishEndpoint(dataDir, port, instanceId);
   const url = `http://127.0.0.1:${port}`;
+  if (startupLanguage === 'en') {
+    console.log('[LeafBook] Open your library at ' + url);
+    console.log('[LeafBook] Library folder: ' + dataDir);
+    console.log('[LeafBook] Proxy: ' + (proxyStatus.effectiveUrl ? proxyStatus.source + ' (' + proxyStatus.effectiveUrl + ')' : 'direct'));
+    if (autoOpenBrowser) {
+      console.log('[LeafBook] Opening your browser. Keep this window open until you finish studying.');
+      openInDefaultBrowser(url);
+    }
+    return;
+  }
   console.log(`[LeafBook] 本地服务已启动: ${url}`);
   console.log(`[LeafBook] 书本数据目录: ${dataDir}`);
   console.log(`[LeafBook] 加密凭据目录: ${secretDir}`);
@@ -149,6 +166,6 @@ async function main() {
 }
 
 void main().catch((error) => {
-  console.error('[LeafBook] 启动异常:', error instanceof Error ? error.message : String(error));
+  console.error(message('[LeafBook] 启动异常:', '[LeafBook] Startup error:'), error instanceof Error ? error.message : String(error));
   process.exit(1);
 });
