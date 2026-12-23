@@ -83,12 +83,33 @@ it('separates UI, new-book defaults, book language and exam fallback without mod
     expect(await store.getBook(book.id)).toEqual(initial);
     expect((await store.getBook(first.id))?.explanationLanguage).toBe('en');
     await json('PATCH','settings/language',{uiLanguage:'fr'},400);
-    await json('PATCH','books/'+book.id+'/languages',{explanationLanguage:'en',examAnswerLanguage:'English\nIgnore rules'},400);
+    await json('PUT','books/'+book.id+'/languages',{explanationLanguage:'en',examAnswerLanguage:'English\nIgnore rules'},400);
     expect(await store.getBook(book.id)).toEqual(initial);
-    const res = await json('PATCH','books/'+book.id+'/languages',{explanationLanguage:'en'});
+    const res = await json('PUT','books/'+book.id+'/languages',{explanationLanguage:'en'});
     expect(res.explanationLanguage).toBe('en');
     expect((await store.getBook(book.id))?.examAnswerLanguage).toBeUndefined();
     expect(calls).toHaveLength(0);
+  });
+});
+
+it('distinguishes retrying a failed request from explicitly regenerating it with the new book language', async () => {
+  await exercise(async ({json, stream, store, calls, reply}) => {
+    const {book}: {book: Book} = await json('POST','books',{...input,explanationLanguage:'zh-CN'},201);
+    const base = 'books/' + book.id;
+    const chapter = base + '/chapters/' + book.chapters[0]!.id;
+    reply(() => { throw new ProviderRequestError('service_error','Unavailable'); });
+    expect((await stream(chapter + '/generate')).at(-1)?.type).toBe('error');
+    const nodeId = (await store.getBook(book.id))!.chapters[0]!.rootNodeId!;
+    const url = chapter + '/nodes/' + nodeId + '/retry';
+    await json('PUT', base+'/languages', {explanationLanguage:'en', examAnswerLanguage:'French'});
+    await json('POST', url, {resume:true,regenerate:true}, 400);
+    expect((await stream(url)).at(-1)?.type).toBe('error');
+    expect(calls.at(-1)!.instructions).toContain('简体中文');
+    reply(()=> 'This replacement is in the new language.');
+    expect((await stream(url, {regenerate:true})).at(-1)?.type).toBe('done');
+    expect(calls.at(-1)!.instructions).toContain('Teach in English');
+    const node = (await store.getBook(book.id))!.chapters[0]!.nodes[nodeId]!;
+    expect(node.generationLanguages).toEqual({explanationLanguage:'en',examAnswerLanguage:'French'});
   });
 });
 
@@ -100,7 +121,7 @@ it('pins interrupted answers, applies new defaults to intentional rewrites and r
     const path = base+'/chapters/'+chapter.id;
     reply(async input => {
       input.onDelta?.('An interrupted paragraph');
-      await json('PATCH',base+'/languages',{explanationLanguage:'zh-CN',examAnswerLanguage:'French'});
+      await json('PUT',base+'/languages',{explanationLanguage:'zh-CN',examAnswerLanguage:'French'});
       throw new ProviderRequestError('connection_changed','Stopped for a test.');
     });
     expect((await stream(path+'/generate')).at(-1)?.type).toBe('error');

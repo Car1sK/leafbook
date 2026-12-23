@@ -448,6 +448,10 @@ export interface CombTreeLayoutResult {
 
 const MAX_VISIBLE_LEAVES_COLLAPSED = 12;
 
+export function wrapsTreeTitle(title: string) {
+  return title.length > 15 && /\p{Script=Latin}/u.test(title);
+}
+
 /**
  * Branch-Aware Vertical Comb-Cluster Tree Layout:
  * - Unbranched trunks flow cleanly down the vertical left spine (x=20, 172x54 cards).
@@ -475,10 +479,13 @@ export function computeCombTreeLayout(params: {
   const BASE_TRUNK_X = 20;
   const BRANCH_INDENT = 28;
   const TRUNK_W = 172;
-  const TRUNK_H = 54;
+  // Long Latin titles need a second line. Keep the compact layout for short labels
+  // and compute the matching edge positions from the same card dimensions.
+  const wrapTitles = Object.values(chapter.nodes).some(n => wrapsTreeTitle(n.title));
+  const TRUNK_H = wrapTitles ? 72 : 54;
   const COLUMN_GAP = 36;
   const LEAF_W = 166;
-  const LEAF_H = 30;
+  const LEAF_H = wrapTitles ? 48 : 30;
   const LEAF_GAP = 8;
   const EXPAND_H = 28;
   const CLUSTER_GAP = 30;

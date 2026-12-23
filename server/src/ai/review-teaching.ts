@@ -43,7 +43,7 @@ export function reviewSteps(book: StudyLanguages) {
   if (languageOf(book) !== 'en') return { preserveTerms, readQuestion, explainReasoning, examAnswer };
   return {
     preserveTerms: preserveTermsEn,
-    readQuestion: 'Restate the situation, givens and task for each part in everyday terms without revealing the answer. ' + preserveTermsEn,
+    readQuestion: 'Restate the situation, givens and task for each part in plain English in the Question section, even if the exercise is in a different language. Do not merely copy the source. Do not reveal the answer yet. ' + preserveTermsEn,
     explainReasoning: 'For each part identify the conditions and evidence used. Explain new ideas with the objects in the problem and show why the principle applies. Work through the steps connecting the givens to the conclusion. Explain quantities, units and dimensions before substituting values. For essays, connect evidence to judgments explicitly. When conditions change, identify the step and conclusion affected. Distinguish independent assumptions from successive steps.',
     examAnswer: 'Give an exam-ready answer to each part in order. Include only the conclusion, required reasoning, calculations, evidence, units and conditions. Never invent marks without a rubric.',
   };

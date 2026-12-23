@@ -44,7 +44,7 @@ interface LeafReaderPanelProps {
   onPick: PickVersion;
   discussion: React.ReactNode;
   onStopStream: (nodeId: string) => void;
-  onRetryLeaf: (nodeId: string, resume?: boolean) => void;
+  onRetryLeaf: (nodeId: string, action?: 'retry' | 'resume' | 'regenerate') => void;
   onRenameLeaf: (nodeId: string, title: string) => void;
   onDeleteLeaf: (nodeId: string) => void;
   onPromoteLeaf?: (nodeId: string) => void;
@@ -264,7 +264,7 @@ export function LeafReaderPanel({
                   className="icon-btn"
                   style={{ width: 28, height: 28 }}
                   title={t('重新生成此解答', 'Regenerate this answer')}
-                  onClick={() => onRetryLeaf(leafNode.id)}
+                  onClick={() => onRetryLeaf(leafNode.id, 'regenerate')}
                 >
                   <RotateCcw size={13} />
                 </button>
@@ -432,7 +432,7 @@ export function LeafReaderPanel({
                 ? t('回答中断，已保留正文。', 'Answer interrupted. The partial answer was saved.')
                 : leafNode.errorMessage || t('概念解答生成中断。', 'Answer interrupted.')}</span>
               {!!leafNode.content.trim() && (
-                <button type="button" className="link-btn" onClick={() => onRetryLeaf(leafNode.id, true)}>{t('从断点继续', 'Resume')}</button>
+                <button type="button" className="link-btn" onClick={() => onRetryLeaf(leafNode.id, 'resume')}>{t('从断点继续', 'Resume')}</button>
               )}
               <button type="button" className="link-btn" onClick={() => onRetryLeaf(leafNode.id)}>
                 <RotateCcw size={12} /> {t('重试', 'Retry')}

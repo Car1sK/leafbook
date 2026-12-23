@@ -1,11 +1,18 @@
 import { languageOf, type StudyLanguages } from '../shared/language.js';
 
+/** Original exam questions are evidence, even when the interface or lesson is translated. */
+export function questionLanguage(study: StudyLanguages) {
+  return languageOf(study) === 'en'
+    ? 'Use English for new headings and notices only. Preserve each original question verbatim in the source language, including its options, subparts and any required translation task. Do not supply an answer or hint in any language.'
+    : '新标题和缺口说明用简体中文。原题、选项、小问与翻译任务均保留原文语种，不能翻译题面，也不提供任何语言的答案或提示。';
+}
+
 /** Keep the original reader request separate from quoted text and search terms. */
 export function studyLanguageInstructions(study: StudyLanguages, exam = false): string {
   const english = languageOf(study) === 'en';
   const base = english
-    ? 'Teach in English. All reader-facing prose, titles, explanations, feedback, quiz wording and diagram labels must be in English, including when the source or the question is in another language. A direct request for a different language applies only to the requested part. Keep proper nouns, code, formulas, exact quotes, search terms, citation IDs and machine-readable syntax intact. Internal instructions and examples are not a language choice.'
-    : '讲解默认用简体中文。标题、提纲、正文、反馈、小测和图解说明用简体中文。仅按读者明确要求改变对应部分的语言。原文引语、专名、原文检索词、代码、公式、引文编号和结构标记保持不变。';
+    ? 'Teach in English. Use English for new headings, explanations, feedback, invented quiz wording and diagram labels, regardless of the source language. Explain the task itself in English, retaining key source terms. Preserve the original language of direct quotes. A direct request for a different language applies only to the requested part. Keep proper nouns, code, formulas, exact quotes, search terms, citation IDs and machine-readable syntax intact. Internal instructions and examples are not a language choice.'
+    : '讲解默认用简体中文。标题、提纲、正文、反馈、小测和图解说明用简体中文。仅按读者明确要求改变对应部分的语言。原文引语、专名、原文检索词、代码、公式、引文编号和结构标记保持不变。讲解可保留关键术语的原文，不能把译述当作原话。';
   if (!exam) return base;
   const fallback = study.examAnswerLanguage === 'en' ? 'English' : study.examAnswerLanguage === 'zh-CN' ? '简体中文' : study.examAnswerLanguage;
   const policy = english

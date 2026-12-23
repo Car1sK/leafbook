@@ -40,7 +40,7 @@ export function CitationPill({ citations, children, footer, onSelect }: Citation
       >
         <span>
           {children}
-          {footer && ` · ${first.sourceTitle.slice(0, 16)}`}
+          {footer && ` · ${first.sourceTitle}`}
         </span>
         {multiple && <ChevronDown size={12} aria-hidden />}
       </button>

@@ -23,7 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { t, useLanguage } from '../lib/language';
-import { computeCombTreeLayout, getDirectTrunks } from '../lib/tree';
+import { computeCombTreeLayout, getDirectTrunks, wrapsTreeTitle } from '../lib/tree';
 import type { BranchStyle, Chapter, KnowledgeNode, ThemeId } from '../types';
 
 interface TrunkNodeData extends Record<string, unknown> {
@@ -109,6 +109,7 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
     <div
       className={`tree-trunk-card${isActiveTrunk ? ' is-active' : ''}${!isOnActiveBranch ? ' is-inactive-branch' : ''}${isError ? ' is-interrupted' : ''}`}
       style={{ width, height }}
+      data-wrap-title={wrapsTreeTitle(node.title) || undefined}
       onMouseLeave={() => setMenuOpen(false)}
       title={language === 'en' && node.question && node.question !== node.title
         ? `${node.title}\n${node.question}`
@@ -225,6 +226,7 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
     <div
       className={`tree-leaf-pill${isSelectedLeaf ? ' is-selected' : ''}${isOnLeafPath ? ' is-on-path' : ''}${isMastered ? ' is-mastered' : ''}${isDivergent ? ' is-divergent' : ''}${isError ? ' is-interrupted' : ''}`}
       style={{ width, height }}
+      data-wrap-title={wrapsTreeTitle(node.title) || undefined}
       onMouseLeave={() => setMenuOpen(false)}
       title={
         node.anchor?.quote

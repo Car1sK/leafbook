@@ -525,8 +525,8 @@ export function BookshelfView({
         : t('按章节推进主线，在接缝随时开分支、划词挂旁支追问，不把对话聊跑偏。', 'Follow the main path chapter by chapter. Branch off between sections or highlight text to ask a side question without losing your place.');
   const topicPlaceholder =
     learningMode === 'review'
-      ? t('例如：统计学期末，按考纲复习，用样卷示范解法…', 'E.g. Statistics final, using the syllabus and worked practice questions…')
-      : t('例如：信息论入门、Transformer 架构原理、现代宏观经济学…', 'E.g. Information theory, Transformer architecture, modern macroeconomics…');
+      ? t('例如：统计学期末，按考纲复习，用样卷示范解法…', 'e.g. Statistics final exam')
+      : t('例如：信息论入门、Transformer 架构原理、现代宏观经济学…', 'e.g. How transformers work');
 
   const directivePresets = [
     {
@@ -606,7 +606,7 @@ export function BookshelfView({
         maxLength={600}
         value={focusDirective}
         onChange={(e) => setFocusDirective(e.target.value)}
-        placeholder={t('选填：指定侧重点、排除内容或考纲要求（例：只讲核心推导，不扩写历史背景）', 'Optional focus, exclusions or exam topics, e.g. cover key derivations and skip the history')}
+        placeholder={t('选填：指定侧重点、排除内容或考纲要求（例：只讲核心推导，不扩写历史背景）', 'Topics to include or skip')}
         disabled={generating || parsingFile}
       />
     </div>
@@ -1274,7 +1274,7 @@ export function BookshelfView({
                 >
                   <div className="book-card__head">
                     <div className="book-card__title-wrap">
-                      <h3 className="book-card__title">{book.isExample ? book.title.replace(/（示例）$/, '') : book.title}</h3>
+                      <h3 className="book-card__title">{book.isExample ? book.title.replace(/（示例）$| \(Sample\)$/, '') : book.title}</h3>
                       {(book.isExample || book.learningMode === 'review') && (
                         <span className="book-card__mode-tag">{book.isExample ? t('离线示例', 'Offline sample') : t('复习', 'Exam review')}</span>
                       )}

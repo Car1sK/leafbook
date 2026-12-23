@@ -5,7 +5,7 @@ import {
   type GroundedSourceContext,
 } from './source-context.js';
 import { languageOf, studyText, type StudyLanguages } from '../shared/language.js';
-import { studyLanguageInstructions } from './language.js';
+import { questionLanguage, studyLanguageInstructions } from './language.js';
 import { uiText } from '../languages.js';
 import { diagnoseAttemptFor, keyStepFor, visualGuide, visualHint } from './teaching.js';
 import { focusDirectiveInstructions } from './instructions.js';
@@ -101,7 +101,10 @@ function questionsOnlyInstructions(
     ? requestsQuestionsOnly(book, chapter, intent)
     : current && paperRequest({ title: '' }, undefined, intent);
   if (!only) return;
-  const rules = [studyLanguageInstructions(book), ...focusDirectiveInstructions(book)];
+  const rules = [
+    book.learningMode === 'review' ? questionLanguage(book) : studyLanguageInstructions(book),
+    ...focusDirectiveInstructions(book),
+  ];
   if (languageOf(book) === 'en') return [
     ...rules,
     ...(target === 'plan' ? [

@@ -216,7 +216,7 @@ export const api = {
     requestJson<LanguagePreferences>('/api/settings/language', { method: 'PATCH', body: JSON.stringify(prefs) }),
   setBookLanguages: (id: string, study: StudyLanguages) =>
     requestJson<StudyLanguages & {updatedAt: string}>(`/api/books/${encodeURIComponent(id)}/languages`,
-      { method: 'PATCH', body: JSON.stringify(study) }),
+      { method: 'PUT', body: JSON.stringify(study) }),
 
   getSettings: () => requestJson<PublicSettingsResponse>('/api/settings'),
   getSearchConfig: () => requestJson<SearchConfig>('/api/settings/search'),
@@ -734,11 +734,11 @@ export const api = {
     bookId: string,
     chapterId: string,
     nodeId: string,
-    opts: { onEvent: (e: StreamSseEvent) => void; signal?: AbortSignal; resume?: boolean },
+    opts: { onEvent: (e: StreamSseEvent) => void; signal?: AbortSignal; resume?: boolean; regenerate?: boolean },
   ) =>
     consumeSse(
       `/api/books/${encodeURIComponent(bookId)}/chapters/${encodeURIComponent(chapterId)}/nodes/${encodeURIComponent(nodeId)}/retry`,
-      { resume: opts.resume },
+      { resume: opts.resume, regenerate: opts.regenerate },
       opts.onEvent,
       opts.signal,
     ),

@@ -826,7 +826,7 @@ export function createApp(options: CreateAppOptions): Express {
     }
   });
 
-  app.patch('/api/books/:bookId/languages', async (req, res) => {
+  app.put('/api/books/:bookId/languages', async (req, res) => {
     try {
       const preferences = studyLanguagesSchema.parse(req.body);
       const book = await bookStore.setBookLanguages(req.params.bookId, preferences);
@@ -1174,7 +1174,7 @@ export function createApp(options: CreateAppOptions): Express {
     return { ...prompt, problemNumbers: grounded.problemNumbers, planOutline: active.learningMode !== 'fast' && !keep, replaceOutline: !keep };
   }
 
-  async function runNodeStream<T extends { node: KnowledgeNode; chapter: Chapter; alreadyReady?: boolean; turnId?: string; resume?: boolean }>(
+  async function runNodeStream<T extends { node: KnowledgeNode; chapter: Chapter; alreadyReady?: boolean; turnId?: string; resume?: boolean; regenerate?: boolean }>(
     res: Response,
     bookId: string,
     chapterId: string,
@@ -1201,8 +1201,9 @@ export function createApp(options: CreateAppOptions): Express {
       const answer = getAnswer(node, turnId);
       // Failed requests keep the language of the draft. Regenerating a completed
       // answer uses the book's current preferences and archives the previous ones.
-      const languages = generationLanguages(answer.status === 'error' || job.resume
-        ? answer.generationLanguages ?? {} : book);
+      const retryDraft = !job.regenerate && answer.status === 'error' &&
+        (answer.generationLanguages || answer.content.trim());
+      const languages = generationLanguages(job.resume || retryDraft ? answer.generationLanguages ?? {} : book);
       if (!answer.content.trim()) answer.generationLanguages = languages;
       node.generationToken = token;
       if (turnId) {
@@ -1646,7 +1647,7 @@ export function createApp(options: CreateAppOptions): Express {
         const existingRoot = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
         const keepExistingOutline = Boolean(chapter.outline?.parts.length && (chapter.outline.review || !regenerate || hasLaterParts(chapter)));
         const node = existingRoot ?? createRoot(chapter, keepExistingOutline);
-        return { alreadyReady: isReady(node, regenerate), keepExistingOutline, node, chapter };
+        return { alreadyReady: isReady(node, regenerate), regenerate, keepExistingOutline, node, chapter };
       }, (book,result,rewrite)=>chapterPrompt(book,result.chapter,result.keepExistingOutline,undefined,rewrite));
     } catch (error) {
       if (!res.headersSent) sendHttpError(res, error);
@@ -1672,7 +1673,7 @@ export function createApp(options: CreateAppOptions): Express {
         const existingNode = targetPart.nodeId ? chapter.nodes[targetPart.nodeId] : undefined;
         if (targetIdx === 0 || existingNode) {
           const node = existingNode ?? (chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined) ?? createRoot(chapter, true);
-          return { alreadyReady: isReady(node, regenerate), targetIdx, node, chapter };
+          return { alreadyReady: isReady(node, regenerate), regenerate, targetIdx, node, chapter };
         }
         const now = new Date().toISOString();
         // Find nearest generated earlier syllabus part as parent (fallback to chapter root)
@@ -1917,7 +1918,9 @@ export function createApp(options: CreateAppOptions): Express {
     }
   });
 
-  const retryOptions = z.object({ resume: z.boolean().optional() }).optional();
+  const retryOptions = z.object({ resume: z.boolean().optional(), regenerate: z.boolean().optional() })
+    .refine(value => !(value.resume && value.regenerate), { error: () => uiText('请选择续写或重生成。', 'Choose resume or regenerate.') })
+    .optional();
   const discussionPath = '/api/books/:bookId/chapters/:chapterId/nodes/:nodeId';
   const turnInput = z.object({ question: z.string().trim().min(1, { error: () => uiText('请输入追问。', 'Enter a follow-up question.') }).max(2000) });
   const versionInput = z.object({
@@ -1931,7 +1934,7 @@ export function createApp(options: CreateAppOptions): Express {
     bookId: string,
     chapterId: string,
     nodeId: string,
-    input: { question: string } | { turnId: string; resume?: boolean },
+    input: { question: string } | { turnId: string; resume?: boolean; regenerate?: boolean },
   ) {
     await runNodeStream(
       res,
@@ -1958,7 +1961,7 @@ export function createApp(options: CreateAppOptions): Express {
             };
         if (!turn) throw new MissingItemError('找不到这轮追问。', 'This follow-up is no longer available.');
         if (!retry) (node.turns ??= []).push(turn);
-        return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume };
+        return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume, regenerate: retry && input.regenerate };
       },
       async (book, job, rewrite) => {
         const { book: active, grounded } = await prepareGroundedSourcesForBook(

@@ -860,10 +860,10 @@ export function BookWorkspace({
     });
   }
 
-  async function handleRetryNode(nodeId: string, resume = false) {
+  async function handleRetryNode(nodeId: string, action: 'retry' | 'resume' | 'regenerate' = 'retry') {
     if (!activeChapter || streams.live.has(nodeId)) return;
     await runGeneration(activeChapter.id, channel =>
-      api.streamRetryNode(book.id, activeChapter.id, nodeId, { ...channel, resume }), { nodeId });
+      api.streamRetryNode(book.id, activeChapter.id, nodeId, { ...channel, resume: action === 'resume', regenerate: action === 'regenerate' }), { nodeId });
   }
 
   async function handleDiscuss(nodeId: string, input: { question: string } | { turnId: string; resume?: boolean }, accept?: AcceptQuestion) {
@@ -1150,7 +1150,7 @@ export function BookWorkspace({
     if (!ch) return;
     const target = ch.nodes[id];
     if (target && getNodeRole(target) === 'trunk') jumpToTrunk(id);
-    void treeHandlersRef.current.handleRetryNode(id);
+    void treeHandlersRef.current.handleRetryNode(id, 'regenerate');
   }, [jumpToTrunk]);
 
   function handleHighlightClick(nodes: KnowledgeNode[], rect: DOMRect) {
@@ -1322,9 +1322,9 @@ export function BookWorkspace({
               `${generatedCount} / ${book.chapters.length} ${book.chapters.length === 1 ? 'chapter' : 'chapters'} generated`,
             )}
             {activeChapterMasteredCount > 0
-              ? t(` · 本章已吃透 ${activeChapterMasteredCount} 处`, ` · ${activeChapterMasteredCount} mastered here`)
+              ? t(` · 本章已吃透 ${activeChapterMasteredCount} 处`, ` · ${activeChapterMasteredCount} mastered`)
               : activeChapterLeafCount > 0
-                ? t(` · 本章 ${activeChapterLeafCount} 条旁支`, activeChapterLeafCount === 1 ? ' · 1 side question here' : ` · ${activeChapterLeafCount} side questions here`)
+                ? t(` · 本章 ${activeChapterLeafCount} 条旁支`, activeChapterLeafCount === 1 ? ' · 1 side question' : ` · ${activeChapterLeafCount} side questions`)
                 : ''}
           </div>
           {book.referenceAnchors && book.referenceAnchors.length > 0 && (
@@ -1524,7 +1524,7 @@ export function BookWorkspace({
             )}
             onPick={handlePickVersion}
             onStopStream={stopNodeStream}
-            onRetryLeaf={(id, resume) => void handleRetryNode(id, resume)}
+            onRetryLeaf={(id, action) => void handleRetryNode(id, action)}
             onRenameLeaf={(id, title) => void handleRenameNode(id, title)}
             onDeleteLeaf={(id) => void handleDeleteNode(id)}
             onPromoteLeaf={(id) => void handleConvertOrMoveNode(id, { kind: 'trunk' })}
@@ -1646,7 +1646,7 @@ export function BookWorkspace({
                                 className="icon-btn"
                                 style={{ width: 28, height: 28 }}
                                 title={t('重新生成本节', 'Regenerate this section')}
-                                onClick={() => void handleRetryNode(trunkNode.id)}
+                                onClick={() => void handleRetryNode(trunkNode.id, 'regenerate')}
                               >
                                 <RotateCcw size={14} />
                               </button>
@@ -1783,7 +1783,7 @@ export function BookWorkspace({
                                 className="icon-btn"
                                 style={{ width: 26, height: 26 }}
                                 title={t('重新生成此节', 'Regenerate this section')}
-                                onClick={() => void handleRetryNode(trunkNode.id)}
+                                onClick={() => void handleRetryNode(trunkNode.id, 'regenerate')}
                               >
                                 <RotateCcw size={13} />
                               </button>
@@ -1837,7 +1837,7 @@ export function BookWorkspace({
                         </span>
                         <div style={{ display: 'inline-flex', gap: 12 }}>
                           {!!trunkNode.content.trim() && !pendingReview && (
-                            <button type="button" className="link-btn" onClick={() => void handleRetryNode(trunkNode.id, true)}>
+                            <button type="button" className="link-btn" onClick={() => void handleRetryNode(trunkNode.id, 'resume')}>
                               {t('从断点继续', 'Resume')}
                             </button>
                           )}

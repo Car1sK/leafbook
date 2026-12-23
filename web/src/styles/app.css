@@ -3972,6 +3972,15 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
   gap: 10px;
   flex-wrap: wrap;
 }
+.trunk-tail-row > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  line-height: 1.4;
+}
+.trunk-tail-row > button > svg { flex-shrink: 0; }
 .trunk-continue-btn {
   display: inline-flex;
   align-items: center;
