@@ -33,6 +33,11 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
   const format = docFormat(source);
   const slides = format === 'pptx';
   const paged = slides || format === 'pdf';
+  // A title such as "Try a different split" omits the actual conditions. Keep
+  // the opening lines of short handout sections within the existing digest.
+  const briefHandout = content.length <= 4500 && source.kind !== 'local-file' &&
+    (format === 'pdf' || format === 'markdown' || format === 'text');
+  let sectionRoom = 0;
   const sections: string[] = [];
   const examples: string[] = [];
   const exerciseCollection = exercise.test(source.title);
@@ -69,6 +74,7 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
       slideTitle = slideBody = notes = '';
       inNotes = false;
       firstOnPage = true;
+      sectionRoom = 0;
       continue;
     }
     const heading = /^#{1,6}\s+(.+)/.exec(line)?.[1];
@@ -96,12 +102,19 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
         : /^(?:[\d.\s]+)?(?:conclusions?\b|discussion\b|结论|讨论)/i.test(heading) ? conclusions : undefined;
       excerptLimit = excerpt === abstracts ? 450 : 350;
       excerptSize = excerpt?.join(' ').length ?? 0;
+      sectionRoom = briefHandout && !excerpt ? 320 : 0;
     } else {
+      if (sectionRoom > 0) {
+        const lead = line.slice(0, sectionRoom);
+        sections[sections.length - 1] += '\n' + lead;
+        sectionRoom -= lead.length + 1;
+      }
       if (excerpt && excerptSize < excerptLimit) {
         excerpt.push(line.slice(0, excerptLimit - excerptSize));
         excerptSize += line.length + 1;
       }
-      if (!intro) intro = line.slice(0, 450);
+      if (briefHandout && !sections.length) intro = (intro + ' ' + line).trim().slice(0, 450);
+      else if (!intro && !briefHandout) intro = line.slice(0, 450);
       if (firstOnPage) {
         samples.push((paged ? 'p.' + page + ' ' : '') + line.slice(0, 450));
         firstOnPage = false;

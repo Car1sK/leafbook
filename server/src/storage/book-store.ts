@@ -1102,7 +1102,7 @@ export class BookStore {
   }
 
   repairNumberedPlan(book:Book,chapter:Chapter){
-    return book.learningMode==='review' && repairTruncatedPlan(book.sources??[],chapter,this.#library.chunks(book.id));
+    return book.learningMode==='review' && repairTruncatedPlan(book.sources??[],chapter,this.#library.chunks(book.id),book);
   }
 
   async groundSources(
@@ -1141,7 +1141,7 @@ export class BookStore {
       return checked(await groundReview(sources, review, query, budget, refs, index));
     }
     if (book.learningMode==='review' && question) {
-      const explicit=explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly);
+      const explicit=explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly,book);
       if(explicit)return checked(explicit);
     }
     const selection = book.learningMode === 'review' ? explicitSelection(question ?? query) : undefined;
@@ -1187,7 +1187,7 @@ export class BookStore {
       reviewSourceHints(book, query, summary),
       question,
       guide?.restricted,
-      selection ? (ids,room) => numberedRecall(sources,ids,selection,room,this.#library.chunks(book.id),paperOnly)
+      selection ? (ids,room) => numberedRecall(sources,ids,selection,room,this.#library.chunks(book.id),paperOnly,book)
         ?? (question ? {citations:[],usedFts:false,promptText:'本轮未定位到指定的题号或页码，请核对标注。不要用其他题目或页面代替。'} : undefined)
         : undefined,
       paperOnly,

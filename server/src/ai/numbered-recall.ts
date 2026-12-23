@@ -1,4 +1,5 @@
 import { answerBook, exerciseWord, ordinalDigits } from './exercise-markers.js';
+import { languageOf, studyText, type StudyLanguages } from '../shared/language.js';
 import type { BookSource, Chapter, ChapterOutline, ChapterOutlinePart } from '../types.js';
 import { renderExcerpts, type ExternalSourceChunkHit, type GroundedSourceContext } from './source-context.js';
 import { isSolutionBook, readerSelection } from './review-materials.js';
@@ -95,13 +96,14 @@ export function partQuery(chapter: Chapter, part?: ChapterOutlinePart) {
 
 // Never silently drop the tail of an explicitly requested set. Only append
 // verified numbers, leaving the model's topic grouping and existing nodes intact.
-export function coverProblems(outline: ChapterOutline, verified: number[] | undefined) {
+export function coverProblems(outline: ChapterOutline, verified: number[] | undefined, study?: StudyLanguages) {
   if (!verified?.length || outline.review || !outline.parts.length) return;
   const assigned = new Set(outline.parts.flatMap((p) => askedProblems(p.title + ' ' + p.goal)));
   const found = verified.filter((n) => !assigned.has(n));
   for (let i = 0; i < found.length && outline.parts.length < 100; i += 3) {
     const numbers = found.slice(i, i + 3);
-    const title = '第' + numbers.join('、') + '题';
+    const title = studyText(study, '第' + numbers.join('、') + '题',
+      (numbers.length === 1 ? 'Question ' : 'Questions ') + numbers.join(', '));
     const index = outline.parts.length + 1;
     let serial = index;
     while (outline.parts.some((p) => p.id === 'part_' + serial)) serial++;
@@ -109,7 +111,8 @@ export function coverProblems(outline: ChapterOutline, verified: number[] | unde
       index,
       id: 'part_' + serial,
       title,
-      goal: '对照原文逐题讲解' + title + '，核对各小问和对应解答。',
+      goal: studyText(study, '对照原文逐题讲解' + title + '，核对各小问和对应解答。',
+        'Work through ' + title + ' in the original and check every subpart and its solution.'),
     });
   }
 }
@@ -221,12 +224,12 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
 // An older version kept at most six sections, even for a request to
 // cover an entire paper. Repair only on an explicit generation, using
 // the surviving numbered plan and the actual bound problem statements.
-export function repairTruncatedPlan(sources: BookSource[], chapter: Chapter, reader: ChunkReader) {
+export function repairTruncatedPlan(sources: BookSource[], chapter: Chapter, reader: ChunkReader, study?: StudyLanguages) {
   const outline = chapter.outline;
   if (!outline || outline.review || outline.parts.length !== 6 || !chapter.sourceRefs?.length) return false;
   const intent = chapter.title + ' ' + chapter.summary;
   if (
-    !/逐题|每道(?:原)?题|全部题|所有题|each (?:problem|question)/i.test(intent) ||
+    !/逐题|每道(?:原)?题|全部题|所有题|\b(?:(?:each|every) (?:problem|question)|all (?:problems|questions))\b/i.test(intent) ||
     /(?:不考|跳过|排除|忽略|略去).{0,12}第?\s*\d+.{0,5}题|第\s*\d+.{0,8}题.{0,4}不考/.test(intent)
   )
     return false;
@@ -241,6 +244,7 @@ export function repairTruncatedPlan(sources: BookSource[], chapter: Chapter, rea
   coverProblems(
     outline,
     [...wanted].filter((n) => available.has(n)),
+    study,
   );
   return outline.parts.length > before;
 }
@@ -283,14 +287,15 @@ export function explicitDocumentRequest(
   reader: ChunkReader,
   chapter?: Chapter,
   questionsOnly = false,
+  study?: StudyLanguages,
 ): GroundedSourceContext | undefined {
   const text = question.normalize('NFKC');
   const { requested: named } = readerSelection(sources, text);
   const mentions = [...text.matchAll(/(?<![a-z0-9])S([1-9]\d*)(?![a-z0-9])/gi)].filter(
     (m) => named.has(Number(m[1])) && sources[Number(m[1]) - 1],
   );
-  const remaining = /剩余|其余|余下|未讲|还没讲|没讲过|剩下/.test(text);
-  const compare = /结合|对比|对照|比较|配对|对应|参考答案|解答/.test(text);
+  const remaining = /剩余|其余|余下|未讲|还没讲|没讲过|剩下|\b(?:remaining|uncovered|not (?:yet )?covered|rest of)\b/i.test(text);
+  const compare = /结合|对比|对照|比较|配对|对应|参考答案|解答|\b(?:compare|contrast|corresponding|answer key)\b/i.test(text);
   const bySource = mentions.flatMap((m, i) => {
     const doc = sources[Number(m[1]) - 1]!;
     if (doc.kind === 'local-file') return [];
@@ -317,7 +322,7 @@ export function explicitDocumentRequest(
   const room = Math.floor((budget - 2 * bySource.length) / bySource.length);
   if (room < 180) return;
   const contexts = bySource.map(({ doc, selection }) =>
-    numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly),
+    numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly, study),
   );
   const texts = contexts.map(
     (c, i) =>
@@ -325,8 +330,8 @@ export function explicitDocumentRequest(
       'S' +
         (sources.indexOf(bySource[i]!.doc) + 1) +
         (remaining
-          ? ' 的可检索页已有引用，不能据此认定已经讲完。'
-          : ' 未找到指定的题号或页码，请核对该原件，不用其他资料代替。'),
+          ? studyText(study, ' 的可检索页已有引用，不能据此认定已经讲完。', ' has citations for every searchable page. This does not establish full coverage.')
+          : studyText(study, ' 未找到指定的题号或页码，请核对该原件，不用其他资料代替。', ' lacks a match for the requested question or page. Check the original without substituting another source.')),
   );
   return {
     promptText: texts.join('\n\n'),
@@ -343,6 +348,7 @@ export function numberedRecall(
   budget: number,
   reader: ChunkReader,
   questionsOnly = false,
+  study?: StudyLanguages,
 ): GroundedSourceContext | undefined {
   const allowed = ids && new Set(ids);
   const wanted = new Set(selection.numbers);
@@ -359,27 +365,31 @@ export function numberedRecall(
       group.push({ anchor, src: s, index: i });
       groups.set(anchor.n, group);
     }
+  const en = languageOf(study) === 'en';
   const kind = selection.kind === 'problem' ? '题' : '页';
+  const unit = selection.kind === 'problem' ? 'question' : 'page';
   const matched = selection.numbers.filter((n) => groups.has(n));
   const missing = selection.numbers.filter((n) => !groups.has(n));
   const labelFor = (entry: { anchor: Anchor; index: number }) =>
     'S' +
     entry.index +
     (entry.anchor.page ? ' p.' + entry.anchor.page : '') +
-    (selection.kind === 'page' ? '' : entry.anchor.solution ? ' 解答' : ' 题目');
-  const note = ['本次按' + kind + '号定位，请逐项核实。不同资料中的同号题还须核对题意与条件。'];
+    (selection.kind === 'page' ? '' : entry.anchor.solution ? studyText(study, ' 解答', ' solution') : studyText(study, ' 题目', ' question'));
+  const note = [en ? 'Check each ' + unit + ' number. Compare the actual conditions when numbering overlaps across sources.'
+    : '本次按' + kind + '号定位，请逐项核实。不同资料中的同号题还须核对题意与条件。'];
   if (missing.length)
     note.push(
-      '未定位到第 ' + missing.slice(0, 80).join('、') + ' ' + kind + '，请说明具体缺项，不推断原件缺页。',
+      en ? 'Unmatched ' + unit + ' numbers: ' + missing.slice(0, 80).join(', ') + '. Name the missing items without assuming missing pages.'
+        : '未定位到第 ' + missing.slice(0, 80).join('、') + ' ' + kind + '，请说明具体缺项，不推断原件缺页。',
     );
   const catalog = matched.map((n) => {
     const entries = groups.get(n)!;
     const primary = entries.find((e) => !e.anchor.solution) ?? entries[0]!;
-    return '第' + n + kind + ' ' + entries.map(labelFor).join(' / ') + ' ' + primary.anchor.lead;
+    return (en ? unit + ' ' + n : '第' + n + kind) + ' ' + entries.map(labelFor).join(' / ') + ' ' + primary.anchor.lead;
   });
   const groupsText = catalog.join('\n');
   if (groupsText.length < budget * 0.37) note.push(groupsText);
-  else note.push('可定位的' + kind + '号为 ' + matched.join('、').slice(0, Math.floor(budget * 0.12)));
+  else note.push((en ? 'Located ' + unit + ' numbers: ' : '可定位的' + kind + '号为 ') + matched.join(en ? ', ' : '、').slice(0, Math.floor(budget * 0.12)));
   const limit = Math.floor(budget * 0.4);
   const header = note.join('\n').slice(0, limit);
   // Include complete question/solution pairs before spending space on the
@@ -402,11 +412,10 @@ export function numberedRecall(
     count++;
   }
   const partial = count < matched.length;
-  const notice = partial
-    ? '\n上方是定位目录，只有下方带引用标签的段落是实际原文。本节只讲下方已取齐的' +
-      kind +
-      '，其余按原编号安排在后续小节中逐项回读。'
-    : '';
+  const notice = partial ? studyText(study,
+    '\n上方是定位目录，只有下方带引用标签的段落是实际原文。本节只讲下方已取齐的' + kind + '，其余按原编号安排在后续小节中逐项回读。',
+    '\nThe list above is an index. Only tagged excerpts below are evidence. Cover only complete items here and retrieve the rest by number in later sections.',
+  ) : '';
   const context = renderExcerpts(sources, selected, budget, false, header + notice);
   if (missing.length) context.locationNotes = [note[1]!];
   if (selection.kind === 'problem') context.problemNumbers = matched;

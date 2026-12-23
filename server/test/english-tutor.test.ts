@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { streamTextWithContinuation } from '../src/ai/continuation.js';
 import { studyLanguageInstructions } from '../src/ai/language.js';
+import { sourceMetaWithSkeleton } from '../src/ai/source-skeleton.js';
 import { exportLessonPlots, inspectDiagrams } from '../src/ai/lesson-diagrams.js';
 import {
   buildAdaptOutlinePrompt, buildChapterLecturePrompt, buildChapterPartPrompt, buildChapterPlanPrompt,
@@ -64,6 +65,23 @@ it.each(['deep', 'fast'] as const)('%s uses English instructions, examples and c
   expect(lecture.instructions.includes('<<<OUTLINE_JSON>>>')).toBe(learningMode === 'deep');
   expect(legacy.instructions).toMatch(/<<<OUTLINE_JSON>>>[\s\S]*<<<PART_1>>>/);
   expect(buildFollowupPrompt({ ...follow, question: 'Text only, please.' }).instructions).not.toContain('```plot');
+});
+
+it.each(['zh-CN', 'en'] as const)('keeps conditions below short handout headings in %s plans', explanationLanguage => {
+  const sheet = { title: 'Practice', kind: 'file' as const, content: [
+    '<!-- page:1 -->', '## A first group', '组甲 5 人，乙组 15 人。',
+    '## Try a different split', 'Cedar now has 15 players', 'and Birch has 5. Predict the effect.',
+    '<!-- ref-section:start -->', 'Excluded entry', '<!-- ref-section:end -->',
+  ].join('\n') };
+  const meta = sourceMetaWithSkeleton(sheet, { explanationLanguage });
+  const input = { ...book, explanationLanguage, sources: [{ ...sheet, content: '', meta }] };
+  const plan = buildOutlinePrompt(input);
+  expect(plan.messages[0]!.content).toContain('组甲 5 人，乙组 15 人。');
+  expect(plan.messages[0]!.content).toContain('Cedar now has 15 players\nand Birch has 5.');
+  expect(plan.messages[0]!.content).not.toContain('Excluded entry');
+  const rule = explanationLanguage === 'en' ? 'without guessing values' : '不猜数值';
+  expect(plan.instructions).toContain(rule);
+  expect(buildChapterLecturePrompt({ ...book, explanationLanguage }, chapter).instructions).toContain(rule);
 });
 
 it('keeps the current request, exact source, selection and per-part language policy in review mode', () => {

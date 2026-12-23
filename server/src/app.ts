@@ -1392,7 +1392,7 @@ export function createApp(options: CreateAppOptions): Express {
                 : []),
             ];
           } else {
-            if (book.learningMode==='review') coverProblems(parsedOutline,prompt.problemNumbers);
+            if (book.learningMode==='review') coverProblems(parsedOutline,prompt.problemNumbers,book);
             if (parsedOutline.parts[0]) {
               parsedOutline.parts[0].nodeId = nodeId;
             }

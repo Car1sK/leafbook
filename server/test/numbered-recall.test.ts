@@ -76,6 +76,23 @@ it('区分数学变量、排除题号和页码，遗漏全部题号时也能找�
   expect(outline.parts.flatMap(p => askedProblems(p.title))).toEqual([1, 2, 3, 4]);
 });
 
+it('fills gaps in the teaching language and preserves original numbering across languages', async () => {
+  const { book, c } = await setup();
+  book.explanationLanguage = 'en';
+  book.examAnswerLanguage = 'French';
+  const outline = { parts: [{ id: 'part_1', index: 1, title: '第1题', goal: '中文旧稿' }], createdAt: '' };
+  coverProblems(outline, [1, 2, 3, 4, 5], book);
+  expect(outline.parts.map(p => p.title)).toEqual(['第1题', 'Questions 2, 3, 4', 'Question 5']);
+  expect(outline.parts.slice(1).map(p => p.goal).join(' ')).not.toMatch(/[\p{Script=Han}]|French/u);
+  expect(outline.parts.flatMap(p => askedProblems(p.title))).toEqual([1, 2, 3, 4, 5]);
+  const pair = await store.groundSources(book, 'compare', 18000, c.sourceRefs, c.summary, undefined,
+    'Compare S3 page 7 with S2 page 17');
+  expect(pair.citations.map(c => c.tag).sort()).toEqual(['S2:p17', 'S3:p7']);
+  const partial = await store.groundSources(book, 'Questions 3 and 77', 18000, c.sourceRefs);
+  expect(partial.promptText).toContain('PROMPT3-A');
+  expect(partial.locationNotes?.join(' ')).toContain('Unmatched question numbers: 77');
+});
+
 it('检索目录和正文均不带出下一道题目', async () => {
   const b = await store.createBook({
     title: '练习',
