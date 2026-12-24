@@ -6,9 +6,9 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 
 [**开始使用**](#快速开始) · [先试一道题](#先试一道题) · [使用指南](docs/guide.md) · [English](README.en.md)
 
-![在二分查找章节打开「相等时往哪找？」旁支，读完追问，返回原章节](docs/media/side-question.gif)
+![选中「跳过所有相等项」提问，再追问回答中的 9。返回章节时，原句仍在眼前，两次追问都留在知识树里。](docs/media/side-question.gif)
 
-[放大演示](docs/media/side-question.gif) · 示例中的讲解和追问可离线阅读。提新问题或生成新课需要[配置模型](#模型配置)。
+[放大演示](docs/media/side-question.gif) · 演示已略去等待时间。示例可离线阅读，提新问题或生成新课需要[配置模型](#模型配置)。
 
 ## 先试一道题
 

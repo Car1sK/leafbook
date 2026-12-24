@@ -28,7 +28,9 @@ You can read the example, open its PDFs and resolve a disputed answer without a 
 3. In **Knowledge tree**, select **Which way do we go on a match?**. One follow-up asks what happens if the target is 9. No value exceeds 9. By the rule on page 1, return the length, 5. That is a sentinel, not an index to read.
 4. Select **Back to chapter**. Open the citation `S2 · p.2` to see the [original exercise](../examples/bounds/practice.pdf). The [exam scope](../examples/bounds/scope.pdf) is a separate document, S1.
 
-![English sample showing the side conversation, chapter and original source](media/side-question.en.gif)
+The demo below shows two new questions about the same exercise. We’ve trimmed the wait for each answer.
+
+![A reader asks why both 4s are skipped, follows up about 9, then returns to the highlighted line with both questions saved.](media/side-question.en.gif)
 
 ### Check a disputed answer
 

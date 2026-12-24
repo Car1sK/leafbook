@@ -8,9 +8,9 @@ LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sen
 
 **This is the local 0.6.0 build.** The app and offline sample are available in English and Simplified Chinese. [Choose your languages](docs/guide.en.md#choose-your-languages).
 
-![An example of opening a side question in binary search, returning to the chapter and checking the original PDF](docs/media/side-question.en.gif)
+![A reader asks why the lesson skips both 4s, then selects 9 in the answer to ask a follow-up. Both questions stay in the tree when the reader returns to the same line.](docs/media/side-question.en.gif)
 
-[Enlarge the demo](docs/media/side-question.en.gif) · Read saved conversations offline. [Connect a model](#model-configuration) to ask new questions.
+[Enlarge the demo](docs/media/side-question.en.gif) · The demo skips the wait for answers. Read saved conversations offline or [connect a model](#model-configuration) to ask new questions.
 
 ## Quick quiz
 
