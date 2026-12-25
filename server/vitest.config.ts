@@ -1,11 +1,10 @@
 import { availableParallelism } from 'node:os';
 import { defineConfig } from 'vitest/config';
 
-// Browser tests launch Chromium and bundle the reader in each process. Leave
-// room on small machines and avoid a burst of simultaneous builds on large ones.
-// Windows CI also starts native launchers in temporary directories. Bound
-// concurrent forks so those processes do not starve headless browser jobs.
-const workers = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' ? 2 : 4;
+// Browser tests bundle the reader and start Chromium in each process. On hosted
+// Windows and Intel Mac runners, leave room for the native launch tests too.
+const desktopCI = process.env.GITHUB_ACTIONS === 'true' && ['win32', 'darwin'].includes(process.platform);
+const workers = desktopCI ? 2 : 4;
 export default defineConfig({
   test: {
     pool: 'forks',

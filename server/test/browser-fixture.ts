@@ -11,6 +11,10 @@ const hasDriver = host.resolve.paths('playwright-core')?.some(path => existsSync
 const hasBrowser = process.env.STUDY_BOOK_BROWSER_TESTS === '1' || Boolean(process.env.STUDY_BOOK_BROWSER_EXECUTABLE)
   || (hasDriver && existsSync(host('playwright-core').chromium.executablePath()));
 
+// Includes bundling, browser startup and the whole scenario (up to 27 standalone SVG opens).
+// Individual interaction deadlines and assertions stay the same on CI.
+const scenarioTimeout = process.env.GITHUB_ACTIONS === 'true' ? 45_000 : 20_000;
+
 export function browserTest(name: string, contents: string, verify: (page: any) => Promise<void>, prepare?: (page: any) => Promise<void>) {
   it.runIf(hasBrowser)(name, async () => {
     const { chromium } = host('playwright-core');
@@ -38,5 +42,5 @@ export function browserTest(name: string, contents: string, verify: (page: any) 
     } finally {
       await browser.close();
     }
-  }, process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' ? 45_000 : 20_000);
+  }, scenarioTimeout);
 }
