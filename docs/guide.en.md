@@ -2,7 +2,7 @@
 
 [English home](../README.en.md) · [Run from source](#run-from-source) · [中文指南](guide.md)
 
-The local 0.6.0 build supports English and Simplified Chinese. [Run this checkout](#run-from-source) to use the new language controls. The published 0.5.0 installers still have a Chinese interface.
+LeafBook 0.6.0 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
 
 ## Choose your languages
 
@@ -93,7 +93,7 @@ For subsequent launches use `npm start`. Open [the local bookshelf](http://127.0
 
 ### Local search
 
-The 0.5.0 installers include a multilingual search model. For a source build, run `npm run prepare:semantic` after building, then restart LeafBook. This downloads about 135 MB. The optional `npm run prepare:semantic -- --mirror` uses a third-party mirror. Both paths check the same pinned files. Keyword and heading search still work without the model. Local search does not generate answers.
+The 0.6.0 installers include a multilingual search model. For a source build, run `npm run prepare:semantic` after building, then restart LeafBook. This downloads about 135 MB. The optional `npm run prepare:semantic -- --mirror` uses a third-party mirror. Both paths check the same pinned files. Keyword and heading search still work without the model. Local search does not generate answers.
 
 ## Optional ChatGPT sign-in
 

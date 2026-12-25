@@ -6,7 +6,7 @@ LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sen
 
 [**Start**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
 
-**This is the local 0.6.0 build.** The app and offline sample are available in English and Simplified Chinese. [Choose your languages](docs/guide.en.md#choose-your-languages).
+**LeafBook 0.6.0** supports English and Simplified Chinese, including the built-in offline sample. [Choose your languages](docs/guide.en.md#choose-your-languages).
 
 ![A reader asks why the lesson skips both 4s, then selects 9 in the answer to ask a follow-up. Both questions stay in the tree when the reader returns to the same line.](docs/media/side-question.en.gif)
 
@@ -67,14 +67,14 @@ The original exercise has just two 4s, so the answer is index 4. The sample quiz
 
 ### Install LeafBook
 
-For the English interface, [run the local 0.6.0 source](#run-from-source). The installers below are for the previous Chinese-only release.
+All installers include both sample languages, local search and a bundled Node.js runtime. To switch languages, use the globe in the top bar or open Settings.
 
-[Version 0.5.0](https://github.com/Car1sK/leafbook/releases/tag/v0.5.0) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
+[Version 0.6.0](https://github.com/Car1sK/leafbook/releases/tag/v0.6.0) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
 
-- **Windows** [x64 installer](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Windows-x64-Setup.exe) · Open LeafBook from Start.
-- **macOS** [Apple silicon and Intel](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-macOS-universal.pkg) · Open it from Applications.
-- **Ubuntu / Debian** [amd64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-arm64.deb)
-- **Fedora / RPM** [x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-aarch64.rpm)
+- **Windows** [x64 installer](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Windows-x64-Setup.exe) · Open LeafBook from Start.
+- **macOS** [Apple silicon and Intel](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-macOS-universal.pkg) · Open it from Applications.
+- **Ubuntu / Debian** [amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-arm64.deb)
+- **Fedora / RPM** [x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-aarch64.rpm)
 
 The Windows and macOS installers are unsigned. The Mac package is also unnotarized. If installation is blocked, you can [run from source](#run-from-source). Linux supports offline reading and local Ollama. Encrypted API key storage and account sign-in require Windows or macOS.
 

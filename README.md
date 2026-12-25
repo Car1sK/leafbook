@@ -63,18 +63,18 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 
 ## 快速开始
 
-本地 0.6.0 版请[从源码启动](#从源码启动)。可在顶部地球图标或设置中切换中英文界面。每本书可单独选择讲解语言，复习时还可设置默认答卷语言。[了解语言选择](docs/guide.md#语言设置)
+安装后，可在顶部地球图标或设置中切换中英文界面。每本书可单独选择讲解语言，复习时还可设置默认答卷语言。[了解语言选择](docs/guide.md#语言设置)
 
 ### 下载安装
 
-下方是已发布的 0.5.0 版安装包，应用界面为简体中文。
+三个平台的安装包都内置中英文示例和本地检索模型，无需另装 Node.js。
 
-[LeafBook 0.5.0](https://github.com/Car1sK/leafbook/releases/tag/v0.5.0) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
+[LeafBook 0.6.0](https://github.com/Car1sK/leafbook/releases/tag/v0.6.0) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
 
-- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
-- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-macOS-universal.pkg) · 从「应用程序」打开。
-- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-arm64.deb)
-- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.5.0/LeafBook-0.5.0-Linux-aarch64.rpm)
+- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
+- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-macOS-universal.pkg) · 从「应用程序」打开。
+- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-arm64.deb)
+- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-aarch64.rpm)
 
 Windows 包未做发布者签名，macOS 包未经开发者签名和 Apple 公证。系统阻止安装时可[从源码启动](#从源码启动)。Linux 支持离线阅读和本机 Ollama，暂不支持加密保存 API 密钥或账号登录。
 
