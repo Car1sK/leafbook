@@ -50,12 +50,25 @@ call :message "未能启动。请按上方提示处理后重新双击 start.cmd�
 exit /b 1
 
 :message
-rem Only look up the locale when showing a message, even if Node.js is missing.
+rem Keep the same locale priority as Node even when Node itself is missing.
+rem Match values as data on stdin, never interpolate them into a command.
+if not defined leafbookLanguage (
+  for %%L in (LC_ALL LC_MESSAGES LANG) do if defined %%L if not defined leafbookLanguage call :readLocale %%L
+)
 if not defined leafbookLanguage (
   set "leafbookLanguage=en"
-  rem Get-UICulture can follow the console code page after chcp. Get-Culture matches Node's OS locale.
-  "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$locales = @($env:LC_ALL, $env:LC_MESSAGES, $env:LANG, (Get-Culture).Name) -match '^[a-z]{2,3}([-_.@]|$)'; if ($locales[0] -match '^(zh|cmn)([-_.@]|$)') { exit 1 }" >nul 2>&1
-  if errorlevel 1 set "leafbookLanguage=zh"
+  "%SystemRoot%\System32\reg.exe" query "HKCU\Control Panel\International" /v LocaleName 2>nul | "%SystemRoot%\System32\findstr.exe" /i /r /c:" zh[-_]" /c:" cmn[-_]" /c:" zh$" /c:" cmn$" >nul
+  if not errorlevel 1 set "leafbookLanguage=zh"
 )
 if "%leafbookLanguage%"=="zh" (echo [LeafBook] %~1) else echo [LeafBook] %~2
+exit /b 0
+
+:readLocale
+set %1 | "%SystemRoot%\System32\findstr.exe" /i /r /c:"^%1=zh[-_.@]" /c:"^%1=cmn[-_.@]" /c:"^%1=zh$" /c:"^%1=cmn$" >nul
+if not errorlevel 1 (
+  set "leafbookLanguage=zh"
+  exit /b 0
+)
+set %1 | "%SystemRoot%\System32\findstr.exe" /i /r /c:"^%1=[a-z][a-z][-_.@]" /c:"^%1=[a-z][a-z][a-z][-_.@]" /c:"^%1=[a-z][a-z]$" /c:"^%1=[a-z][a-z][a-z]$" >nul
+if not errorlevel 1 set "leafbookLanguage=en"
 exit /b 0

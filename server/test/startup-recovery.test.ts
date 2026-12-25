@@ -130,6 +130,19 @@ win.each(['package.json', 'package-lock.json', 'scripts/runtime.mjs', 'server/pa
   }, recoveryTimeout,
 );
 
+win.each([
+  [{ LC_ALL: 'zh', LC_MESSAGES: 'en_US.UTF-8' }, '完整解压'],
+  [{ LC_ALL: 'C', LC_MESSAGES: 'cmn-Hans', LANG: 'en' }, '完整解压'],
+  [{ LC_ALL: 'C.UTF-8', LANG: 'en' }, 'Extract the entire archive'],
+  [{ LC_ALL: 'fr-FR', LANG: 'zh_CN.UTF-8' }, 'Extract the entire archive'],
+] as const)('Windows 早期启动提示遵循语言优先级（%j）', (locale, expected) => {
+  unlinkSync(join(root, 'package.json'));
+  const result = run('start.cmd', locale);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(expected);
+  expect(events()).toEqual([]);
+}, recoveryTimeout);
+
 win('旧版 Node 无法解析启动脚本时，双击也先显示版本和升级提示', () => {
   write('scripts/runtime.mjs', 'unparseable source');
   const old = run('start.cmd', { NODE_OPTIONS: '--require=./old.cjs' });
