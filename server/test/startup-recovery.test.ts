@@ -7,6 +7,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 
 const windows = process.platform === 'win32';
 const win = it.runIf(windows);
+const windowsCI = windows && process.env.GITHUB_ACTIONS === 'true';
+const launchTimeout = windowsCI ? 25_000 : 8_000;
+const recoveryTimeout = windowsCI ? 90_000 : 20_000;
 const project = new URL('../../', import.meta.url);
 const start = JSON.parse(readFileSync(new URL('package.json', project), 'utf8')).scripts.start;
 const install = 'ci --no-audit --no-fund';
@@ -88,9 +91,11 @@ function run(command = 'start.cmd', options: Record<string, string> = {}) {
   const cli = command === start;
   const result = spawnSync(cli ? process.execPath : 'cmd.exe',
     cli ? start.split(' ').slice(1) : ['/d', '/c', command], {
-      cwd: root, windowsHide: true, timeout: 8000, encoding: 'utf8',
+      cwd: root, windowsHide: true, timeout: launchTimeout, encoding: 'utf8',
       env: {
         SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT,
+        // Give Windows its usual temporary folders without inheriting npm or a user's profile.
+        TEMP: root, TMP: root, USERPROFILE: root, SystemDrive: process.env.SystemDrive,
         PATH: bin + ';' + system, STUDY_BOOK_OPEN_BROWSER: '0', ...options,
       },
     });
@@ -116,11 +121,13 @@ win.each(['package.json', 'package-lock.json', 'scripts/runtime.mjs', 'server/pa
   'web/package.json', 'web/scripts/run-vite.mjs', 'web/scripts/browser-notices.mjs'])(
   '缺少 %s 先提示完整解压，不安装也不启动', name => {
     unlinkSync(join(root, name));
-    const result = run();
-    expect(result.code).toBe(1);
-    expect(result.output).toContain('解压');
-    expect(events()).toEqual([]);
-  },
+    for (const [locale, message] of [['zh_CN.UTF-8', '解压'], ['en_US.UTF-8', 'Extract the entire archive']] as const) {
+      const result = run('start.cmd', { LC_ALL: locale });
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(message);
+      expect(events()).toEqual([]);
+    }
+  }, recoveryTimeout,
 );
 
 win('旧版 Node 无法解析启动脚本时，双击也先显示版本和升级提示', () => {
@@ -131,18 +138,21 @@ win('旧版 Node 无法解析启动脚本时，双击也先显示版本和升级
   expect(old.output).toContain('Node.js 24');
   expect(old.output).not.toContain('SyntaxError');
   expect(events()).toEqual([]);
-});
+}, recoveryTimeout);
 
-win('双击分别提示缺少 Node 和缺少 npm', () => {
-  const missing = run('start.cmd', { PATH: join(process.env.SystemRoot!, 'System32') });
+win.each([
+  ['zh_CN.UTF-8', '未找到 Node.js', '未找到 npm'],
+  ['en_US.UTF-8', 'Node.js was not found', 'npm was not found'],
+])('双击分别提示缺少 Node 和缺少 npm（%s）', (locale, nodeMessage, npmMessage) => {
+  const missing = run('start.cmd', { PATH: join(process.env.SystemRoot!, 'System32'), LC_ALL: locale });
   expect(missing.code).toBe(1);
-  expect(missing.output).toMatch(/找不到 Node|未安装 Node|未找到 Node/);
+  expect(missing.output).toContain(nodeMessage);
   unlinkSync(join(root, 'npm.cmd'));
-  const npm = run();
+  const npm = run('start.cmd', { LC_ALL: locale });
   expect(npm.code).toBe(1);
-  expect(npm.output).toMatch(/找不到 npm|未安装 npm|未找到 npm/);
+  expect(npm.output).toContain(npmMessage);
   expect(events()).toEqual([]);
-});
+}, recoveryTimeout);
 
 win('安装中断即使留下编译器也只在下次启动时补装一次', () => {
   const failure = run('start.cmd', { FAIL: 'ci' });
@@ -152,7 +162,7 @@ win('安装中断即使留下编译器也只在下次启动时补装一次', () 
   expect(run().code).toBe(0);
   expect(run().code).toBe(0);
   expect(events()).toEqual([install, install, build, 'start', 'start']);
-}, 20_000);
+}, recoveryTimeout);
 
 win('安装成功后构建失败只需重建，缺少组件入口也不能直接启动', () => {
   const failure = run('start.cmd', { FAIL: 'build' });
@@ -167,7 +177,7 @@ win('安装成功后构建失败只需重建，缺少组件入口也不能直接
   expect(stale.output).not.toContain('npm ci');
   expect(run().code).toBe(0);
   expect(events()).toEqual([install, build, build, 'start', build, 'start']);
-}, 20_000);
+}, recoveryTimeout);
 
 win('修复残缺依赖时若构建中断，下次不复用修复前的构建', () => {
   expect(run().code).toBe(0);
@@ -176,7 +186,7 @@ win('修复残缺依赖时若构建中断，下次不复用修复前的构建', 
   expect(run(start).code).toBe(1);
   expect(run().code).toBe(0);
   expect(events()).toEqual([install, build, 'start', install, build, build, 'start']);
-}, 20_000);
+}, recoveryTimeout);
 
 win('手动安装构建后反复双击可复用，已有构建也能发现依赖目录残缺', () => {
   expect(run('npm.cmd ci').code).toBe(0);
@@ -191,7 +201,7 @@ win('手动安装构建后反复双击可复用，已有构建也能发现依赖
   unlinkSync(join(root, 'npm.cmd'));
   expect(run().code).toBe(0);
   expect(events()).toEqual(['ci', build, 'start', 'start', 'start', install, build, 'start', install, build, 'start', 'start']);
-}, 20_000);
+}, recoveryTimeout);
 
 win('首次双击时也能发现旧版手动安装留下的锁文件版本不符', () => {
   expect(run('npm.cmd ci').code).toBe(0);
@@ -200,7 +210,7 @@ win('首次双击时也能发现旧版手动安装留下的锁文件版本不符
   write('package-lock.json', { ...lock, version: '1.0.1' });
   expect(run().code).toBe(0);
   expect(events()).toEqual(['ci', build, install, build, 'start']);
-}, 20_000);
+}, recoveryTimeout);
 
 win.each(['package.json', 'package-lock.json', 'server/package.json', 'web/package.json'])(
   '%s 的依赖变化不能被单独构建掩盖，升级后只安装一次', name => {
@@ -215,5 +225,5 @@ win.each(['package.json', 'package-lock.json', 'server/package.json', 'web/packa
     expect(run().code).toBe(0);
     expect(run().code).toBe(0);
     expect(events()).toEqual([install, build, 'start', build, install, build, 'start', 'start']);
-  }, 20_000,
+  }, recoveryTimeout,
 );

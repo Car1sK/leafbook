@@ -38,5 +38,5 @@ export function browserTest(name: string, contents: string, verify: (page: any) 
     } finally {
       await browser.close();
     }
-  }, 20_000);
+  }, process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' ? 45_000 : 20_000);
 }

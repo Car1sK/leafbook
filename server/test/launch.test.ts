@@ -233,7 +233,7 @@ it.runIf(process.platform === 'win32')('源码启动首次构建后继续运行�
   `);
   await writeFile(join(root, 'npm.cmd'), '@echo off\r\necho npm-%STUDY_BOOK_PORT%-%*\r\nexit /b 0\r\n');
   const run = (script: string) => spawnSync('cmd.exe', ['/d', '/c', script], {
-    cwd: root, windowsHide: true, encoding: 'utf8', timeout: 5000,
+    cwd: root, windowsHide: true, encoding: 'utf8', timeout: process.env.GITHUB_ACTIONS === 'true' ? 25_000 : 5000,
     env: { ...process.env, STUDY_BOOK_OPEN_BROWSER: '0', STUDY_BOOK_PORT: '5212' },
   });
   const start = run('start.cmd');
@@ -262,4 +262,4 @@ it.runIf(process.platform === 'win32')('源码启动首次构建后继续运行�
   const built = run('start.cmd');
   expect(built.status, built.stderr).toBe(0);
   expect(built.stdout).toContain('started-5212-0');
-});
+}, process.env.GITHUB_ACTIONS === 'true' ? 90_000 : 20_000);
