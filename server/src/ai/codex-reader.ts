@@ -1,15 +1,18 @@
 import { uiText } from '../languages.js';
-import { CompanionError } from '../shared/companion.js';
+import { CompanionError, type RecentCodexThread } from '../shared/companion.js';
 import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { startCodexReader } from './codex-read-process.js';
+import { redact } from './companion.js';
 
 type Message = { id: string; role: 'user' | 'assistant'; text: string };
 type Conversation = { messages: Message[]; truncated: boolean };
 type Request = (
-  method: 'initialize' | 'thread/turns/list' | 'thread/read',
+  method: 'initialize' | 'thread/list' | 'thread/turns/list' | 'thread/read',
   params: object,
 ) => Promise<Record<string, unknown> | null>;
+const recentLimit = 12;
+const sourceKinds = ['cli', 'vscode', 'appServer'];
 const maxTurns = 30;
 const maxChars = 100_000;
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
@@ -17,6 +20,10 @@ const cancelled = () => new CompanionError(uiText('已取消读取 Codex 对话�
 const protocolError = () => uiText(
   '无法读取这段 Codex 对话，请核对编号、更新 Codex 或直接粘贴对话。',
   'Could not read this Codex conversation. Check the conversation ID, update Codex, or paste the conversation here.',
+);
+const listUnavailable = () => uiText(
+  '无法列出最近的 Codex 对话，请手动填写对话编号。',
+  'Could not list recent Codex conversations. Enter the conversation ID manually.',
 );
 
 class ReadError extends CompanionError {
@@ -177,6 +184,50 @@ async function history(request: Request, threadId: string, after?: string): Prom
   return finish(false);
 }
 
+// Paths can contain spaces. Mask the suffix so a following secret cannot lose just its label.
+const titlePath =
+  /(?:\b(?:https?|file):\/\/|(?:[a-z]:|~)[\\/]|\\\\|(?<![\p{L}\p{N}_.])\/(?=\S)|(?<![\w.])\/(?=[^/\s]+\/)).*/isu;
+const workerTitle = /^\s*\[(?:codex-(?:worker|browser|wave)|subagent)\]/i;
+
+function recentTitle(name: unknown) {
+  if (typeof name !== 'string') return '';
+  const text = name
+    .replace(titlePath, uiText('〔已遮盖〕', '〔Redacted〕'))
+    .replace(/\bapi[ \t]+key(?=["']?[ \t]*[:=：])/gi, 'api_key');
+  return redact(text).replace(/\s+/g, ' ').slice(0, 96).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+export async function listRecentCodexThreads(signal?: AbortSignal): Promise<RecentCodexThread[]> {
+  return withCodexReader(signal, async (request) => {
+    const result = await request('thread/list', {
+      limit: recentLimit,
+      sortKey: 'updated_at',
+      sortDirection: 'desc',
+      archived: false,
+      sourceKinds,
+      useStateDbOnly: true,
+      currentAccountOnly: true,
+    });
+    if (!Array.isArray(result?.data)) throw new ReadError(listUnavailable());
+    const threads: RecentCodexThread[] = [];
+    const seen = new Set<string>();
+    for (const thread of result.data.slice(0, recentLimit)) {
+      if (!record(thread)) continue;
+      const { id, name, updatedAt, source } = thread;
+      if (typeof id !== 'string' || !uuid.test(id)) continue;
+      if (typeof updatedAt !== 'number' || !Number.isSafeInteger(updatedAt) || updatedAt < 0 || updatedAt > 8640000000000) continue;
+      if (source !== undefined && (typeof source !== 'string' || !sourceKinds.includes(source))) continue;
+      if (thread.archived || thread.agentNickname || thread.agentRole || thread.parentThreadId) continue;
+      if (typeof name === 'string' && workerTitle.test(name)) continue;
+      const threadId = id.toLowerCase();
+      if (seen.has(threadId)) continue;
+      seen.add(threadId);
+      threads.push({ threadId, title: recentTitle(name), updatedAt });
+    }
+    return threads;
+  });
+}
+
 export async function readCodexConversation(
   threadId: string,
   signal?: AbortSignal,
@@ -188,8 +239,11 @@ export async function readCodexConversation(
       'Enter a valid Codex conversation ID or paste the conversation here.',
     ));
   }
+  return withCodexReader(signal, (request) => history(request, threadId.toLowerCase(), after));
+}
+
+async function withCodexReader<T>(signal: AbortSignal | undefined, read: (request: Request) => Promise<T>): Promise<T> {
   if (signal?.aborted) throw cancelled();
-  threadId = threadId.toLowerCase();
   const child = startCodexReader();
   const replies = responses(child.stdout);
   const stop = () => child.stdout.destroy();
@@ -217,7 +271,9 @@ export async function readCodexConversation(
     ) {
       return null;
     }
-    if (!record(value.result) || value.error) throw new ReadError();
+    if (!record(value.result) || value.error) {
+      throw new ReadError(method === 'thread/list' ? listUnavailable() : undefined);
+    }
     return value.result;
   };
   try {
@@ -226,7 +282,7 @@ export async function readCodexConversation(
       capabilities: { explicitGatewayOauth: true },
     });
     child.stdin.write('{"method":"initialized"}\n');
-    return await history(request, threadId, after);
+    return await read(request);
   } catch (error) {
     if (signal?.aborted) throw cancelled();
     if (timedOut) {

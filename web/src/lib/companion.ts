@@ -4,6 +4,7 @@ import type {
   CompanionDepth,
   CompanionSource,
   MemoryPreview,
+  RecentCodexThread,
   CompanionProject,
   CompanionTarget,
   CompanionResult,
@@ -34,6 +35,14 @@ export type CompanionContextOptions = {
 export type SourceChoice = CompanionSource & { id: string };
 
 export const companionApi = {
+  recent: (signal: AbortSignal) => call<{ threads: RecentCodexThread[] }>('/recent', signal, {}),
+  explore: (
+    project: string,
+    entry: string,
+    ticket: string,
+    explanationLanguage: Language,
+    signal: AbortSignal,
+  ) => call<CompanionResult>(entryPath(project, entry) + '/explore', signal, { ticket, explanationLanguage }),
   memory: (data: { source: 'codex' } | { source: 'text'; text: string }, signal: AbortSignal) =>
     call<MemoryPreview>('/memory', signal, data),
   references: (query: string, signal: AbortSignal) =>

@@ -10,7 +10,7 @@ function names(method: string) {
   return fold(method)
     .replace(bilingual, '|')
     .replace(/(?<=[a-z])\.(?=[a-z])/g, '')
-    .split(/[(),|]|\s+\/\s+|(?<=\p{Script=Han})\/|\/(?=\p{Script=Han})/u)
+    .split(/[(),|·]|\s+\/\s+|(?<=\p{Script=Han})\/|\/(?=\p{Script=Han})/u)
     .map((name) => name.replace(/[^\p{L}\p{N}+#*./]/gu, ''))
     .filter((name) => /[\p{L}\p{N}]/u.test(name));
 }
@@ -21,6 +21,11 @@ function sameMethod(a: string[], b: string[]) {
   const left = a.filter((name) => !b.includes(name));
   const right = b.filter((name) => !a.includes(name));
   return !left.some((x) => right.some((y) => han.test(x) === han.test(y)));
+}
+
+export function repeatsMethod(method: string, prior: string[]) {
+  const candidate = names(method);
+  return prior.some((name) => sameMethod(candidate, names(name)));
 }
 
 const useText = (s: string) => fold(s).replace(/^(如何|怎么|how to\s+)/, '');

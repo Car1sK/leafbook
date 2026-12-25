@@ -65,14 +65,17 @@ export function CompanionArticle({ point, busy, target, verified, onVerify, memo
   const label = {
     user: t('我的原话', 'You wrote'),
     assistant: t('AI 的原话', 'The AI wrote'),
-    text: t('对话片段', 'Excerpt'),
+    text:
+      modern && point.basedOn
+        ? t('沿用的片段', 'Excerpt from the previous suggestion')
+        : t('对话片段', 'Excerpt'),
   }[point.role];
   return (
     <>
-      <span className={'companion-kicker' + (modern && !point.source && !verified ? ' is-proposal' : '')}>
-        {modern ? point.method : pointType[point.kind]}
-      </span>
       <h2>{point.title}</h2>
+      <div className={'companion-method' + (modern && !point.source && !verified ? ' is-proposal' : '')}>
+        {modern ? point.method : pointType[point.kind]}
+      </div>
       {(!modern || discovery) && (
         <div className="companion-quotes">
           <blockquote>
@@ -96,7 +99,9 @@ export function CompanionArticle({ point, busy, target, verified, onVerify, memo
                   ? point.quote
                     ? t('结合你选的记忆和这段话', 'Based on your notes and this excerpt')
                     : t('根据你选的 Agent 记忆拓展', 'From your selected agent memory')
-                  : t('来自这段工作对话', 'From this excerpt')}
+                  : point.basedOn
+                    ? t('来自上一条建议', 'Based on the previous suggestion')
+                    : t('来自这段工作对话', 'From this excerpt')}
               </summary>
               {point.quote && (
                 <blockquote>

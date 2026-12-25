@@ -701,7 +701,7 @@ export function BookshelfView({
             <div className="create-panel__heading">
               <h1>{companion ? t('边做边学', 'Learn by doing') : modeTitle}</h1>
               <p className="create-panel__sub">{companion
-                ? t('对照你和 AI 的原话，找出理解偏差，看看还有哪些事能交给 AI。', 'Spot where the AI missed your intent and explore what else it can do for you.')
+                ? t('「发现」帮你找出 AI 理解偏差，「拓展」帮你想出还能交给 AI 的事。', 'Discover where the AI missed your intent. Explore what else it can do for you.')
                 : modeSub}</p>
             </div>
             <div className="mode-pill-group mode-pill-group--shelf" role="group" aria-label={t('默认学习档位', 'Default study mode')}>

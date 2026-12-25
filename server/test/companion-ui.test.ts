@@ -7,9 +7,15 @@ const fixture = `
   import { Companion } from './components/Companion';
   import './styles/themes.css';import './styles/app.css';
   document.documentElement.dataset.theme='folio';
-  createRoot(document.getElementById('root')).render(<div className="bookshelf-scroll">
+  let app;
+  window.remount = () => {
+    app?.unmount();
+    app=createRoot(document.getElementById('root'));
+    app.render(<div className="bookshelf-scroll">
     <section className="create-panel"><Companion connected onSettings={()=>{}} /></section>
   </div>);
+  };
+  window.remount();
 `;
 
 async function prepare(page: Page) {
@@ -79,6 +85,7 @@ browserTest(
   '只在读者开启跟随后检查新增，停用时撤销轮询，打开新片段仍要自己确认发送',
   fixture,
   async (page: Page) => {
+    await page.getByRole('button', { name: '项目设置' }).click();
     await page.getByRole('checkbox', { name: '跟随会话' }).check();
     await page.getByRole('button', { name: /预览新增/ }).click();
     expect(await page.getByLabel('选择第 1 段').isChecked()).toBe(false);
@@ -227,10 +234,16 @@ browserTest(
     await page.getByLabel('对话内容').fill('对话');
     await click('预览对话');
     expect(reads).toBe(0);
-    await page.getByText('Agent 记忆', { exact: true }).click();
-    await click('读取本机 Codex 记忆');
+    await click('选择记忆');
+    const filter = page.getByLabel('搜索记忆');
+    await filter.fill('剧情');
+    expect(await page.getByLabel('选择记忆 2').count()).toBe(0);
     await page.getByLabel('选择记忆 1').check();
+    await filter.fill('发送');
     expect(await page.getByLabel('选择记忆 2').isChecked()).toBe(false);
+    await filter.fill('');
+    expect(await page.getByLabel('选择记忆 1').isChecked()).toBe(true);
+    await click('编辑记忆 1');
     await page.getByLabel('记忆 1 内容').fill('我想亲自写剧情');
     expect(posts).toHaveLength(0);
     await click('开始分析');
@@ -266,27 +279,35 @@ browserTest(
     await click('发现');
     await page.getByRole('heading', { name: entry.insight.title }).waitFor();
     await click('拓展');
+    expect(await page.getByLabel('伴学追问').inputValue()).toBe('next');
+    const direct: any[] = [];
+    await page.route('**/api/companion/projects/new/entries/more/explore', (r) => {
+      direct.push(r.request().postDataJSON());
+      return r.fulfill({ json: { project, entry: null, skipped: 'duplicate', reused: false } });
+    });
     await click('换个方向');
-    expect(posts).toHaveLength(1);
-    await click('开始拓展');
     await page
       .getByText(/已经分享过/)
       .first()
       .waitFor();
+    expect(direct).toEqual([{ ticket: 'abc', explanationLanguage: 'zh-CN' }]);
+    expect(posts).toHaveLength(1);
     expect(reads).toBe(1);
-    expect(posts[1].memory).toBeUndefined();
-    expect(posts[1].expandOnly).toBe(true);
-    expect(JSON.stringify(posts[1])).not.toContain('单独的其他事');
-    expect(await page.getByLabel('第 1 段内容').inputValue()).toBe(related.insight.quote);
-    await click('发现');
-    expect(await page.getByLabel('想弄懂的问题').inputValue()).toBe('');
+    expect(await page.getByLabel('伴学追问').inputValue()).toBe('next');
+    await click('导入对话');
+    await page.getByLabel('对话内容').fill('新的一条');
+    await click('预览对话');
+    await click('沿用上次选择');
+    expect(await page.getByText('我想亲自写剧情', { exact: true }).count()).toBe(1);
+    expect(await page.getByLabel('选择记忆 1').isChecked()).toBe(true);
+    expect(reads).toBe(1);
     await click('返回讲解');
     await page.getByRole('heading', { name: related.insight.title }).waitFor();
   },
   prepare,
 );
 browserTest(
-  '仅用记忆拓展也需主动选择，换回发现不会误发记忆',
+  '仅用记忆拓展直接打开可选记忆，返回后不会误发记忆',
   fixture,
   async (page: Page) => {
     const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
@@ -320,18 +341,14 @@ browserTest(
         },
       });
     });
-    await click('拓展');
-    await click('仅用 Agent 记忆拓展');
+    await click('用记忆拓展');
     expect(await page.getByRole('button', { name: '开始拓展' }).isDisabled()).toBe(true);
-    await click('读取本机 Codex 记忆');
     await page.getByLabel('选择记忆 1').check();
-    await click('发现');
+    await click('返回导入');
     await page.getByLabel('对话内容').waitFor();
     expect(posts).toHaveLength(0);
-    await click('拓展');
-    await click('仅用 Agent 记忆拓展');
-    expect(await page.getByLabel('选择记忆 1').count()).toBe(0);
-    await click('读取本机 Codex 记忆');
+    await click('用记忆拓展');
+    expect(await page.getByLabel('选择记忆 1').isChecked()).toBe(false);
     await page.getByLabel('选择记忆 1').check();
     await click('开始拓展');
     await page.getByRole('heading', { name: '找出走哪条路都要经过的场景' }).waitFor();
@@ -388,6 +405,279 @@ browserTest(
     expect(checks[0].memory).toBeUndefined();
     expect(await page.getByRole('link', { name: source.title }).getAttribute('href')).toBe(source.url);
     expect(posts).toHaveLength(1);
+  },
+  prepare,
+);
+
+browserTest(
+  '最近会话仅按需取标题，粘贴编号与选会话都直达本地预览，文件不再要求二次预览',
+  fixture,
+  async (page: Page) => {
+    const threadId = '014c5964-0be8-445e-9181-a49d71801d95';
+    const previews: any[] = [],
+      lists: any[] = [],
+      posts: any[] = [];
+    const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+    await page.route('**/api/companion/recent', (r) => {
+      lists.push(r.request().postDataJSON());
+      return r.fulfill({ json: { threads: [{ threadId, title: '片段编排', updatedAt: 1798000000 }] } });
+    });
+    await page.route('**/api/companion/preview', (r) => {
+      const params = r.request().postDataJSON();
+      previews.push(params);
+      return r.fulfill({
+        json: {
+          messages: [{ id: '1', role: 'user', text: params.source === 'codex' ? '剪辑素材' : params.text }],
+          truncated: false,
+          redactions: 0,
+        },
+      });
+    });
+    await page.route('**/api/companion/analyze', (r) => {
+      posts.push(r.request().postDataJSON());
+      return r.abort();
+    });
+    await page.getByLabel('对话内容').waitFor();
+    expect(lists).toHaveLength(0);
+    await click('最近会话');
+    await page.getByText('片段编排', { exact: true }).click();
+    expect(await page.getByLabel('第 1 段内容').inputValue()).toBe('剪辑素材');
+    expect(lists).toEqual([{}]);
+    expect(previews).toEqual([{ source: 'codex', threadId }]);
+    await click('返回导入');
+    await page.getByLabel('对话内容').fill(threadId);
+    await click('读取并预览');
+    await page.getByLabel('第 1 段内容').waitFor();
+    expect(previews[1]).toEqual({ source: 'codex', threadId });
+    await click('返回导入');
+    await page
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'chat.md', mimeType: 'text/markdown', buffer: Buffer.from('请区分分镜与对白') });
+    expect(await page.getByLabel('第 1 段内容').inputValue()).toBe('请区分分镜与对白');
+    expect(previews[2]).toEqual({ source: 'text', text: '请区分分镜与对白' });
+    expect(posts).toHaveLength(0);
+  },
+  prepare,
+);
+browserTest(
+  '接上已关联会话只要一次点击；切换不误跳到旧条目，不丢追问，重新进入记住项目和位置',
+  fixture,
+  async (page: Page) => {
+    const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+    const select = page.getByLabel('伴学项目');
+    const ask = page.getByLabel('伴学追问');
+    await select.selectOption('B');
+    await page.getByRole('heading', { name: '这次的发现' }).waitFor();
+    await click('读取新消息');
+    expect(await page.getByLabel('选择第 1 段').isChecked()).toBe(false);
+    expect(await page.getByLabel('选择第 2 段').isChecked()).toBe(true);
+    await click('返回讲解');
+    await ask.fill('发现的问题');
+    await click('拓展');
+    await page.getByRole('heading', { name: '同一轮的拓展' }).waitFor();
+    await ask.fill('待发送的追问');
+    await click('发现');
+    expect(await ask.inputValue()).toBe('发现的问题');
+    await click('拓展');
+    expect(await ask.inputValue()).toBe('待发送的追问');
+    await click('换个方向');
+    await page.getByRole('heading', { name: '另一个方向' }).waitFor();
+    await click('发现');
+    await page.getByRole('heading', { name: '这次的发现' }).waitFor();
+    await click('拓展');
+    await page.getByRole('heading', { name: '另一个方向' }).waitFor();
+    await click('上一条');
+    await page.getByRole('heading', { name: '同一轮的拓展' }).waitFor();
+    expect(await ask.inputValue()).toBe('待发送的追问');
+    await click('下一条');
+    await page.getByRole('heading', { name: '另一个方向' }).waitFor();
+    await select.selectOption('A');
+    await page.getByRole('heading', { name: '甲的记录' }).waitFor();
+    await select.selectOption('B');
+    await page.getByRole('heading', { name: '另一个方向' }).waitFor();
+    expect(await ask.inputValue()).toBe('');
+    const local = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+    expect(local).not.toMatch(/发现的问题|待发送的追问|另一个方向|甲的记录/);
+    await page.evaluate(() => (window as any).remount());
+    await page.getByRole('heading', { name: '另一个方向' }).waitFor();
+    expect(await select.inputValue()).toBe('B');
+  },
+  async (page: Page) => {
+    await prepare(page);
+    const threadId = '014c5964-0be8-445e-9181-a49d71801d95';
+    const A = { id: 'A', title: '项目甲', links: [] };
+    const B = { id: 'B', title: '项目乙', links: [{ threadId, lastMessage: 'v1' }] };
+    function record(id: string, title: string, kind: string, pair?: string, basedOn?: string) {
+      return {
+        id,
+        pair,
+        state: 'open',
+        discussion: [],
+        insight: {
+          title,
+          kind,
+          role: 'user',
+          method: '对齐',
+          application: '找到相同画面',
+          quote: '片段',
+          explanation: '镜头。',
+          example: '匹配。',
+          limit: '要有时间轴。',
+          instruction: '输出索引。',
+          basedOn,
+        },
+      };
+    }
+    const entries = [
+      record('d', '这次的发现', 'discovery', 'e'),
+      record('e', '同一轮的拓展', 'expansion', 'd'),
+    ];
+    await page.route('**/api/companion/projects', (r) => r.fulfill({ json: { projects: [A, B] } }));
+    await page.route('**/api/companion/projects/A', (r) =>
+      r.fulfill({ json: { project: A, entries: [record('a', '甲的记录', 'discovery')] } }),
+    );
+    await page.route('**/api/companion/projects/B', (r) => r.fulfill({ json: { project: B, entries } }));
+    await page.route('**/api/companion/preview', (r) => {
+      expect(r.request().postDataJSON()).toEqual({ source: 'codex', threadId, projectId: 'B', after: 'v1' });
+      return r.fulfill({
+        json: {
+          messages: [
+            { id: 'v1', role: 'assistant', text: '旧的' },
+            { id: 'v2', role: 'user', text: '新的' },
+          ],
+          truncated: false,
+          redactions: 0,
+        },
+      });
+    });
+    await page.route('**/api/companion/projects/B/entries/e/explore', (r) => {
+      const entry = record('x', '另一个方向', 'expansion', undefined, 'd');
+      entries.push(entry);
+      return r.fulfill({ json: { entry, project: B, reused: false } });
+    });
+  },
+);
+
+browserTest(
+  '续读时改选会话，以真正提交的会话为准；单独粘贴不会改掉已选会话',
+  fixture,
+  async (page: Page) => {
+    const first = '36c37cdf-0af8-4cc7-8d53-6eccc3b4cdf1';
+    const second = '36c37cdf-0af8-4cc7-8d53-6eccc3b4cdf2';
+    const chatA = { threadId: first, lastMessage: 'a0' },
+      chatB = { threadId: second, lastMessage: 'b0' };
+    const project = { id: 'linked', title: '关联测试', links: [chatB, chatA] };
+    const seen: any[] = [];
+    const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+    await page.route('**/api/companion/preview', (r) => {
+      const q = r.request().postDataJSON();
+      seen.push(q);
+      return r.fulfill({
+        json: {
+          messages: [{ id: q.threadId === second ? 'b0' : 'a1', role: 'user', text: '待分析' }],
+          redactions: 0,
+          truncated: false,
+        },
+      });
+    });
+    let round = 0;
+    await page.route('**/api/companion/analyze', (r) => {
+      round++;
+      expect(r.request().postDataJSON().threadId).toBe(round === 1 ? second : undefined);
+      return r.fulfill({
+        json: {
+          project,
+          entry: {
+            id: 'result' + round,
+            state: 'open',
+            discussion: [],
+            insight: {
+              kind: 'decision',
+              title: '结果' + round,
+              role: 'user',
+              quote: '待分析',
+              criterion: '可用',
+              verify: '检验',
+              explanation: '结果',
+            },
+          },
+        },
+      });
+    });
+    await click('读取新消息');
+    await click('更换来源');
+    await page.getByLabel('对话内容').fill(second);
+    await click('读取并预览');
+    await click('开始分析');
+    await page.getByRole('heading', { name: '结果1' }).waitFor();
+    await click('读取新消息');
+    await page.getByText(/没有新的完整回复/).waitFor();
+    expect(seen.at(-1)).toMatchObject({ threadId: second, after: 'b0' });
+    await click('项目设置');
+    await page.getByLabel('已关联的会话').selectOption(first);
+    await click('导入对话');
+    await page.getByLabel('对话内容').fill('补充一个问题');
+    await click('预览对话');
+    await click('开始分析');
+    await page.getByRole('heading', { name: '结果2' }).waitFor();
+    await click('读取新消息');
+    await page.getByLabel('第 1 段内容').waitFor();
+    expect(seen.at(-1)).toMatchObject({ threadId: first, after: 'a0' });
+  },
+  async (page: Page) => {
+    await prepare(page);
+    const project = {
+      id: 'linked',
+      title: '关联测试',
+      links: [{ threadId: '36c37cdf-0af8-4cc7-8d53-6eccc3b4cdf1', lastMessage: 'a0' }],
+    };
+    await page.route('**/api/companion/projects', (r) => r.fulfill({ json: { projects: [project] } }));
+    await page.route('**/api/companion/projects/linked', (r) =>
+      r.fulfill({
+        json: {
+          project,
+          entries: [
+            {
+              id: 'old',
+              state: 'open',
+              discussion: [],
+              insight: { kind: 'knowledge', title: '之前的结果', role: 'user', quote: '之前的信息' },
+            },
+          ],
+        },
+      }),
+    );
+  },
+);
+browserTest(
+  '清空编辑中的记忆不占用名额，换来源保留已选项但不重发未选项',
+  fixture,
+  async (page: Page) => {
+    const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
+    await page.route('**/api/companion/memory', (r) =>
+      r.fulfill({
+        json: {
+          items: r.request().postDataJSON().source === 'text' ? ['粘贴的内容'] : ['第一条内容', '第二条内容'],
+          redactions: 0,
+          truncated: false,
+        },
+      }),
+    );
+    await click('用记忆拓展');
+    await page.getByLabel('选择记忆 1').check();
+    await click('编辑记忆 1');
+    await page.getByLabel('记忆 1 内容').fill('   ');
+    await page.getByLabel('搜索记忆').focus();
+    expect(await page.getByText(/已选 1/).count()).toBe(0);
+    expect(await page.getByRole('button', { name: '开始拓展' }).isDisabled()).toBe(true);
+    await page.getByLabel('选择记忆 2').check();
+    await click('粘贴记忆');
+    await page.getByLabel('粘贴记忆', { exact: true }).fill('粘贴的内容');
+    await click('预览粘贴的记忆');
+    await page.getByText('粘贴的内容', { exact: true }).waitFor();
+    expect(await page.getByLabel('选择记忆 1').isChecked()).toBe(true);
+    expect(await page.getByLabel('选择记忆 2').isChecked()).toBe(false);
+    expect(await page.getByText('第二条内容', { exact: true }).count()).toBe(1);
   },
   prepare,
 );

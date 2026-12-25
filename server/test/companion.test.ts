@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as codexReader from '../src/ai/codex-reader.js';
 import { createApp, type CreateAppOptions } from '../src/app.js';
 import { companionSearch, passageFor } from '../src/ai/companion-sources.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -639,4 +640,121 @@ it('资料入口按完整方法名排在共同用词前，在长文后段提取�
   });
   await get('/analyze', { ticket, messages, referenceId: sources[0].id, expandOnly: true });
   expect(JSON.parse(calls[0]!.messages[0]!.content).references).toBeUndefined();
+});
+
+it('换方向只使用该项目当前条目的原话与用途，保留同轮关系、讨论和读取位置', async () => {
+  const { ticket } = await get('/destination');
+  const memory = ['之前有一套画廊应用，是这次才选中的记忆。'];
+  const threadId = 'd58cfbc2-2df0-435f-b665-e3ba61f9ee16';
+  reply = JSON.stringify({ discovery, expansion });
+  const { entry, project, related } = await get('/analyze', { ticket, messages, threadId, memory });
+  const base = '/projects/' + project.id;
+  const endpoint = base + '/entries/' + related.id + '/explore';
+  const other = await get('/analyze', { ticket, messages, memory });
+  const body = { ticket, explanationLanguage: 'zh-CN' };
+  expect(
+    (await request('/projects/' + other.project.id + '/entries/' + related.id + '/explore', body)).status,
+  ).toBe(400);
+  expect((await request(endpoint, { ...body, memory })).status).toBe(400);
+  expect((await request(endpoint, { ...body, explanationLanguage: 'en' })).status).toBe(400);
+  expect((await request(endpoint, body, 'https://example.org')).status).toBe(403);
+  expect(calls).toHaveLength(2);
+  reply = JSON.stringify({ expansion: { ...expansion, memory: null } });
+  const repeated = await get(endpoint, body);
+  expect(repeated.skipped).toBe('duplicate');
+  expect(repeated.entry).toBeNull();
+  const proposal = {
+    ...expansion,
+    memory: null,
+    method: '阶段计时',
+    reference: null,
+    title: '只看首屏各阶段耗时',
+    application: '拆分解压和渲染耗时',
+  };
+  reply = JSON.stringify({ expansion: proposal });
+  const next = await get(endpoint, body);
+  expect(next.entry.insight).toMatchObject({ kind: 'expansion', basedOn: entry.id, title: proposal.title });
+  const sent = calls.at(-1)!.messages[0]!.content;
+  expect(sent).not.toContain(memory[0]);
+  expect(sent).not.toContain(threadId);
+  expect(sent).not.toContain(expansion.instruction);
+  expect(sent).not.toContain(discovery.quote);
+  expect(JSON.parse(sent).messages).toEqual([{ role: 'user', message: 1, text: expansion.quote }]);
+  expect((await get(base)).project.links).toEqual(project.links);
+  reply = JSON.stringify({
+    expansion: {
+      ...expansion,
+      memory: null,
+      method: '视口观察 · Intersection Observer',
+      application: '优化长列表图片的内存占用',
+    },
+  });
+  const turn2 = await get(base + '/entries/' + next.entry.id + '/explore', body);
+  const freshPrompt = JSON.parse(calls.at(-1)!.messages[0]!.content);
+  expect(freshPrompt.references.some((ref: { key: string }) => ref.key === 'viewport')).toBe(false);
+  expect(JSON.stringify(freshPrompt)).not.toContain(expansion.application);
+  expect(turn2.skipped).toBe('duplicate');
+  expect((await get(base)).entries).toEqual([next.entry, entry, related]);
+});
+it('从发现直接拓展会送出双方原话，但不回传整段对话或旧记忆', async () => {
+  const { ticket } = await get('/destination');
+  reply = JSON.stringify({ discovery });
+  const { entry, project } = await get('/analyze', { ticket, messages });
+  const path = '/projects/' + project.id + '/entries/' + entry.id + '/explore';
+  reply = JSON.stringify({ expansion: { ...expansion, memory: null, quote: discovery.quote } });
+  const result = await get(path, { ticket });
+  expect(result.entry.insight.basedOn).toBe(entry.id);
+  const sent = JSON.parse(calls[1]!.messages[0]!.content);
+  expect(sent.messages.map((m: any) => m.text)).toEqual([discovery.quote, discovery.reply.quote]);
+  expect(sent.memory).toBeUndefined();
+  expect(sent.focus).toContain(discovery.application);
+});
+
+it('最近会话只能由本机显式请求，列表不缓存也不读取消息或请求模型', async () => {
+  const threads = [
+    { threadId: '2db544e8-84bf-43b4-8ccd-da53b9002859', title: '课件整理', updatedAt: 1700000000 },
+  ];
+  const list = vi.spyOn(codexReader, 'listRecentCodexThreads').mockResolvedValue(threads);
+  const read = vi.spyOn(codexReader, 'readCodexConversation').mockRejectedValue(Error('unexpected read'));
+  try {
+    await get('/projects');
+    expect((await request('/recent', {}, 'https://example.org')).status).toBe(403);
+    expect((await request('/recent', { path: 'other' })).status).toBe(400);
+    expect(list).not.toHaveBeenCalled();
+    const r = await request('/recent', {});
+    expect(r.headers.get('cache-control')).toContain('no-store');
+    expect(await r.json()).toEqual({ threads });
+    expect(list).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  } finally {
+    list.mockRestore();
+    read.mockRestore();
+  }
+});
+it('从仅有记忆的拓展换方向不带出旧记忆，新的追问不回传内部记录号', async () => {
+  const { ticket } = await get('/destination');
+  const memory = ['这是一条只供本轮使用的记忆，我想从同一项目寻找跨领域方法。'];
+  reply = JSON.stringify({ expansion: { ...expansion, message: null, quote: null } });
+  const first = await get('/analyze', { ticket, memory, messages: [], expandOnly: true });
+  const base = '/projects/' + first.project.id + '/entries/';
+  reply = JSON.stringify({
+    expansion: {
+      ...expansion,
+      memory: null,
+      method: '提前下载',
+      application: '提前准备下一节资料',
+      quote: expansion.application,
+      reference: null,
+    },
+  });
+  const next = await get(base + first.entry.id + '/explore', { ticket });
+  expect(next.entry.insight.basedOn).toEqual(first.entry.id);
+  expect(JSON.stringify(calls[1]!.messages)).not.toContain(memory[0]);
+  expect(JSON.parse(calls[1]!.messages[0]!.content).messages).toEqual([
+    { message: 1, role: 'text', text: expansion.application },
+  ]);
+  reply = '离线准备。';
+  await get(base + next.entry.id + '/ask', { ticket, question: '能举个例子吗？' });
+  expect(calls[2]!.messages[0]!.content).not.toContain(first.entry.id);
 });

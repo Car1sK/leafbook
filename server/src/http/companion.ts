@@ -3,10 +3,10 @@ import { classifyAuthorityUrl, discoverAuthoritativeSources } from '../ai/source
 import { selectedSearch } from '../ai/web-search.js';
 import { Router, type Express, type Response, type Request } from 'express';
 import { z } from 'zod';
-import { readCodexConversation } from '../ai/codex-reader.js';
+import { listRecentCodexThreads, readCodexConversation } from '../ai/codex-reader.js';
 import { previewMemory, readMemoryPreview } from '../ai/companion-memory.js';
 import { companionSearch, passageFor, rankSources } from '../ai/companion-sources.js';
-import { recentTopics, repeatsTopic } from '../ai/companion-novelty.js';
+import { recentTopics, repeatsMethod, repeatsTopic } from '../ai/companion-novelty.js';
 import {
   analyzeExcerpt,
   checkMethod,
@@ -19,7 +19,7 @@ import {
 } from '../ai/companion.js';
 import { Companions } from '../storage/companions.js';
 import { CompanionError, maxExcerpt, memoryLimit, type CompanionSource } from '../shared/companion.js';
-import { isLanguage, languageOf, type Language } from '../shared/language.js';
+import { isLanguage, languageOf, studyText, type Language } from '../shared/language.js';
 import type { CreateAppOptions } from '../app.js';
 
 const uid = z.string().uuid();
@@ -149,6 +149,7 @@ export function mountCompanion(app: Express, options: CreateAppOptions) {
     };
   }
   router.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
     if (
       req.get('x-leafbook-companion') !== '1' ||
       (req.method !== 'GET' &&
@@ -185,6 +186,13 @@ export function mountCompanion(app: Express, options: CreateAppOptions) {
     route(async () => {
       const { id, label } = await aiProvider.describeDestination();
       return { label, ticket: targetTicket(id) };
+    }),
+  );
+  router.post(
+    '/recent',
+    route(async (req, signal) => {
+      z.strictObject({}).parse(req.body);
+      return { threads: await listRecentCodexThreads(signal) };
     }),
   );
   router.post(
@@ -351,6 +359,69 @@ export function mountCompanion(app: Express, options: CreateAppOptions) {
     route((req, _signal, store) => {
       const { state } = z.strictObject({ state: z.enum(['open', 'learned', 'dismissed']) }).parse(req.body);
       return { entry: store.setState(uid.parse(req.params.id), uid.parse(req.params.entry), state) };
+    }),
+  );
+  router.post(
+    '/projects/:id/entries/:entry/explore',
+    route(async (req, signal, store) => {
+      const id = uid.parse(req.params.id);
+      const data = z.strictObject({ ticket, explanationLanguage: language.optional() }).parse(req.body);
+      const project = store.find(id, data.explanationLanguage);
+      const origin = store.getEntry(id, uid.parse(req.params.entry));
+      const point = origin.insight!;
+      const topic = 'method' in point ? { method: point.method, application: point.application } : undefined;
+      // Only reuse the visible quote and purpose. This action cannot read a chat,
+      // reopen a memory file, advance a cursor, or include another entry.
+      const excerpt = point.quote || topic?.application;
+      if (!excerpt) throw new CompanionError('请先选择一段对话。', 'Choose an excerpt first.');
+      const messages = [{ id: 'quote', role: point.quote ? point.role : ('text' as const), text: excerpt }];
+      if ('assistantQuote' in point && point.assistantQuote)
+        messages.push({ id: 'reply', role: 'assistant', text: point.assistantQuote });
+      const basedOn = point.kind === 'expansion' ? (point.basedOn ?? origin.pair ?? origin.id) : origin.id;
+      const methods = store.methodsInRound(id, basedOn);
+      const key = 'explore:' + id + ':' + basedOn;
+      if (active.has(key)) throw new CompanionError('正在寻找新方向。', 'Already exploring this idea.');
+      active.add(key);
+      try {
+        const focus =
+          studyText(
+            project,
+            '从这项工作找一个不同的新用途或方法。',
+            'Find a different use or approach for this work.',
+          ) +
+          ' ' +
+          (topic?.application ?? point.title);
+        const { point: idea } = await analyzeExcerpt(
+          sendToTarget(aiProvider, data.ticket, signal),
+          messages,
+          focus,
+          project,
+          { expandOnly: true, avoid: topic ? [topic] : [], excludedMethods: methods },
+        );
+        signal.throwIfAborted();
+        const lang = languageOf(project);
+        const current = store.find(id, lang);
+        const previous = store.topics(id);
+        if (topic) previous.push(topic);
+        if (
+          idea?.kind !== 'expansion' ||
+          repeatsMethod(idea.method, methods) ||
+          repeatsTopic(idea, previous)
+        ) {
+          return { project: current, entry: null, reused: false, skipped: idea ? 'duplicate' : undefined };
+        }
+        return store.save(
+          id,
+          '',
+          'alternate/' + randomUUID(),
+          { ...idea, basedOn },
+          undefined,
+          undefined,
+          lang,
+        );
+      } finally {
+        active.delete(key);
+      }
     }),
   );
   router.post(

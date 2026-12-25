@@ -2,6 +2,7 @@ import type { Language } from './language.js';
 
 export type TranscriptMessage = { id: string; role: 'user' | 'assistant' | 'text'; text: string };
 export type TranscriptPreview = { messages: TranscriptMessage[]; truncated: boolean; redactions: number };
+export type RecentCodexThread = { threadId: string; title: string; updatedAt: number };
 export type CompanionTarget = { label: string; ticket: string };
 export type CompanionSource = { title: string; url: string; excerpt: string };
 export type CompanionIdea = {
@@ -19,6 +20,8 @@ export type CompanionIdea = {
   source?: CompanionSource;
   /** 1-based position in the approved notes. Never persist the note itself. */
   memoryIndex?: number;
+  /** Original entry for alternate ideas, set locally and never by the model. */
+  basedOn?: string;
 };
 export type CompanionPoint =
   | CompanionIdea

@@ -42,7 +42,13 @@ export function CompanionSources({ busy, method, target, onPending, onChoice, on
   const [error, setError] = useState('');
   const source = sources?.find((s) => s.id === selection);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [],
+  );
   const disabled = busy || loading;
   function choose(id?: string) {
     setSelection(id);
@@ -64,9 +70,11 @@ export function CompanionSources({ busy, method, target, onPending, onChoice, on
       if (!controller.signal.aborted)
         setError(e instanceof Error ? e.message : t('暂时无法查找资料。', 'Source search is unavailable.'));
     } finally {
-      setLoading(false);
-      onPending?.(false);
-      request.current = null;
+      if (request.current === controller) {
+        setLoading(false);
+        onPending?.(false);
+        request.current = null;
+      }
     }
   }
   return (

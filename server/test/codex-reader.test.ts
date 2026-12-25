@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readCodexConversation } from '../src/ai/codex-reader.js';
+import { listRecentCodexThreads, readCodexConversation } from '../src/ai/codex-reader.js';
+import { withUiLanguage } from '../src/languages.js';
 
 const { spawn, native } = vi.hoisted(() => ({ spawn: vi.fn(), native: vi.fn() }));
 vi.mock('node:child_process', () => ({ spawn }));
@@ -67,6 +68,117 @@ const turn = (id: string, items: unknown[] = [user('问题' + id), answer('回�
   items,
   status,
   itemsView: 'full',
+});
+
+const thread = (index: number) => ({
+  id: threadId.slice(0, -2) + index.toString(16).padStart(2, '0'),
+  name: '会话 ' + index,
+  updatedAt: 1_800_000_000 - index,
+});
+
+it('只查询当前账号最近的一页人工对话，不读取正文或返回预览、路径和账号信息', async () => {
+  const extra = { preview: privateText, cwd: privateText, account: privateText, turns: [turn(privateText)] };
+  const data = [
+    { ...thread(1), ...extra, source: 'appServer', id: thread(1).id.toUpperCase(), name: '  复习\n  数学 ' },
+    { ...thread(2), ...extra, source: 'cli', name: null },
+    { ...thread(3), ...extra, source: 'vscode', name: '  ' },
+  ];
+  const { requests, child, kill } = server(() => ({ result: { data, nextCursor: privateText } }));
+  expect(await listRecentCodexThreads()).toStrictEqual([
+    { threadId: thread(1).id, title: '复习 数学', updatedAt: thread(1).updatedAt },
+    { threadId: thread(2).id, title: '', updatedAt: thread(2).updatedAt },
+    { threadId: thread(3).id, title: '', updatedAt: thread(3).updatedAt },
+  ]);
+  expect(requests.map((r) => r.method)).toEqual(['initialize', 'initialized', 'thread/list']);
+  expect(requests[0]?.params.capabilities).toEqual({ explicitGatewayOauth: true });
+  expect(requests[2]?.params).toStrictEqual({
+    limit: 12,
+    sortKey: 'updated_at',
+    sortDirection: 'desc',
+    archived: false,
+    sourceKinds: ['cli', 'vscode', 'appServer'],
+    useStateDbOnly: true,
+    currentAccountOnly: true,
+  });
+  expect(spawn).toHaveBeenCalledOnce();
+  const [, args, options] = spawn.mock.calls[0]!;
+  expect(args).toEqual(expect.arrayContaining(['cli_auth_credentials_store="ephemeral"', 'sandbox_mode="read-only"']));
+  expect(options.env.OPENAI_API_KEY).toBeUndefined();
+  expect(child.stdin.destroyed && child.stdout.destroyed).toBe(true);
+  expect(kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+});
+
+it('忽略子任务、归档记录、重复或无效编号和异常时间，仍保留同页正常会话', async () => {
+  const data = [
+    null,
+    { ...thread(1), id: '' },
+    { ...thread(2), id: threadId + '\n' },
+    { ...thread(3), updatedAt: '1800000000' },
+    { ...thread(4), updatedAt: 1.5 },
+    { ...thread(5), source: { subAgent: { thread_spawn: {} } } },
+    { ...thread(6), source: 'subAgent' },
+    { ...thread(7), agentRole: 'worker' },
+    { ...thread(8), name: ' [codex-worker] ' + privateText },
+    { ...thread(9), archived: true },
+    thread(10),
+    { ...thread(10), id: thread(10).id.toUpperCase(), name: privateText },
+  ];
+  server(() => ({ result: { data } }));
+  expect(await listRecentCodexThreads()).toEqual([
+    { threadId: thread(10).id, title: '会话 10', updatedAt: thread(10).updatedAt },
+  ]);
+});
+
+it('列表为空也不放宽账号限制，服务端多返回时最多显示 12 条', async () => {
+  for (const count of [0, 15]) {
+    const data = Array.from({ length: count }, (_, i) => thread(i));
+    const { requests } = server(() => ({ result: { data, nextCursor: 'older' } }));
+    expect(await listRecentCodexThreads()).toHaveLength(Math.min(count, 12));
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.params.currentAccountOnly).toBe(true);
+  }
+});
+
+it('先遮盖完整路径、邮箱和密钥，再截短列表标题，保留完整表情和界面语言', async () => {
+  const names = [
+    '复习 C:\\Users\\fixture\\Study Notes\\draft.txt',
+    '整理 /opt/examples/private/plan.md',
+    '邮件 demo@example.org，密钥 sk-' + 'x'.repeat(16),
+    '学'.repeat(90) + 'demo@example.org',
+    '学'.repeat(95) + '😀' + privateText,
+    '笔记 D:\\Study Files\\plan.md token="' + privateText + '"',
+    '设置 API key: "' + privateText + '"',
+    '2025/10/03 数学/英语',
+  ];
+  const data = names.map((name, i) => ({ ...thread(i), name }));
+  server(() => ({ result: { data } }));
+  expect((await listRecentCodexThreads()).map((t) => t.title)).toEqual([
+    '复习 〔已遮盖〕',
+    '整理 〔已遮盖〕',
+    '邮件 〔已遮盖〕，密钥 〔已遮盖〕',
+    '学'.repeat(90) + '〔已遮盖〕',
+    '学'.repeat(95),
+    '笔记 〔已遮盖〕',
+    '设置 〔已遮盖〕',
+    '2025/10/03 数学/英语',
+  ]);
+  server(() => ({ result: { data: data.slice(0, 1) } }));
+  expect((await withUiLanguage('en', listRecentCodexThreads))[0]?.title).toBe('复习 〔Redacted〕');
+});
+
+it('旧版不支持列表、拒绝账号过滤或返回异常时提示手动填编号，不重试或改读正文', async () => {
+  for (const response of [
+    { error: { code: -32601, message: privateText } },
+    { error: { code: -32602, message: privateText } },
+    { result: { data: privateText } },
+  ]) {
+    const { requests, kill } = server(() => response);
+    await expect(listRecentCodexThreads()).rejects.toThrow(/^(?!.*fixture-private).*手动.*编号/);
+    expect(requests.map((r) => r.method)).toEqual(['initialize', 'initialized', 'thread/list']);
+    expect(kill).toHaveBeenCalledOnce();
+  }
+  server(() => ({ error: { code: -32601, message: privateText } }));
+  await expect(withUiLanguage('en', listRecentCodexThreads)).rejects.toThrow(/conversation ID manually/);
 });
 
 it('仅通过本机原生进程读取指定对话，握手后按时间顺序返回文字，并关闭进程', async () => {
@@ -357,22 +469,25 @@ it('分块读取中文和表情，忽略不相关通知，遇到服务端请求�
   expect(requests).toHaveLength(3);
 });
 
-it('取消前不启动，读取中取消立即退出，超时也会回收子进程', async () => {
+it.each([
+  ['按编号预览', (signal: AbortSignal) => readCodexConversation(threadId, signal)],
+  ['最近对话列表', listRecentCodexThreads],
+] as const)('%s 取消前不启动，读取中取消立即退出，超时也会回收子进程', async (_, read) => {
   const controller = new AbortController();
   controller.abort(privateText);
-  await expect(readCodexConversation(threadId, controller.signal)).rejects.toThrow(/已取消/);
+  await expect(read(controller.signal)).rejects.toThrow(/已取消/);
   expect(spawn).not.toHaveBeenCalled();
 
   const active = new AbortController();
   const first = server(() => {
     active.abort(privateText);
   });
-  await expect(readCodexConversation(threadId, active.signal)).rejects.toThrow(/已取消/);
+  await expect(read(active.signal)).rejects.toThrow(/已取消/);
   expect(first.kill).toHaveBeenCalledOnce();
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const slow = server(() => undefined);
-  const timed = expect(readCodexConversation(threadId)).rejects.toThrow(/超时.*粘贴/);
+  const timed = expect(read(new AbortController().signal)).rejects.toThrow(/超时.*粘贴/);
   await vi.advanceTimersByTimeAsync(30_000);
   await timed;
   expect(slow.kill).toHaveBeenCalledOnce();

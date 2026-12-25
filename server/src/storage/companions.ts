@@ -66,6 +66,12 @@ export class Companions {
       .get(id, hash);
     return row && entry(row);
   }
+  methodsInRound(projectId: string, root: string) {
+    const rows = this.db.prepare(`SELECT json_extract(insight,'$.method') AS method
+      FROM companion_entries WHERE project_id=? AND
+        (id=? OR pair_id=? OR json_extract(insight,'$.basedOn')=?)`).all(projectId,root,root,root);
+    return rows.flatMap(row=>typeof row.method==='string'?[row.method]:[]);
+  }
   topics(id: string) {
     const rows = this.db
       .prepare(

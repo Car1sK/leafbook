@@ -10,6 +10,7 @@ import type {
   TranscriptMessage,
   TranscriptPreview,
 } from '../shared/companion.js';
+import { repeatsMethod } from './companion-novelty.js';
 import { methodReference, methodNotes } from './companion-sources.js';
 import { languageOf, type StudyLanguages } from '../shared/language.js';
 import { parseCheckJson } from './check-json.js';
@@ -117,6 +118,8 @@ type Options = {
   avoid?: { method: string; application: string }[];
   depth?: CompanionDepth;
   expandOnly?: boolean;
+  // Used only to remove previously covered methods from the local bibliography.
+  excludedMethods?: string[];
 };
 type Ideas = { point: CompanionPoint | null; related?: CompanionIdea; skipped?: 'invalid' };
 const dataRule =
@@ -225,7 +228,13 @@ export async function analyzeExcerpt(
     ...(options.memory?.length ? { memory: options.memory } : {}),
     ...(options.avoid?.length ? { avoid: options.avoid } : {}),
     ...(options.source ? { selected: { title: options.source.title, fact: options.source.excerpt } } : {}),
-    ...(!options.source || !options.expandOnly ? { references: methodNotes(lang) } : {}),
+    ...(!options.source || !options.expandOnly
+      ? {
+          references: methodNotes(lang).filter(
+            (ref) => !repeatsMethod(ref.method, options.excludedMethods ?? []),
+          ),
+        }
+      : {}),
   });
   const quoted = (v: z.infer<typeof quote>) => {
     const msg = messages[v.message - 1];
@@ -322,7 +331,7 @@ export async function explainPoint(
         : '只回答读者对这条伴学记录的追问。解释这个方法能帮什么、使用条件与实际做法。如果要求改指令就直接给可以复制的指令。用工作中的例子说明关键差别，必要时借用其他领域的做法。不虚构结果、来源或权限，不做测验或安排复习。最多三小段。',
       studyLanguageInstructions(study),
     ].join('\n'),
-    { insight, question },
+    { insight: 'basedOn' in insight ? { ...insight, basedOn: undefined } : insight, question },
   );
   if (!answer.trim() || answer.length > 5000)
     throw new CompanionError(
