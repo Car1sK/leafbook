@@ -61,7 +61,8 @@ function launch(dataDir: string, port: number, ...args: string[]) {
     child.stderr.setEncoding('utf8').on('data', text => { output += text; });
     child.stdout.setEncoding('utf8').on('data', text => {
       output += text;
-      if (output.includes('本地服务已启动')) resolve({ child, output, code: null });
+      if (/\[LeafBook\] (?:本地服务已启动: |Open your library at )http:\/\/127\.0\.0\.1:\d+/.test(output))
+        resolve({ child, output, code: null });
     });
     child.once('close', (code, signal) => {
       children.delete(child);
@@ -159,7 +160,7 @@ it('从同一目录的别名重复启动不会中断生成，进程崩溃后才�
     expect(state()).toEqual({ chapter: 'generating', node: 'streaming', generation_token: 'job', content: '片段' });
     expect(second.code, second.output).toBe(0);
     expect(second.output).toContain(`http://127.0.0.1:${port}`);
-    expect(second.output).not.toContain('正在自动打开浏览器');
+    expect(second.output).not.toMatch(/正在自动打开浏览器|Opening your browser/);
     await stop(first.child);
     const restart = await launch(data, port);
     expect(restart.code, restart.output).toBeNull();
@@ -194,18 +195,28 @@ it('预览只识别当前书库，拒绝复制来的地址和崩溃后被其他�
   expect(restarted.output).not.toContain(`http://127.0.0.1:${port}`);
 }, 20_000);
 
-it('两个进程同时打开新书库或接管崩溃后的书库，每次仅有一个服务启动', async () => {
+it.each([
+  ['zh_CN.UTF-8', '本地服务已启动: ', '此书库已在运行'],
+  ['en_US.UTF-8', 'Open your library at ', 'Library already open'],
+])('两个进程同时打开新书库或接管崩溃后的书库，复用同一个服务地址（%s）', async (locale, ready, alreadyOpen) => {
   const data = join(root, 'data');
-  for (let round = 0; round < 2; round++) {
-    const ports = await Promise.all([freePort(), freePort()]);
-    const results = await Promise.all(ports.map(port => launch(data, port)));
-    const owners = results.filter(result => result.code === null);
-    expect(owners, results.map(r => r.output).join('\n')).toHaveLength(1);
-    const reused = results.find(result => result.code !== null)!;
-    expect(reused.code, reused.output).toBe(0);
-    expect(reused.output).toContain('此书库已在运行');
-    await stop(owners[0]!.child);
-  }
+  await writeFile(join(root, 'settings', 'settings.json'), JSON.stringify({ proxyMode: 'direct', uiLanguage: 'system' }));
+  vi.stubEnv('LC_ALL', locale);
+  try {
+    for (let round = 0; round < 2; round++) {
+      const ports = await Promise.all([freePort(), freePort()]);
+      const results = await Promise.all(ports.map(port => launch(data, port)));
+      const owners = results.filter(result => result.code === null);
+      expect(owners, results.map(r => r.output).join('\n')).toHaveLength(1);
+      const owner = owners[0]!;
+      const url = `http://127.0.0.1:${ports[results.indexOf(owner)]}`;
+      expect(owner.output).toContain(`[LeafBook] ${ready}${url}`);
+      const reused = results.find(result => result.code !== null)!;
+      expect(reused.code, reused.output).toBe(0);
+      expect(reused.output.trim()).toBe(`[LeafBook] ${alreadyOpen}: ${url}`);
+      await stop(owner.child);
+    }
+  } finally { vi.unstubAllEnvs(); }
 }, 20_000);
 
 it.runIf(process.platform === 'win32')('源码启动首次构建后继续运行，检测旧版并允许关闭自动打开', async () => {
