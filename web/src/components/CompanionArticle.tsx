@@ -12,6 +12,7 @@ type Props = {
   verified: boolean;
   memory?: string;
   onVerify: (source: string) => void;
+  cancelVerification?: () => void;
 };
 
 function Instruction({ text }: { text: string }) {
@@ -58,7 +59,7 @@ function Instruction({ text }: { text: string }) {
   );
 }
 
-export function CompanionArticle({ point, busy, target, verified, onVerify, memory }: Props) {
+export function CompanionArticle({ point, busy, target, verified, onVerify, cancelVerification, memory }: Props) {
   useLanguage();
   const modern = 'instruction' in point;
   const discovery = point.kind === 'discovery';
@@ -149,6 +150,7 @@ export function CompanionArticle({ point, busy, target, verified, onVerify, memo
                     method={point.method}
                     target={target}
                     onVerify={target ? onVerify : undefined}
+                    cancelVerification={cancelVerification}
                   />
                 </div>
               </>

@@ -1,13 +1,11 @@
 /// <reference types="vite/client" />
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookMarked, Flame, PanelLeft, Search, Settings } from 'lucide-react';
 import { BookshelfView } from './components/BookshelfView';
-import { BookWorkspace } from './components/BookWorkspace';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { ReviewSessionModal } from './components/ReviewSessionModal';
 import { UpdateNotice, useAppUpdates } from './components/Updates';
 import { SettingsDrawer } from './components/SettingsDrawer';
-import { api, ApiError } from './lib/api';
+import { api, ApiError, type ReviewCounts } from './lib/api';
 import { InterfaceLanguage } from './components/LanguageControls';
 import { t, useLanguage } from './lib/language';
 import { isPlanLimit, hasModelConfig, needsLocalModel } from '../../server/src/shared/model-connection';
@@ -20,6 +18,21 @@ import {
   type PublicSettingsResponse,
   type ThemeId,
 } from './types';
+
+// Keep the graph, Markdown and math engines out of the bookshelf's first load.
+const BookWorkspace = lazy(() => import('./components/BookWorkspace')
+  .then(m => ({ default: m.BookWorkspace }), () => ({ default: LoadFailed })));
+const ReviewSessionModal = lazy(() => import('./components/ReviewSessionModal')
+  .then(m => ({ default: m.ReviewSessionModal }), () => ({ default: LoadFailed })));
+
+function LoadFailed() {
+  useLanguage();
+  return (
+    <div className="toast" role="alert">
+      {t('页面加载失败。请确认 LeafBook 正在运行，再刷新页面。', 'Could not load this view. Check that LeafBook is running, then reload the page.')}
+    </div>
+  );
+}
 
 function readInitialTheme(): ThemeId {
   try {
@@ -103,12 +116,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [reviewInfo, setReviewInfo] = useState<{
-    dueToday: number;
-    deferredCount: number;
-    completedToday: number;
-    totalCards: number;
-  } | null>(null);
+  const [reviewInfo, setReviewInfo] = useState<ReviewCounts | null>(null);
   const [jumpTarget, setJumpTarget] = useState<{ chapterId: string; nodeId?: string; nonce: number } | null>(null);
   const [headerTitle, setHeaderTitle] = useState('');
   const [notice, setNotice] = useState<{ message: string; code?: string } | null>(null);
@@ -124,14 +132,9 @@ export function App() {
   const loadReviewSummary = useCallback(async () => {
     const request = ++reviewRequest.current;
     try {
-      const res = await api.getDueReviews();
+      const res = await api.getReviewCounts();
       if (request !== reviewRequest.current) return;
-      setReviewInfo({
-        dueToday: res.cards.length,
-        deferredCount: res.deferredCount,
-        completedToday: res.completedToday,
-        totalCards: res.totalCards,
-      });
+      setReviewInfo(res);
     } catch {
       // ignore non-critical warmup badge fetch errors
     }
@@ -186,15 +189,18 @@ export function App() {
     return () => window.removeEventListener('resize', onResize);
   }, [layoutMode]);
 
+  const shelfRequest = useRef(0);
   const loadBooks = useCallback(async () => {
+    const request = ++shelfRequest.current;
     setBooksLoading(true);
     try {
       const res = await api.listBooks();
-      setBooks(res.books);
+      if (request === shelfRequest.current) setBooks(res.books);
     } catch (error) {
+      if (request !== shelfRequest.current) return;
       showToast(error instanceof Error ? error.message : t('读取书架失败。', 'Could not load the bookshelf.'), error instanceof ApiError ? error.code : undefined);
     } finally {
-      setBooksLoading(false);
+      if (request === shelfRequest.current) setBooksLoading(false);
     }
   }, [showToast]);
 
@@ -271,14 +277,20 @@ export function App() {
     handleJumpToLocation({ bookId: hit.bookId, chapterId: hit.chapterId, nodeId: hit.nodeId });
   }
 
-  function handleBookCreated(book: Book) {
-    navigation.current++;
-    setActiveBook(book);
-    setSidebarOpen(window.innerWidth >= 1280);
-    setJumpTarget(null);
-    window.history.replaceState(null, '', `#/book/${encodeURIComponent(book.id)}`);
-    void loadBooks();
-    void loadReviewSummary();
+  function beginBookCreation() {
+    const request = ++navigation.current;
+    return (book: Book) => {
+      void loadBooks();
+      void loadReviewSummary();
+      if (request !== navigation.current) {
+        showToast(t(`《${book.title}》已在书架上。`, `“${book.title}” is on the bookshelf.`));
+        return;
+      }
+      setActiveBook(book);
+      setSidebarOpen(window.innerWidth >= 1280);
+      setJumpTarget(null);
+      window.history.replaceState(null, '', `#/book/${encodeURIComponent(book.id)}`);
+    };
   }
 
   function handleBackToShelf() {
@@ -412,24 +424,26 @@ export function App() {
       </header>
 
       {activeBook ? (
-        <BookWorkspace
-          key={activeBook.id}
-          book={activeBook}
-          needsConnection={Boolean(settings && !conn.connected)}
-          settingsOpen={settingsOpen}
-          hasOtherConcepts={books.some(b => b.id !== activeBook.id && b.learningMode !== 'review' && (b.masteredNodeCount ?? b.masteredLeafCount ?? 0) > 0)}
-          theme={theme}
-          layoutMode={layoutMode}
-          sidebarOpen={sidebarOpen}
-          jumpTarget={jumpTarget}
-          onBookChange={updateOpenBook}
-          onLayoutModeChange={setLayoutMode}
-          onBackToShelf={handleBackToShelf}
-          onOpenSettings={openSettings}
-          onReviewUpdated={() => void loadReviewSummary()}
-          onToast={showToast}
-          onHeaderTitleChange={setHeaderTitle}
-        />
+        <Suspense fallback={<div role="status">{t('正在打开书本…', 'Opening book…')}</div>}>
+          <BookWorkspace
+            key={activeBook.id}
+            book={activeBook}
+            needsConnection={Boolean(settings && !conn.connected)}
+            settingsOpen={settingsOpen}
+            hasOtherConcepts={books.some(b => b.id !== activeBook.id && b.learningMode !== 'review' && (b.masteredNodeCount ?? b.masteredLeafCount ?? 0) > 0)}
+            theme={theme}
+            layoutMode={layoutMode}
+            sidebarOpen={sidebarOpen}
+            jumpTarget={jumpTarget}
+            onBookChange={updateOpenBook}
+            onLayoutModeChange={setLayoutMode}
+            onBackToShelf={handleBackToShelf}
+            onOpenSettings={openSettings}
+            onReviewUpdated={() => void loadReviewSummary()}
+            onToast={showToast}
+            onHeaderTitleChange={setHeaderTitle}
+          />
+        </Suspense>
       ) : (
         <BookshelfView
           companionReady={updates.supported===true}
@@ -439,8 +453,10 @@ export function App() {
           settings={settings}
           reviewInfo={reviewInfo}
           onOpenBook={(id) => void handleOpenBook(id)}
-          onBookCreated={handleBookCreated}
+          beginBookCreation={beginBookCreation}
           onBookDeleted={(id) => {
+            ++shelfRequest.current;
+            setBooksLoading(false);
             setBooks(prev => prev.filter(b => b.id !== id));
             void loadReviewSummary();
           }}
@@ -456,12 +472,16 @@ export function App() {
         onClose={() => setSearchOpen(false)}
       />
 
-      <ReviewSessionModal
-        open={reviewOpen}
-        onJumpToNode={handleJumpToLocation}
-        onSessionChange={() => void loadReviewSummary()}
-        onClose={() => setReviewOpen(false)}
-      />
+      {reviewOpen && (
+        <Suspense fallback={<div className="toast" role="status">{t('正在打开复习…', 'Opening review…')}</div>}>
+          <ReviewSessionModal
+            open
+            onJumpToNode={handleJumpToLocation}
+            onSessionChange={() => void loadReviewSummary()}
+            onClose={() => setReviewOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <SettingsDrawer
         updates={updates}

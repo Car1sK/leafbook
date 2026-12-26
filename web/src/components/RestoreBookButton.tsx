@@ -4,13 +4,14 @@ import { api } from '../lib/api';
 import { t, useLanguage } from '../lib/language';
 import type { Book } from '../types';
 
-export function RestoreBookButton({ onRestored }: { onRestored: (book: Book) => void }) {
+export function RestoreBookButton({ beginRestore }: { beginRestore: () => (book: Book) => void }) {
   useLanguage();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function restore(file: File) {
+    const onRestored = beginRestore();
     setBusy(true);
     setError(null);
     try {

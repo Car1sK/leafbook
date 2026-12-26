@@ -137,6 +137,8 @@ export interface ReviewDueSummary {
   totalCards: number;
 }
 
+type ReviewQuery = { bookId?: string; dailyCap?: number; now?: Date };
+
 export interface CrossBookLearnerProfile {
   masteredConcepts: string[];
   activeMisconceptions: Array<{ concept: string; note: string; bookTitle: string }>;
@@ -401,10 +403,10 @@ export class ReviewEngine {
    * Returns today's capped review batch (default hard cap = 10, subtracting cards already reviewed today),
    * automatically deferring overdue overflow so learners NEVER face an Anki review avalanche.
    */
-  getDueSummary(opts?: { bookId?: string; dailyCap?: number; now?: Date }): ReviewDueSummary {
+  #dueWindow(opts?: ReviewQuery) {
     const now = opts?.now ?? new Date();
     const nowIso = now.toISOString();
-    const dailyCap = Math.max(1, Math.min(opts?.dailyCap ?? DEFAULT_DAILY_REVIEW_CAP, 30));
+    const dailyCap = Math.max(1, Math.min(Math.trunc(opts?.dailyCap ?? DEFAULT_DAILY_REVIEW_CAP), 30));
 
     const startOfDay = new Date(now);
     startOfDay.setHours(0, 0, 0, 0);
@@ -421,10 +423,22 @@ export class ReviewEngine {
          ${LIVE_CARDS} WHERE 1=1${bookFilter}`,
       )
       .get(startOfDayIso, nowIso, nowIso, ...bookParams) as { totalCards: number; completedToday: number; totalDue: number };
-    const remainingBudget = Math.max(0, dailyCap - completedToday);
+    const dueToday = Math.min(totalDue, Math.max(0, dailyCap - completedToday));
+    return {
+      counts: { dueToday, totalDue, deferredCount: totalDue - dueToday, completedToday, dailyCap, totalCards },
+      startOfDayIso, nowIso, bookFilter, bookParams,
+    };
+  }
+
+  getDueCounts(opts?: ReviewQuery) {
+    return this.#dueWindow(opts).counts;
+  }
+
+  getDueSummary(opts?: ReviewQuery): ReviewDueSummary {
+    const { counts: { dueToday, ...counts }, startOfDayIso, nowIso, bookFilter, bookParams } = this.#dueWindow(opts);
 
     const rows =
-      remainingBudget > 0
+      dueToday > 0
         ? (this.#db
             .prepare(
               `SELECT ${CARD_FIELDS}, ${RATED_TODAY} AS rated_today
@@ -436,20 +450,10 @@ export class ReviewEngine {
                  rc.due_at ASC
                LIMIT ?`,
             )
-            .all(startOfDayIso, nowIso, nowIso, ...bookParams, remainingBudget) as unknown as ReviewCardRow[])
+            .all(startOfDayIso, nowIso, nowIso, ...bookParams, dueToday) as unknown as ReviewCardRow[])
         : [];
 
-    const cards = rows.map(rowToItem);
-    const deferredCount = Math.max(0, totalDue - cards.length);
-
-    return {
-      cards,
-      totalDue,
-      deferredCount,
-      completedToday,
-      dailyCap,
-      totalCards,
-    };
+    return { cards: rows.map(rowToItem), ...counts };
   }
 
   /**

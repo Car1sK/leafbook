@@ -24,6 +24,29 @@ it('按原问顺序去重后再限制 16 项，保留开头的汉字二元词和
   expect(buildFtsMatchQuery(query)).toBe(expected.map(word => `"${word}"`).join(' OR '));
 });
 
+it('长中文问题在 16 项内能命中开头、中段和结尾的原文', () => {
+  const query = '河流上游有两个坡度接近且降水量相同的山坡，土壤渗透能力的差异会怎样影响雨后的地表径流？';
+  const docs = ['河流', '土壤渗透能力', '径流', '完全无关'];
+  expect(matches(docs, query)).toEqual(docs.slice(0, 3));
+  const selected = buildFtsMatchQuery(query)!.split(' OR ');
+  expect(selected).toHaveLength(16);
+  expect(new Set(selected).size).toBe(16);
+});
+
+it('长中文问题中的原有标识符不被抽样挤掉，重复词不多占名额', () => {
+  const query = '怎样判断传入函数的参数 _READ_ALL 是否合规，遇到异常时如何保留数据并输出诊断记录？';
+  const docs = ['_read_all', 'read', '记录'];
+  expect(matches(docs, query)).toEqual([docs[0], docs[2]]);
+  expect(buildFtsMatchQuery(query.repeat(3))).toBe(buildFtsMatchQuery(query));
+});
+
+it('短中文问题仍保留全部词，长问题的 AND 不改为抽样匹配', () => {
+  const query = '河流上游有两个坡度接近且降水量相同';
+  const terms = Array.from(query.slice(1), (_, i) => `"${query.slice(i, i + 2)}"`);
+  expect(buildFtsMatchQuery(query)).toBe(terms.join(' OR '));
+  expect(buildFtsMatchQuery(query + '的山坡，讨论地表径流', 'AND')).toBe(terms.join(' AND '));
+});
+
 it('重音与组合标记留在原词中，SQLite 不会命中拆出的字母片段', () => {
   const docs = ['naïveté', 'na ivet vet', 'nai\u0308vete\u0301', 'naivete'];
   for (const query of ['NAÏVETÉ', 'nai\u0308vete\u0301']) {

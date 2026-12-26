@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { extractPdfTextWithMeta, formatPdfPages, markPdfReferences } from '../src/ai/pdf-parser.js';
 import { extractPptxTextWithMeta } from '../src/ai/pptx-parser.js';
-import { withoutReferences } from '../src/ai/source-text.js';
+import { filterReferences, withoutReferences } from '../src/ai/source-text.js';
 import { buildOutlineCorpusDigest, buildSourceSkeleton } from '../src/ai/source-skeleton.js';
 import { buildGroundedSourceContext } from '../src/ai/source-context.js';
 import { buildChunksForSource } from '../src/storage/book-store.js';
@@ -20,6 +20,61 @@ it('章末书目到下一章即止，旧标记不能吞掉其后的正文和习�
   expect(visible).not.toContain('Reference');
   const legacy = ['<!-- ref-section:start -->', ...pages.slice(1), '<!-- ref-section:end -->'].join('\n');
   expect(withoutReferences(legacy).split('\n')).toEqual(['','','','## CHAPTER 9','A new discipline','','','## 第十一章 新课','推导过程','']);
+});
+
+describe('章间参考文献', () => {
+  it.each(['Lecture 8', '## Lecture 8: Wave Motion', 'Exercises', '## EXERCISES',
+    '第八章边际收益', '## Chapter 8: 3D Geometry', 'Chapter 9 Supply and Demand (II)',
+    '第8讲', '## 第八讲 角动量', '习题', '## 8 Rotational Motion', '### 8.1 角动量', '## 8. Waves',
+  ])('新旧资料都从 %s 起恢复正文，保留页码与原行号', title => {
+    const pages = ['前言'.repeat(300), 'References\n[7] oldpaper', title + '\nnewlesson'];
+    const marked = markPdfReferences(pages);
+    expect(marked.referencesExcludedCount).toBe(1);
+    expect(marked.content).toContain('<!-- page:3 -->\n<!-- ref-section:end -->\n' + title);
+    const legacy = ['<!-- page:1 -->', pages[0], '<!-- page:2 -->', '<!-- ref-section:start -->', pages[1],
+      '<!-- page:3 -->', pages[2], '<!-- ref-section:end -->'].join('\n').replaceAll('\n', '\r\n');
+    for (const content of [legacy, marked.content]) {
+      const filtered = filterReferences(content);
+      expect(filtered.resumed).toBe(content === legacy);
+      expect(filtered.referencesExcludedCount).toBe(1);
+      expect(filtered.visible).not.toContain('oldpaper');
+      const start = content.split(/\r?\n/).indexOf(title) + 1;
+      expect(buildChunksForSource(content).at(-1)).toMatchObject({
+        pageNum: 3, lineStart: start, lineEnd: start + 1, text: title + '\nnewlesson',
+      });
+    }
+  });
+
+  it('书目编号、页眉、引用句和论文标题不能提前结束新旧书目段', () => {
+    const entries = [
+      '[8] Lecture 8: Mechanics', '8 Fourier Analysis', '8. Smith, A. (2019)', '## 8 Smith J. et al.',
+      '## 2021 A Survey of Dynamics', '## 8 Wang (2021) Dynamics', '## 8 王明，运动学，2020',
+      '## 42 References', 'Chapter 8 | 128', 'Lecture 8   129', '第8讲 · 130',
+      'Lecture 8', 'Smith, A. (2022) Dynamics', '## 第8讲', '[4] another reference',
+      'See Lecture 8 for details', 'Chapter 8 of this volume', 'Lecture 8 describes the model.',
+      '第8讲中的推导见下文。', '## Exercises in Fluid Mechanics', '## Lecture Notes on Physics',
+      '## 8 A Study of Motion', '[9] otherpaper', '## 10 Quantum Theory', 'University Press, 2019',
+      '## 11 A Survey of Mechanics', '## 12 General Relativity',
+    ];
+    const marked = markPdfReferences(['正文'.repeat(600), ['## References', ...entries].join('\n')]);
+    expect(marked.referencesExcludedCount).toBe(entries.length);
+    expect(marked.content).toContain('## 12 General Relativity\n<!-- ref-section:end -->');
+    const filtered = filterReferences(marked.content);
+    expect(filtered).toMatchObject({ resumed: false, referencesExcludedCount: entries.length });
+    expect(buildChunksForSource(marked.content).every(chunk => chunk.pageNum === 1)).toBe(true);
+  });
+
+  it('编号标题独占一页时，跨页区分下一条书目和真正的章节正文', () => {
+    const marked = markPdfReferences(['正文'.repeat(400), 'References\n[6] firstpaper\n## 7 Statistical Mechanics',
+      '[8] secondpaper\n## References\n[9] lastpaper', '## 8 Linear Momentum', 'realderivation']);
+    expect(marked.referencesExcludedCount).toBe(4);
+    expect(marked.content).toContain('<!-- ref-section:end -->\n## 8 Linear Momentum');
+    const legacy = marked.content.replace('<!-- ref-section:end -->\n', '') + '\n<!-- ref-section:end -->';
+    for (const content of [legacy, marked.content]) {
+      expect(filterReferences(content)).toMatchObject({ resumed: content === legacy, referencesExcludedCount: 4 });
+      expect(buildChunksForSource(content).map(c => c.pageNum)).toEqual([1, 4, 5]);
+    }
+  });
 });
 
 describe('论文 PDF', () => {

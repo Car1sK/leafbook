@@ -10,7 +10,7 @@ import {
 } from './source-context.js';
 import {
   activeLearning, answerLead, answerMarker, caseAnswer, caseQuestions, containsQuestion, isSolutionBook,
-  materialRole, normalized,
+  materialRole, normalized, startsScopeList,
 } from './review-materials.js';
 import { caseSpan } from './review-spans.js';
 import { figureContext } from './figure-context.js';
@@ -122,6 +122,7 @@ export async function selectReviewEvidence(
 ) {
   const positions = new Map(sources.map((s, i) => [s.id, i + 1]));
   const scope = new Set(guide.scopeSourceIds);
+  const scopeLabels = new Set(guide.methods.flatMap(m => m.scope.map(normalized)));
   const allowed = new Set(refs?.length || guide.restricted ? refs : sources.map(s => s.id));
   const methods = guide.methods.map(m => ({
     terms: termsFor(m),
@@ -136,20 +137,18 @@ export async function selectReviewEvidence(
     if (positions.has(hit.sourceId) && hit.text.trim()) {
       // A scope notice, questions and solutions can share one file. Blank only
       // administrative/excluded lines, retaining the source's original line offsets.
+      let inList = scope.has(hit.sourceId);
       const body = hit.text
         .split('\n')
         .map(line => {
           const text = normalized(line);
-          if (
-            scope.has(hit.sourceId) &&
-            /考试范围|复习范围|考试重点|考核范围|(?:exam|test) (?:scope|topics|coverage)|^考纲/.test(text)
-          )
+          if (startsScopeList(text)) {
+            inList = true;
             return '';
-          if (
-            scope.has(hit.sourceId) &&
-            guide.methods.some(m => m.scope.some(t => normalized(t) === text.replace(/^[#\d.、)\s-]+/, '')))
-          )
+          }
+          if (inList && scopeLabels.has(text.replace(/^[#\d.、)•\s-]+/, '').replace(/[。.]+$/, '')))
             return '';
+          if (text && !scope.has(hit.sourceId)) inList = false;
           if (
             guide.excluded.some(t => text.includes(normalized(t))) &&
             !methods.some(m => m.terms.some(t => !numbered.test(t) && text.includes(t)))
@@ -399,7 +398,10 @@ export async function selectReviewEvidence(
   const picked: typeof all = [];
   // When a planned task has no candidates, leave room for its one
   // targeted lookup before spending the full budget on related passages.
-  const missing = methods.some((_,i)=>!all.some(c=>c.strength[i]));
+  const missing = methods.some((method,i) =>
+    !all.some(c => c.strength[i]) ||
+    (method.questions.length > 0 && !all.some(c => c.strength[i] && c.example)) ||
+    (method.questions.some(q => q.contrast) && !all.some(c => c.strength[i] && c.anchored[i]!.some(q => q.contrast))));
   let remainingBudget = missing && all.length ? Math.floor(budget*0.8) : budget;
   const cost = (h: Hit) =>
     h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + (h.heading?.length ?? 0) + 68;

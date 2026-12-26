@@ -161,7 +161,7 @@ export function SettingsDrawer({
     };
   }, [open, activeTab, switching, signingIn, settings?.chatgpt.session.status]);
 
-  useEscapeStack(open, closeDrawer, 30);
+  const dialogRef = useEscapeStack(open, closeDrawer, 30);
 
   async function loadChatGPTModels() {
     setChatModelsLoading(true);
@@ -297,6 +297,13 @@ export function SettingsDrawer({
 
   function changeBaseUrl(next: string, useLocalOllama = false) {
     if (next === baseUrl && useLocalOllama === localOllama) return;
+    // The prefilled OpenAI model is not a user choice for another service.
+    const url = tryNormalizeBaseUrl(next);
+    if (apiModel === DEFAULT_API_MODEL && url !== DEFAULT_API_BASE_URL && !settings?.apiKey.configured) {
+      setApiModel('');
+    } else if (!apiModel && url === DEFAULT_API_BASE_URL) {
+      setApiModel(DEFAULT_API_MODEL);
+    }
     resetApiDraft();
     setLocalOllama(useLocalOllama);
     setBaseUrl(next);
@@ -504,7 +511,7 @@ export function SettingsDrawer({
 
   return (
     <div className="drawer-backdrop" onClick={(e) => { if (e.target === e.currentTarget) closeDrawer(); }}>
-      <div className="drawer" role="dialog" aria-label={t('AI 连接与外观设置', 'AI connection and appearance settings')} aria-busy={apiWriting}>
+      <div className="drawer" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('AI 连接与外观设置', 'AI connection and appearance settings')} aria-busy={apiWriting}>
         <fieldset disabled={apiWriting} style={{ display: 'contents' }}>
         <div className="drawer__head">
           <h2>{t('设置', 'Settings')}</h2>

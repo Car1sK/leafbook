@@ -5,7 +5,9 @@ import { getNodeRole } from '../ai/prompts.js';
 import type { Chapter, KnowledgeNode } from '../types.js';
 import { buildFtsIndexText } from './sqlite-db.js';
 
-export function syncNodeFts(db: DatabaseSync, bookId: string, chapterId: string, node: KnowledgeNode, existing = true): void {
+type SearchableNode = Pick<KnowledgeNode, 'id' | 'title' | 'question' | 'content' | 'turns'>;
+
+export function syncNodeFts(db: DatabaseSync, bookId: string, chapterId: string, node: SearchableNode, existing = true): void {
   if (existing) {
     db.prepare('DELETE FROM nodes_fts WHERE book_id = ? AND chapter_id = ? AND node_id = ?').run(bookId, chapterId, node.id);
   }

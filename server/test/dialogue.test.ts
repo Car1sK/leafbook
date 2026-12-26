@@ -200,6 +200,8 @@ it('中断重启仅恢复正在写入的追问，重试早期空白轮时不能�
     ],
   });
   expect((await node()).generationToken).toBeUndefined();
+  expect((await store.searchNodes('一半')).map(h => h.nodeId)).toEqual(['a']);
+  expect((await store.searchNodes('后来')).map(h => h.nodeId)).toEqual(['a']);
 });
 
 it('旧中断的分支与节点内回答都能从原句接续，不重复末句或动到子节点，完成稿不能误接', async () => {

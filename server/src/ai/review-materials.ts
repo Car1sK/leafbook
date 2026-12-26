@@ -1,6 +1,7 @@
 import { answerHeading, answerBook, answerFile, numberedLine } from './exercise-markers.js';
 import { createHash } from 'node:crypto';
 import type { BookSource } from '../types.js';
+import { documentFormat } from '../shared/document-format.js';
 import { studyText, type StudyLanguages } from '../shared/language.js';
 import { hasBodyLine, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
 import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
@@ -30,12 +31,20 @@ const classes = /课件|讲义|课堂|讲课|笔记|第.{1,5}讲|lecture|slides?
 const scopeMarker =
   /考试范围|考试重点|考核范围|复习范围|命题范围|必考(?:内容|考点)?|(?:主要|只|仅)考(?:查)?|考点(?:清单|如下|包括)?\s*[:：]|(?:exam|test|midterm|final)\s+(?:scope|topics?|coverage|covers?|includes?)|topics?\s+(?:on|for)\s+(?:the\s+)?(?:exam|test|midterm|final)/i;
 const noMarker =
-  /不讲|略过|不(?:在考试范围|考(?:查|察|核)?|要求|包含|包括|列入)|排除(?:项)?|无需掌握|非考点|不是考点|\b(?:not\s+(?:be\s+)?(?:covered|included|examined|tested|on the exam|required)|out of scope|exclud(?:ed?|es|ing)|exclusions?|will not cover|does not include)\b/i;
+  /不讲|略过|不(?:在考试范围|考(?!虑)(?:查|察|核)?|要求|包含|包括|列入)|排除(?:项)?|无需掌握|非考点|不是考点|\b(?:not\s+(?:be\s+)?(?:covered|included|examined|tested|on the exam|required)|out of scope|exclud(?:ed?|es|ing)|exclusions?|will not cover|does not include)\b/i;
 const logistics =
   /^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|联系方式|开卷|闭卷|exam (?:date|time|format)|duration|location|instructor|date|room|office hours)\b|^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|总分|满分|分值)/i;
 const otherExercises =
   /^(?:#+\s*)?(?:(?:example|case|q)\s*[\d一二三四五六七八九十]+(?:[.:-]|\b)|(?:第\s*)?[\d一二三四五六七八九十]+\s*题)/;
 const question = new RegExp(numberedLine.source + '|' + otherExercises.source, 'iu');
+
+// A question may ask how to calculate "test coverage". Only a scope
+// declaration at the start of a line introduces an administrative list.
+export function startsScopeList(line: string) {
+  const value = cleanPoint(line);
+  const marker = scopeMarker.exec(value);
+  return !question.test(line) && (marker?.index === 0 || /^考纲/.test(value));
+}
 
 // Slide decks often give an unnumbered situation followed by a few questions.
 // A rhetorical heading and a numbered list of instructions are not a problem.
@@ -222,28 +231,39 @@ function cleanPoint(line: string) {
     .trim();
 }
 
+// A list of topics or a slide title alone is not a lesson. Look for an
+// independent explanation, worked step or equation outside the scope list.
+function teachingLine(raw: string, line: string, inList: boolean) {
+  return hasBodyLine(raw) && (
+    (answerMarker.test(raw) && !!raw.replace(answerMarker, '').trim()) ||
+    /\S\s*[=＝≈⇒]\s*\S|先.+再|若.+则|因此|由此可得|等于|定义为|\b(?:equals?|because|therefore)\b/i.test(line) ||
+    (!inList && line.length >= 12 && /[。.!！]\s*$/.test(raw) && !/考试|考场|复习|[开闭]卷|\bexam\b/i.test(line))
+  );
+}
+
 /** Only take a list from an actual scope signal. A chapter heading alone is not a requirement. */
-export function scopePoints(raw: string, scopeFile = false) {
+export function scopePoints(raw: string, scopeFile = false, lecture = false) {
   const included: string[] = [],
     excluded: string[] = [];
   let mode: 'on' | 'off' | undefined = scopeFile ? 'on' : undefined;
   let found = false;
-  const text = raw
+  const teaching: string[] = [];
+  const text = (lecture ? withoutPagePlaceholders(passageText(raw)) : raw)
     .replace(/<!--\s*page:\d+\s*-->/g, '\n')
     .replace(/\*\*/g, '')
     .replace(/(?:^|[\s,，；;。])(?=\d{1,3}[.、)）]\s*(?!\d))/gm, '\n')
     .replace(
-      /(?:[，,。;；]|\.(?=\s))\s*(?=不考|排除|必考|考查|只考|考试范围|exclud|exclusions?\b|not (?:tested|included)|out of scope|(?:exam|test) (?:scope|topics?))/gi,
+      /(?:[，,。;；]|\.(?=\s))\s*(?=不考(?!虑)|排除|必考|考查|只考|考试范围|exclud|exclusions?\b|not (?:tested|included)|out of scope|(?:exam|test) (?:scope|topics?))/gi,
       '\n',
     );
   // Isolate each clause before determining the sign. In particular, "A, B, C
   // is excluded" must not turn A and B into exclusions.
   const lines = text
-    .split(/[\r\n；;]+/)
+    .split(lecture ? /[\r\n；;]+|(?<=。)/ : /[\r\n；;]+/)
     .flatMap((line) =>
       noMarker.test(line) && (scopeMarker.test(line) || /[，,]/.test(line)) &&
         !/^(?:exclude(?:d)?|excluding|exclusions?|out of scope|not (?:tested|included))\b/i.test(cleanPoint(line))
-        ? line.split(/(?:，|,(?!\d)|。|、(?=[^、，,]*不考)|\s+but\s+)/i)
+        ? line.split(/(?:，|,(?!\d)|。|、(?=[^、，,]*不考(?!虑))|\s+but\s+)/i)
         : [line],
     );
   for (const rawLine of lines) {
@@ -268,6 +288,10 @@ export function scopePoints(raw: string, scopeFile = false) {
       found = true;
       line = cleanPoint(line.slice(positive.index + positive[0].length));
       mode = 'on';
+    } else if (lecture && !(mode && bullet) && teachingLine(rawLine, line, !!mode)) {
+      teaching.push(line);
+      mode = undefined;
+      continue;
     } else if (!mode || (!found && !bullet && !scopeFile)) continue;
     if (!line || /^(?:大纲|范围|考点|考试|复习|考试复习|topics?|exam|scope|including|includes?)$/i.test(line))
       continue;
@@ -288,7 +312,7 @@ export function scopePoints(raw: string, scopeFile = false) {
       );
     (negative || mode === 'off' ? excluded : included).push(...points);
   }
-  return { included: [...new Set(included)], excluded: [...new Set(excluded)], found };
+  return { included: [...new Set(included)], excluded: [...new Set(excluded)], found, teaching };
 }
 
 export function containsQuestion(text: string, label: string) {
@@ -393,15 +417,15 @@ export function reviewInventory(input: ReviewRequest) {
     const alias = owner && owner !== n ? owner : undefined;
     const role = materialRole(source.title);
     const user = !source.provenance || source.provenance === 'user';
-    const scope = scopePoints(body, role === '范围');
     const isScope =
       user &&
       (role === '范围' ||
         scopeMarker.test(body) ||
-        /不考|不会考|不计入考试|(?:excluded|not included|not on) (?:in |from )?(?:the )?(?:exam|test)/i.test(
+        /不考(?!虑)|不会考|不计入考试|(?:excluded|not included|not on) (?:in |from )?(?:the )?(?:exam|test)/i.test(
           body,
         ));
-    const slides = source.meta?.docFormat === 'pptx' || role === '讲义';
+    const slides = documentFormat(source) === 'pptx' || classes.test(source.title);
+    const scope = scopePoints(body, role === '范围', slides && isScope);
     const questions =
       slides ||
       role === '题目' ||
@@ -417,6 +441,11 @@ export function reviewInventory(input: ReviewRequest) {
           )
         : [];
     const skeleton = source.meta?.skeletonSummary ?? '';
+    // Large documents expose only scope hits in reviewExcerpt. The outline
+    // can identify a lecture, but must not contribute additional scope items.
+    if (isScope && slides && source.reviewExcerpt && skeleton && !scope.teaching.length) {
+      scope.teaching = scopePoints(skeleton.replace(/^p\.\d+ +/gm, ''), false, true).teaching;
+    }
     const summary = alias
       ? t('S' + n + ' 与 S' + alias + ' 内容相同，合并取材。', 'S' + n + ' duplicates S' + alias + '. Use it only once.')
       : questions.length
@@ -451,7 +480,14 @@ export function reviewInventory(input: ReviewRequest) {
   const latest = declared.filter((e) =>
     /(?:最新|更正|修订后|更新版|以此为准|revised|updated)/i.test(e.digest.title),
   );
-  const scopeDocs = explicit.length ? explicit : latest.length ? latest : declared;
+  // A named or updated lecture with just an exclusion cannot supersede
+  // a separate syllabus. Keep the named exclusion alongside the current scope.
+  const setsScope = (e: (typeof entries)[number]) => !e.scope.teaching.length || e.scope.included.length > 0;
+  const scopeDocs = explicit.some(setsScope)
+    ? explicit
+    : latest.some(setsScope)
+      ? [...new Set([...latest, ...explicit])]
+      : declared;
   const directions = [input.focusDirective, input.goal, input.title]
     .filter((s): s is string => !!s)
     .map((text) => ({ text, ...scopePoints(text) }));

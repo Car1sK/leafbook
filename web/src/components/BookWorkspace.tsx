@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -28,7 +28,7 @@ import { api, ApiError, type ConceptSelection } from '../lib/api';
 import { BookLanguages } from './LanguageControls';
 import { hasReviewHeading } from '../../../server/src/shared/review-sections';
 import { ConceptPicker } from './ConceptPicker';
-import { applyNodeEdit, ReaderStreams, useQuestionDraft, type AcceptQuestion, type StreamChannel } from '../lib/reader-streams';
+import { appendFrame, applyNodeEdit, connectTrunkOrLeaf, preserveStreams, ReaderStreams, useQuestionDraft, type AcceptQuestion, type StreamChannel, type TextDelta } from '../lib/reader-streams';
 import { deletionVersion } from '../../../server/src/outline-snapshot';
 import { confirmDeletion } from '../lib/confirm-deletion';
 import { t, useLanguage } from '../lib/language';
@@ -181,11 +181,13 @@ export function BookWorkspace({
   const [quizAnswersByNodeId, setQuizAnswersByNodeId] = useState<Record<string, Record<string, SavedQuizAnswer>>>({});
   const [checks, setChecks] = useState<Record<string, { turnId?: string; kind: 'quiz' | 'lesson' }>>({});
   const [streamingNodeIds, setStreamingNodeIds] = useState<Set<string>>(() => new Set());
+  const [pendingChapters, setPendingChapters] = useState<ReadonlySet<string>>(() => new Set());
   const [mapWidthPx, setMapWidthPx] = useState<number>(() => computeDefaultMapWidth(sidebarOpen));
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   const mounted = useRef(false);
   const refreshId = useRef(0);
+  const settledEdits = useRef(0);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -198,7 +200,7 @@ export function BookWorkspace({
   bookRef.current = book;
 
   const [streams] = useState(() => new ReaderStreams(setStreamingNodeIds));
-  const deltaBufferRef = useRef<Map<string, { chapterId: string; turnId?: string; text: string }>>(new Map());
+  const deltaBufferRef = useRef(new Map<string, TextDelta>());
   const deltaRafRef = useRef<number | null>(null);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -419,7 +421,7 @@ export function BookWorkspace({
 
   // Close multi-branch picker / move dialog on Escape
   useEscapeStack(Boolean(branchPicker), () => setBranchPicker(null), 20);
-  useEscapeStack(Boolean(moveNodeId), () => setMoveNodeId(null), 25);
+  const dialogRef = useEscapeStack(Boolean(moveNodeId), () => setMoveNodeId(null), 25);
 
   useEffect(() => {
     if (!branchPicker) return;
@@ -463,38 +465,16 @@ export function BookWorkspace({
     };
   }, [streams]);
 
-  // Gentle auto-follow bottom while streaming a trunk node unless user scrolled up > 80px
-  const isAnyTrunkStreaming = useMemo(
-    () => trunkChain.some((t) => streamingNodeIds.has(t.id) || t.status === 'streaming'),
-    [trunkChain, streamingNodeIds],
-  );
+  const busyNode = (node: KnowledgeNode) =>
+    streamingNodeIds.has(node.id) || node.status === 'streaming' || !!node.generationToken;
+  const isAnyTrunkStreaming = pendingChapters.has(activeChapterId) || trunkChain.some(busyNode);
 
   const flushBufferedDeltas = useCallback(() => {
     deltaRafRef.current = null;
     if (deltaBufferRef.current.size === 0) return;
-    const batch = new Map(deltaBufferRef.current);
+    const next = appendFrame(bookRef.current, deltaBufferRef.current);
     deltaBufferRef.current.clear();
-
-    const current = bookRef.current;
-    const next: Book = {
-      ...current,
-      chapters: current.chapters.map((ch) => {
-        let touched = false;
-        const nextNodes = { ...ch.nodes };
-        for (const [nodeId, entry] of batch.entries()) {
-          if (entry.chapterId !== ch.id) continue;
-          const target = nextNodes[nodeId];
-          if (target) {
-            nextNodes[nodeId] = entry.turnId
-              ? { ...target, turns: target.turns?.map(turn => turn.id === entry.turnId
-                ? { ...turn, content: turn.content + entry.text } : turn) }
-              : { ...target, content: target.content + entry.text };
-            touched = true;
-          }
-        }
-        return touched ? { ...ch, nodes: nextNodes } : ch;
-      }),
-    };
+    if (next === bookRef.current) return;
     bookRef.current = next;
     onBookChange(next);
   }, [onBookChange]);
@@ -520,6 +500,7 @@ export function BookWorkspace({
         window.cancelAnimationFrame(deltaRafRef.current);
         flushBufferedDeltas();
       }
+      if (event.type === 'done' || event.type === 'error') settledEdits.current++;
 
       const current = bookRef.current;
       const next: Book = {
@@ -555,47 +536,7 @@ export function BookWorkspace({
 
           if (event.type === 'started') {
             nextNodes[event.nodeId] = event.node;
-            if (event.turnId) return { ...ch, nodes: nextNodes };
-            const splicedChildIds = new Set(event.node.childrenIds ?? []);
-            // If server spliced a later planned part under this newly generated node (out-of-order back-fill),
-            // mirror the exact atomic reparenting in frontend state immediately (even if stream later aborts).
-            for (const splicedId of splicedChildIds) {
-              const splicedChild = nextNodes[splicedId];
-              if (splicedChild && splicedChild.parentId !== event.nodeId) {
-                nextNodes[splicedId] = { ...splicedChild, parentId: event.nodeId };
-              }
-            }
-            if (event.node.parentId && nextNodes[event.node.parentId]) {
-              const parent = nextNodes[event.node.parentId]!;
-              const cleanedParentChildren =
-                splicedChildIds.size > 0
-                  ? parent.childrenIds.filter((cid) => !splicedChildIds.has(cid))
-                  : parent.childrenIds;
-              const nextChildIds = cleanedParentChildren.includes(event.nodeId)
-                ? cleanedParentChildren
-                : event.node.outlinePartId
-                  ? [event.nodeId, ...cleanedParentChildren]
-                  : [...cleanedParentChildren, event.nodeId];
-              nextNodes[event.node.parentId] = {
-                ...parent,
-                childrenIds: nextChildIds,
-              };
-            }
-            const nextOutline =
-              event.node.outlinePartId && ch.outline
-                ? {
-                    ...ch.outline,
-                    parts: ch.outline.parts.map((p) =>
-                      p.id === event.node.outlinePartId ? { ...p, nodeId: event.nodeId } : p,
-                    ),
-                  }
-                : ch.outline;
-            return {
-              ...ch,
-              ...(nextOutline ? { outline: nextOutline } : {}),
-              ...(event.node.parentId === null ? { rootNodeId: event.nodeId, status: 'generating' as const, errorMessage: undefined } : {}),
-              nodes: nextNodes,
-            };
+            return event.turnId ? { ...ch, nodes: nextNodes } : connectTrunkOrLeaf(ch, nextNodes, event.node);
           }
 
           if ((event.type === 'done' || event.type === 'error') && event.node) {
@@ -616,6 +557,7 @@ export function BookWorkspace({
               nextNodes[event.nodeId] = {
                 ...target,
                 status: 'error',
+                generationToken: undefined,
                 errorMessage: event.message,
                 ...(event.partialContent !== undefined ? { content: event.partialContent } : {}),
               };
@@ -647,6 +589,7 @@ export function BookWorkspace({
       if (!mounted.current) return;
       const next = applyNodeEdit(bookRef.current, chapterId, node, field);
       if (next === bookRef.current) return;
+      settledEdits.current++;
       bookRef.current = next;
       onBookChange(next);
     },
@@ -659,6 +602,7 @@ export function BookWorkspace({
   const patchDeletedNodesInBook = useCallback(
     (chapterId: string, deletedIds: string[]) => {
       if (deletedIds.length === 0) return;
+      settledEdits.current++;
       const delSet = new Set(deletedIds);
       const current = bookRef.current;
       const next: Book = {
@@ -700,45 +644,45 @@ export function BookWorkspace({
   const mergeBookPreservingStreams = useCallback(
     (incoming: Book) => {
       if (!mounted.current || incoming.id !== bookRef.current.id) return;
-      const liveIds = streams.live;
-      if (liveIds.size === 0) {
-        bookRef.current = incoming;
-        onBookChange(incoming);
-        return;
-      }
-      const currentByChId = new Map(bookRef.current.chapters.map((ch) => [ch.id, ch]));
-      const merged: Book = {
-        ...incoming,
-        chapters: incoming.chapters.map((ch) => {
-          const curCh = currentByChId.get(ch.id);
-          if (!curCh) return ch;
-          let touched = false;
-          const nextNodes = { ...ch.nodes };
-          for (const liveNodeId of liveIds.keys()) {
-            const liveNode = curCh.nodes[liveNodeId];
-            if (liveNode) {
-              nextNodes[liveNodeId] = liveNode;
-              touched = true;
-            }
-          }
-          return touched ? { ...ch, nodes: nextNodes } : ch;
-        }),
-      };
+      settledEdits.current++;
+      const merged = preserveStreams(incoming, bookRef.current, streams.live);
       bookRef.current = merged;
       onBookChange(merged);
     },
     [onBookChange, streams],
   );
 
-  async function refreshBookFromDisk() {
+  async function refreshBookFromDisk(manual = false) {
     if (!mounted.current) return;
     const request = ++refreshId.current;
     try {
-      const fresh = await api.getBook(book.id);
-      if (mounted.current && request === refreshId.current && fresh.book.id === book.id) mergeBookPreservingStreams(fresh.book);
-    } catch {
-      // ignore
+      // A finished stream no longer appears in streams.live. A read begun before
+      // that commit cannot restore the just-finished answer to a stale checkpoint.
+      while (mounted.current && request === refreshId.current) {
+        const revision = settledEdits.current;
+        const fresh = await api.getBook(book.id);
+        if (revision !== settledEdits.current) continue;
+        if (request === refreshId.current) mergeBookPreservingStreams(fresh.book);
+        break;
+      }
+    } catch (error) {
+      if (manual && mounted.current && request === refreshId.current) {
+        onToast(error instanceof Error ? error.message : t('刷新失败，请重试。', 'Could not refresh. Try again.'));
+      }
     }
+  }
+
+  function streamControl(id: string, placement: 'root' | 'part' | 'leaf') {
+    const local = streamingNodeIds.has(id);
+    const Icon = local ? Square : RotateCcw;
+    return (
+      <button type="button" className={placement === 'leaf' ? 'secondary-btn' : 'link-btn'}
+        style={placement === 'leaf' ? {padding:'4px 9px',fontSize:12} : placement === 'part' ? {fontSize:12} : undefined}
+        onClick={() => local ? stopNodeStream(id) : void refreshBookFromDisk(true)}>
+        <Icon size={placement === 'root' ? 11 : 10} />{' '}
+        {!local ? t('刷新进度', 'Refresh progress') : placement === 'root' ? t('停止生成', 'Stop generating') : t('停止', 'Stop')}
+      </button>
+    );
   }
 
   // MarkdownArticle memoizes saved paragraphs across connection changes.
@@ -798,13 +742,28 @@ export function BookWorkspace({
     }
   }
 
-  function showMainline() {
-    if (reading.current.activeLeafId) {
-      setActiveLeafId(undefined);
+  // A new chapter or a continuation has no node ID during source retrieval.
+  // Reserve the chapter immediately, without blocking other chapters or side questions.
+  async function generateMainline(chapter: Chapter, send: (channel: StreamChannel) => Promise<void>, nodeId?: string, refresh = false) {
+    if (pendingChapters.has(chapter.id)) return;
+    setPendingChapters(prev => new Set(prev).add(chapter.id));
+    setActiveLeafId(undefined);
+    try {
+      await runGeneration(chapter.id, send, { nodeId, started: selectGeneratedTrunk, refresh });
+    } finally {
+      if (mounted.current) setPendingChapters(prev => {
+        const next = new Set(prev);
+        next.delete(chapter.id);
+        return next;
+      });
     }
   }
 
   function selectGeneratedTrunk(node: KnowledgeNode) {
+    // Retrieval can finish after the reader has already opened a different section.
+    const current = reading.current;
+    if (current.activeChapterId !== activeChapterId || current.activeTrunkId !== activeTrunkId ||
+        current.activeLeafId || current.askPopover !== askPopover) return;
     const parent = node.parentId;
     if (parent) setSelectedBranches(prev => ({ ...prev, [parent]: node.id }));
     setActiveTrunkId(node.id);
@@ -817,24 +776,18 @@ export function BookWorkspace({
   }
 
   function handleGenerateChapter(chapter: Chapter) {
-    showMainline();
-    return runGeneration(chapter.id, channel =>
-      api.streamGenerateChapter(book.id, chapter.id, channel),
-      { nodeId: chapter.rootNodeId, started: selectGeneratedTrunk });
+    return generateMainline(chapter, channel => api.streamGenerateChapter(book.id, chapter.id, channel), chapter.rootNodeId);
   }
 
   function handleGenerateChapterPart(chapter: Chapter, partId: string, regenerate = false) {
-    showMainline();
-    return runGeneration(chapter.id, channel =>
+    return generateMainline(chapter, channel =>
       api.streamGenerateChapterPart(book.id, chapter.id, partId, { ...channel, regenerate }),
-      { nodeId: chapter.outline?.parts.find(part => part.id === partId)?.nodeId, started: selectGeneratedTrunk, refresh: true });
+      chapter.outline?.parts.find(part => part.id === partId)?.nodeId, true);
   }
 
   function handleContinueLegacyMainline(chapter: Chapter, parentNodeId: string) {
-    showMainline();
-    return runGeneration(chapter.id, channel =>
-      api.streamContinueLegacyMainline(book.id, chapter.id, parentNodeId, channel),
-      { started: selectGeneratedTrunk, refresh: true });
+    return generateMainline(chapter, channel =>
+      api.streamContinueLegacyMainline(book.id, chapter.id, parentNodeId, channel), undefined, true);
   }
 
   async function handleAskNode(params: {
@@ -1008,8 +961,14 @@ export function BookWorkspace({
   useEffect(() => {
     if (!jumpTarget) return;
     setJump(undefined);
+    setAskPopover(null);
+    setBranchPicker(null);
+    setForkDraftParentId(null);
     const ch = bookRef.current.chapters.find((c) => c.id === jumpTarget.chapterId);
     if (!ch) return;
+    if (layoutMode === 'mindmap') {
+      onLayoutModeChange(window.innerWidth < 960 ? 'read' : 'split');
+    }
     setActiveChapterId(ch.id);
     if (jumpTarget.nodeId && ch.nodes[jumpTarget.nodeId]) {
       const targetNode = ch.nodes[jumpTarget.nodeId]!;
@@ -1020,6 +979,7 @@ export function BookWorkspace({
           const branchPatch = computeBranchesForTargetNode(ch, ownerTrunk);
           setSelectedBranches((prev) => ({ ...prev, ...branchPatch }));
           setActiveTrunkId(ownerTrunk);
+          navigate({nodeId:ownerTrunk, align:'resume'});
         }
         setActiveLeafId(targetNode.id);
       } else {
@@ -1415,47 +1375,11 @@ export function BookWorkspace({
         )}
 
         <ul className="toc-list">
-          {book.chapters.map((chapter) => {
-            const isActive = chapter.id === activeChapter?.id;
-            const leafCount = Object.values(chapter.nodes).filter((n) => getNodeRole(n) === 'leaf').length;
-            const isGenerating =
-              chapter.status === 'generating' ||
-              (chapter.rootNodeId ? streamingNodeIds.has(chapter.rootNodeId) : false);
-
-            return (
-              <li key={chapter.id}>
-                <button
-                  type="button"
-                  className={`toc-item${isActive ? ' is-active' : ''}${chapter.status === 'pending' ? ' is-pending' : ''}${chapter.archived ? ' is-archived' : ''}`}
-                  onClick={() => selectChapter(chapter)}
-                >
-                  <span className="toc-num">{String(chapter.index).padStart(2, '0')}</span>
-                  <div className="toc-body">
-                    <div className="toc-title" title={chapter.title}>{chapter.title}</div>
-                    {chapter.archived ? (
-                      <div className="toc-sub">{t('已跳过 · 点此仍可打开', 'Skipped · Open anyway')}</div>
-                    ) : isGenerating ? (
-                      <div className="toc-sub is-live">{t('正在生成…', 'Generating…')}</div>
-                    ) : chapter.status === 'ready' ? (
-                      <div className="toc-sub">
-                        <span className="toc-dot is-ready" />
-                        <span>{leafCount > 0
-                          ? t(`${leafCount} 片叶`, leafCount === 1 ? '1 side question' : `${leafCount} side questions`)
-                          : book.learningMode === 'review' ? t('已生成', 'Generated') : t('已读', 'Read')}</span>
-                      </div>
-                    ) : chapter.status === 'error' ? (
-                      <div className="toc-sub is-warn">
-                        <span className="toc-dot is-warn" />
-                        <span>{leafCount > 0
-                          ? t(`部分中断 · ${leafCount} 叶`, leafCount === 1 ? 'Interrupted · 1 side question' : `Interrupted · ${leafCount} side questions`)
-                          : t('部分中断', 'Interrupted')}</span>
-                      </div>
-                    ) : null}
-                  </div>
-                </button>
-              </li>
-            );
-          })}
+          {book.chapters.map(chapter => (
+            <ChapterItem key={chapter.id} chapter={chapter} isActive={chapter.id === activeChapter?.id}
+              isGenerating={pendingChapters.has(chapter.id) || chapter.status === 'generating' || Boolean(chapter.rootNodeId && streamingNodeIds.has(chapter.rootNodeId))}
+              mode={book.learningMode} selectChapter={selectChapter} />
+          ))}
           <QuickAddChapterItem
             bookId={book.id}
             onChapterAdded={(updated, newChapter) => {
@@ -1508,7 +1432,7 @@ export function BookWorkspace({
             bodyScrollRef={leafScrollRef}
             chapter={activeChapter}
             leafNode={activeLeafNode}
-            isStreaming={streamingNodeIds.has(activeLeafNode.id) || activeLeafNode.status === 'streaming'}
+            isStreaming={busyNode(activeLeafNode)}
             quizContext={answerContext(activeChapter, activeLeafNode)}
             onClose={() => setActiveLeafId(undefined)}
             onSelectLeaf={openLeaf}
@@ -1523,7 +1447,7 @@ export function BookWorkspace({
                 : handleDiscuss(activeLeafNode.id, { question }, accept)
             )}
             onPick={handlePickVersion}
-            onStopStream={stopNodeStream}
+            streamControl={streamControl(activeLeafNode.id, 'leaf')}
             onRetryLeaf={(id, action) => void handleRetryNode(id, action)}
             onRenameLeaf={(id, title) => void handleRenameNode(id, title)}
             onDeleteLeaf={(id) => void handleDeleteNode(id)}
@@ -1554,9 +1478,10 @@ export function BookWorkspace({
                 type="button"
                 className="primary-btn"
                 style={{ padding: '10px 22px', marginTop: 22 }}
+                disabled={isAnyTrunkStreaming}
                 onClick={() => void handleGenerateChapter(activeChapter)}
               >
-                <Sparkles size={15} /> {t('开始本章', 'Start chapter')}
+                <Sparkles size={15} /> {isAnyTrunkStreaming ? t('正在生成…', 'Generating…') : t('开始本章', 'Start chapter')}
               </button>
               {supplementButton}
             </div>
@@ -1579,7 +1504,7 @@ export function BookWorkspace({
                   ? (trunkNode.status === 'error' ? item.pendingSyllabusNextPart : undefined)
                     ?? syllabusProgress.nextUngeneratedPart ?? syllabusProgress.interruptedPart
                   : item.pendingSyllabusNextPart;
-                const isStreaming = streamingNodeIds.has(trunkNode.id) || trunkNode.status === 'streaming';
+                const isStreaming = busyNode(trunkNode);
                 const directLeaves = directLeavesByTrunkId.get(trunkNode.id) ?? EMPTY_NODES;
                 const totalClusterLeaves = countClusterLeaves(activeChapter, trunkNode.id);
                 const isJumped = jump?.nodeId === trunkNode.id;
@@ -1617,13 +1542,7 @@ export function BookWorkspace({
                         <div className="chapter-hero-actions">
                           <VersionPicker nodeId={trunkNode.id} answer={trunkNode} onPick={handlePickVersion} disabled={isStreaming} />
                           {isStreaming ? (
-                            <button
-                              type="button"
-                              className="link-btn"
-                              onClick={() => stopNodeStream(trunkNode.id)}
-                            >
-                              <Square size={11} /> {t('停止生成', 'Stop generating')}
-                            </button>
+                            streamControl(trunkNode.id, 'root')
                           ) : (
                             <>
                               {supplementButton}
@@ -1689,7 +1608,7 @@ export function BookWorkspace({
                                   const partReady = linkedNode?.status === 'ready';
                                   const partStreaming =
                                     Boolean(linkedNode) &&
-                                    (streamingNodeIds.has(linkedNode!.id) || linkedNode!.status === 'streaming');
+                                    busyNode(linkedNode!);
                                   const isCurrent = Boolean(linkedNode && activeTrunkId === linkedNode.id);
                                   return (
                                     <li key={part.id} className={`chapter-roadmap__item${isCurrent ? ' is-current' : ''}`}>
@@ -1754,14 +1673,7 @@ export function BookWorkspace({
                         <div className="trunk-turn-head__actions">
                           <VersionPicker nodeId={trunkNode.id} answer={trunkNode} onPick={handlePickVersion} disabled={isStreaming} />
                           {isStreaming ? (
-                            <button
-                              type="button"
-                              className="link-btn"
-                              style={{ fontSize: 12 }}
-                              onClick={() => stopNodeStream(trunkNode.id)}
-                            >
-                              <Square size={10} /> {t('停止', 'Stop')}
-                            </button>
+                            streamControl(trunkNode.id, 'part')
                           ) : (
                             <>
                               <button
@@ -2465,7 +2377,7 @@ export function BookWorkspace({
 
         return (
           <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setMoveNodeId(null); }}>
-            <div className="modal-card move-node-modal" role="dialog" aria-modal="true" aria-label={t('移动节点到其他位置', 'Move node')}>
+            <div className="modal-card move-node-modal" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('移动节点到其他位置', 'Move node')}>
               <div className="modal-card__head">
                 <h2>{t('移动到其他枝干下', 'Move to another branch')}</h2>
                 <button type="button" className="icon-btn" onClick={() => setMoveNodeId(null)} aria-label={t('关闭', 'Close')}>
@@ -2547,3 +2459,48 @@ export function BookWorkspace({
     </div>
   );
 }
+
+const ChapterItem = memo(function ChapterItem({ chapter, isActive, isGenerating, mode, selectChapter }: {
+  chapter: Chapter;
+  isActive: boolean;
+  isGenerating: boolean;
+  mode?: LearningMode;
+  selectChapter: (chapter: Chapter) => void;
+}) {
+  useLanguage();
+  const leafCount = Object.values(chapter.nodes).filter((n) => getNodeRole(n) === 'leaf').length;
+
+  return (
+    <li>
+      <button
+        type="button"
+        className={`toc-item${isActive ? ' is-active' : ''}${chapter.status === 'pending' ? ' is-pending' : ''}${chapter.archived ? ' is-archived' : ''}`}
+        onClick={() => selectChapter(chapter)}
+      >
+        <span className="toc-num">{String(chapter.index).padStart(2, '0')}</span>
+        <div className="toc-body">
+          <div className="toc-title" title={chapter.title}>{chapter.title}</div>
+          {chapter.archived ? (
+            <div className="toc-sub">{t('已跳过 · 点此仍可打开', 'Skipped · Open anyway')}</div>
+          ) : isGenerating ? (
+            <div className="toc-sub is-live">{t('正在生成…', 'Generating…')}</div>
+          ) : chapter.status === 'ready' ? (
+            <div className="toc-sub">
+              <span className="toc-dot is-ready" />
+              <span>{leafCount > 0
+                ? t(`${leafCount} 片叶`, leafCount === 1 ? '1 side question' : `${leafCount} side questions`)
+                : mode === 'review' ? t('已生成', 'Generated') : t('已读', 'Read')}</span>
+            </div>
+          ) : chapter.status === 'error' ? (
+            <div className="toc-sub is-warn">
+              <span className="toc-dot is-warn" />
+              <span>{leafCount > 0
+                ? t(`部分中断 · ${leafCount} 叶`, leafCount === 1 ? 'Interrupted · 1 side question' : `Interrupted · ${leafCount} side questions`)
+                : t('部分中断', 'Interrupted')}</span>
+            </div>
+          ) : null}
+        </div>
+      </button>
+    </li>
+  );
+});

@@ -218,6 +218,12 @@
   padding-top: 2px;
   border-bottom: 1px solid var(--border-hairline);
 }
+.companion-toolbar > :is([role="alert"], [role="status"]) {
+  flex-basis: 100%;
+  max-height: 25vh;
+  overflow: auto;
+  padding-bottom: 6px;
+}
 .companion-modes {
   display: flex;
   gap: 16px;

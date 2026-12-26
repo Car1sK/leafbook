@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatGPTClient } from '../src/ai/account.js';
 import type { CredentialEncryption } from '../src/shared/account.js';
 import { AIProviderManager } from '../src/ai/provider.js';
@@ -172,6 +172,30 @@ async function startTestServer(fetchImpl: typeof fetch, discoverSourcesImpl?: Cr
 }
 
 describe('Study Book Server API & concurrency invariants', () => {
+  it('复习数字、导出和画像独立完成旧库初始化，不再为此重复加载全书架', async () => {
+    const env = await startTestServer(async () => { throw Error('offline'); });
+    try {
+      const legacy = join(env.dataDir, 'books');
+      await mkdir(legacy, { recursive: true });
+      const now = new Date().toISOString();
+      const book = {id:'book_imported',title:'原书',overview:'内容',chapters:[],createdAt:now,updatedAt:now};
+      await writeFile(join(legacy, book.id + '.json'), JSON.stringify(book));
+      const list = vi.spyOn(env.bookStore, 'listBooks');
+      const cards = vi.spyOn(env.bookStore.reviewEngine, 'getDueSummary');
+      const counts = await fetch(env.baseUrl + '/api/review/due?countsOnly=1');
+      expect(await counts.json()).toEqual({dueToday:0,totalDue:0,completedToday:0,deferredCount:0,totalCards:0,dailyCap:10});
+      expect(cards).not.toHaveBeenCalled();
+      expect(env.bookStore.database.prepare('SELECT title FROM books WHERE id=?').get(book.id)).toMatchObject({title:'原书'});
+      for (const url of ['/api/review/due', '/api/review/export-anki.tsv', '/api/profile/learner']) {
+        const result = await fetch(env.baseUrl + url);
+        expect(result.status).toBe(200);
+        await result.text();
+      }
+      expect(list).not.toHaveBeenCalled();
+    } finally {
+      await env.close();
+    }
+  });
   it('生成只读本书，旁支可单次点选短概念，不携带书名、划词、问答和错题，也不能沿用过期选择', async () => {
     const sent: string[] = [];
     const env = await startTestServer(async (_url, init) => {
@@ -2040,6 +2064,9 @@ describe('Study Book Server API & concurrency invariants', () => {
       expect(dueJson.cards).toHaveLength(8);
       expect(dueJson.deferredCount).toBe(4);
       expect(dueJson.completedToday).toBe(0);
+      expect(await (await fetch(env.baseUrl + '/api/review/due?cap=8&countsOnly=1')).json()).toEqual({
+        dueToday:8, totalDue:12, totalCards:12, deferredCount:4, completedToday:0, dailyCap:8,
+      });
 
       // Rate first card Good (3) -> schedules forward & increments completedToday
       const firstCardId = dueJson.cards[0]!.id;
@@ -2059,6 +2086,9 @@ describe('Study Book Server API & concurrency invariants', () => {
       };
       expect(dueAfter.completedToday).toBe(1);
       expect(dueAfter.cards).toHaveLength(7); // remaining daily cap = 8 - 1
+      expect(await (await fetch(env.baseUrl + '/api/review/due?cap=8&countsOnly=1')).json()).toMatchObject({
+        dueToday:dueAfter.cards.length, completedToday:1, deferredCount:4,
+      });
 
       // 5. Anki TSV export contains BOM, headers, and escaped quiz content
       const tsvRes = await fetch(`${env.baseUrl}/api/review/export-anki.tsv`);

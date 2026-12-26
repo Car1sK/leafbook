@@ -122,17 +122,55 @@ function collectPlainText(children: React.ReactNode): string {
 interface MarkdownChunkProps {
   content: string;
   deferCodeHighlight?: boolean;
-  deferQuiz?: boolean;
   quoteGroups: QuoteMatchGroup[];
   citationByTag: Map<string, NodeCitation>;
-  quizContext?: QuizPersistenceContext;
-  nodeById: Map<string, KnowledgeNode>;
   onTermClick: (anchor: AnchorQuote, rect: DOMRect) => void;
-  onHighlightClick: (nodes: KnowledgeNode[], rect: DOMRect) => void;
+  onHighlightClick: (ids: string[], rect: DOMRect) => void;
   onCitationClick?: (citation: NodeCitation) => void;
 }
 
 const REHYPE_PLUGINS: [typeof rehypeKatex, typeof mathOptions][] = [[rehypeKatex, mathOptions]];
+
+// 每帧都可能收到新的作答上下文。只有小测和图片需要读取它，正文无需重新解析。
+type AnswerProps = Pick<MarkdownArticleProps, 'quizContext' | 'isStreaming'>;
+const AnswerContext = React.createContext<AnswerProps>({});
+
+function useAnswerContext(quiz: QuizPersistenceContext | undefined, isStreaming: boolean) {
+  // 切换回答时单独保留旧回调，避免尚在保存的作答回写到新节点。
+  const latest = useMemo(() => ({ current: quiz }), [
+    quiz?.bookId, quiz?.chapterId, quiz?.nodeId, quiz?.turnId, quiz?.version,
+  ]);
+  React.useLayoutEffect(() => { latest.current = quiz; }, [latest, quiz]);
+
+  return useMemo<AnswerProps>(() => ({
+    isStreaming,
+    quizContext: quiz && {
+      ...quiz,
+      onSaved: (...args) => latest.current?.onSaved?.(...args),
+      onEdit: quiz.onEdit && (async edit => latest.current?.onEdit?.(edit)),
+      requireModel: action => latest.current?.requireModel?.(action) ?? true,
+    },
+  }), [
+    latest, isStreaming, quiz?.nodeTitle, quiz?.savedAnswers, quiz?.quality, quiz?.checking,
+    quiz?.busy, quiz?.allowCheck, quiz?.ready, quiz?.reviewPaused, !!quiz?.onEdit,
+  ]);
+}
+
+function ArticleQuiz({ rawJson, defer }: { rawJson: string; defer: boolean }) {
+  const { quizContext, isStreaming } = React.useContext(AnswerContext);
+  return <QuizCard rawJson={rawJson} deferRender={defer || isStreaming} quizContext={quizContext} />;
+}
+
+function ArticleImage({ src, alt = '' }: React.ImgHTMLAttributes<HTMLImageElement>) {
+  const { quizContext: ctx } = React.useContext(AnswerContext);
+  const address = typeof src === 'string' && src.startsWith('//') ? 'https:' + src : src;
+  if (typeof address !== 'string' || !/^https?:\/\//i.test(address) || !URL.canParse(address)) return alt || t('图片', 'Image');
+  const url = new URL(address);
+  if (url.username || url.password) return alt || t('图片', 'Image');
+  // 同一段落可被流式更新或切换到另一版回答，授权只属于当前图片实例。
+  const key = JSON.stringify([ctx?.bookId, ctx?.chapterId, ctx?.nodeId, ctx?.turnId, ctx?.version, url.href, alt]);
+  return <ExternalImage key={key} url={url} alt={alt} />;
+}
 
 function ExternalImage({ url, alt }: { url: URL; alt: string }) {
   const [state, setState] = useState<'idle' | 'allowed' | 'failed'>('idle');
@@ -158,36 +196,19 @@ function ExternalImage({ url, alt }: { url: URL; alt: string }) {
 const MarkdownChunk = memo(function MarkdownChunk({
   content,
   deferCodeHighlight = false,
-  deferQuiz = false,
   quoteGroups,
   citationByTag,
-  quizContext,
-  nodeById,
   onTermClick,
   onHighlightClick,
   onCitationClick,
 }: MarkdownChunkProps) {
   const language = useLanguage();
-  const latestRef = useRef({
-    deferCodeHighlight, deferQuiz, contentLength: content.length,
-    quoteGroups,
-    citationByTag,
-    quizContext,
-    nodeById,
-    onTermClick,
-    onHighlightClick,
-    onCitationClick,
-  });
-  latestRef.current = {
-    deferCodeHighlight, deferQuiz, contentLength: content.length,
-    quoteGroups,
-    citationByTag,
-    quizContext,
-    nodeById,
-    onTermClick,
-    onHighlightClick,
-    onCitationClick,
+  const latest = {
+    deferCodeHighlight, contentLength: content.length, quoteGroups, citationByTag,
+    onTermClick, onHighlightClick, onCitationClick,
   };
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
 
   const remarkPlugins = useMemo(
     () => [remarkGfm, remarkMath, createRemarkStudyPlugin(quoteGroups, citationByTag)],
@@ -198,16 +219,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
   // reconciles DOM nodes in place instead of unmounting/remounting paragraphs & Shiki CodeBlocks.
   const components = useMemo(
     () => ({
-      img: ({ src, alt = '' }: React.ImgHTMLAttributes<HTMLImageElement>) => {
-        const address = typeof src === 'string' && src.startsWith('//') ? 'https:' + src : src;
-        if (typeof address !== 'string' || !/^https?:\/\//i.test(address) || !URL.canParse(address)) return alt || t('图片', 'Image');
-        const url = new URL(address);
-        if (url.username || url.password) return alt || t('图片', 'Image');
-        // 同一段落可被流式更新或切换到另一版回答，授权只属于当前图片实例。
-        const ctx = latestRef.current.quizContext;
-        const key = JSON.stringify([ctx?.bookId, ctx?.chapterId, ctx?.nodeId, ctx?.turnId, ctx?.version, url.href, alt]);
-        return <ExternalImage key={key} url={url} alt={alt} />;
-      },
+      img: ArticleImage,
 
       button: ({ node: _node, children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { node?: unknown }) => {
         const tags = (props as Record<string, unknown>)['data-citation-tags'];
@@ -257,62 +269,44 @@ const MarkdownChunk = memo(function MarkdownChunk({
       mark: ({ node: _node, children, ...props }: React.HTMLAttributes<HTMLElement> & { node?: unknown }) => {
         const rawIds = (props as Record<string, unknown>)['data-highlight-ids'];
         if (typeof rawIds === 'string' && rawIds) {
-          const matchedNodes = rawIds
-            .split(',')
-            .map((id) => latestRef.current.nodeById.get(id))
-            .filter((n): n is KnowledgeNode => Boolean(n));
-          if (matchedNodes.length > 0) {
-            return (
-              <mark
-                {...props}
-                title={t(`查看由此展开的 ${matchedNodes.length} 片概念叶`, `View ${matchedNodes.length === 1 ? '1 side question' : `${matchedNodes.length} side questions`} from this passage`)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  latestRef.current.onHighlightClick(matchedNodes, e.currentTarget.getBoundingClientRect());
-                }}
-              >
-                {children}
-              </mark>
-            );
-          }
+          const ids = rawIds.split(',');
+          return (
+            <mark
+              {...props}
+              title={t(`查看由此展开的 ${ids.length} 片概念叶`, `View ${ids.length === 1 ? '1 side question' : `${ids.length} side questions`} from this passage`)}
+              onClick={(e) => {
+                e.stopPropagation();
+                latestRef.current.onHighlightClick(ids, e.currentTarget.getBoundingClientRect());
+              }}
+            >
+              {children}
+            </mark>
+          );
         }
         return <mark {...props}>{children}</mark>;
       },
 
       p: ({ node: _node, children, ...props }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) => {
         const plain = collectPlainText(children);
-        const { quoteGroups: curGroups, nodeById: curNodeById } = latestRef.current;
-        const paraBranches: KnowledgeNode[] = [];
-        const seen = new Set<string>();
-        if (plain && curGroups.length > 0) {
-          for (const g of curGroups) {
-            if (plain.includes(g.quote)) {
-              for (const id of g.nodeIds) {
-                if (!seen.has(id)) {
-                  const found = curNodeById.get(id);
-                  if (found) {
-                    seen.add(id);
-                    paraBranches.push(found);
-                  }
-                }
-              }
-            }
-          }
+        const ids = new Set<string>();
+        for (const group of latestRef.current.quoteGroups) {
+          if (!plain.includes(group.quote)) continue;
+          for (const id of group.nodeIds) ids.add(id);
         }
         return (
           <p {...props}>
             {children}
-            {paraBranches.length > 0 && (
+            {ids.size > 0 && (
               <button
                 type="button"
                 className="margin-note-btn"
-                title={t(`本段关联 ${paraBranches.length} 片概念叶`, `${paraBranches.length === 1 ? '1 side question' : `${paraBranches.length} side questions`} linked to this paragraph`)}
+                title={t(`本段关联 ${ids.size} 片概念叶`, `${ids.size === 1 ? '1 side question' : `${ids.size} side questions`} linked to this paragraph`)}
                 onClick={(e) => {
                   e.stopPropagation();
-                  latestRef.current.onHighlightClick(paraBranches, e.currentTarget.getBoundingClientRect());
+                  latestRef.current.onHighlightClick([...ids], e.currentTarget.getBoundingClientRect());
                 }}
               >
-                {paraBranches.length}
+                {ids.size}
               </button>
             )}
           </p>
@@ -345,7 +339,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
             return <MermaidCard codeText={rawCode} deferRender={defer} />;
           }
           if (lang === 'quiz') {
-            return <QuizCard rawJson={rawCode} deferRender={defer || latestRef.current.deferQuiz} quizContext={latestRef.current.quizContext} />;
+            return <ArticleQuiz rawJson={rawCode} defer={defer} />;
           }
           if (lang === 'reveal' || lang === 'think') {
             return <RevealCard rawText={rawCode} deferRender={defer} />;
@@ -388,29 +382,26 @@ export const MarkdownArticle = memo(
     onTextSelect,
     onCitationClick,
   }: MarkdownArticleProps) {
-    const language = useLanguage();
-    const containerRef = useRef<HTMLDivElement>(null);
-    const callbacksRef = useRef({ onTermClick, onHighlightClick, onTextSelect, onCitationClick });
-    callbacksRef.current = { onTermClick, onHighlightClick, onTextSelect, onCitationClick };
+    const answer = useAnswerContext(quizContext, isStreaming);
+    const nodeById = useMemo(() => new Map(childNodes.map((n) => [n.id, n])), [childNodes]);
+    const callbacks = { onTermClick, onHighlightClick, onTextSelect, onCitationClick, nodeById };
+    const callbacksRef = useRef(callbacks);
+    React.useLayoutEffect(() => { callbacksRef.current = callbacks; });
 
-    const stableTermClick = useMemo(
-      () => (anchor: AnchorQuote, rect: DOMRect) => callbacksRef.current.onTermClick(anchor, rect),
-      [],
-    );
-    const stableHighlightClick = useMemo(
-      () => (nodes: KnowledgeNode[], rect: DOMRect) => callbacksRef.current.onHighlightClick(nodes, rect),
-      [],
-    );
-    const stableCitationClick = useMemo(
-      () => (citation: NodeCitation) => callbacksRef.current.onCitationClick?.(citation),
-      [],
-    );
+    const handlers = useMemo(() => ({
+      onTermClick: (anchor: AnchorQuote, rect: DOMRect) => callbacksRef.current.onTermClick(anchor, rect),
+      onTextSelect: (anchor: AnchorQuote, rect: DOMRect) => callbacksRef.current.onTextSelect(anchor, rect),
+      onHighlightClick: (ids: string[], rect: DOMRect) => {
+        // 划线只依赖原文和节点 ID，点开时再取最新的标题和正文。
+        const { nodeById, onHighlightClick } = callbacksRef.current;
+        const nodes = ids.map(id => nodeById.get(id)).filter(node => node !== undefined);
+        if (nodes.length) onHighlightClick(nodes, rect);
+      },
+      onCitationClick: (citation: NodeCitation) => callbacksRef.current.onCitationClick?.(citation),
+    }), []);
 
-    const citationByTag = useMemo(() => new Map(citations?.map(c => [c.tag, c])), [citations]);
-    const footerGroups = useMemo(
-      () => isStreaming || !citationByTag.size ? [] : footerCitationGroups(markdown, citationByTag),
-      [isStreaming, markdown, citationByTag, language],
-    );
+    const sources = citations?.length ? citations : undefined;
+    const citationByTag = useMemo(() => new Map(sources?.map(c => [c.tag, c])), [sources]);
 
     const prevQuoteGroupsRef = useRef<QuoteMatchGroup[]>([]);
     const quoteGroups = useMemo(() => {
@@ -431,7 +422,42 @@ export const MarkdownArticle = memo(
       return next;
     }, [childNodes]);
 
-    const nodeById = useMemo(() => new Map(childNodes.map((n) => [n.id, n])), [childNodes]);
+    return (
+      <ArticleBody
+        markdown={markdown}
+        flashQuote={flashQuote}
+        answer={answer}
+        quoteGroups={quoteGroups}
+        citationByTag={citationByTag}
+        onTermClick={handlers.onTermClick}
+        onTextSelect={handlers.onTextSelect}
+        onHighlightClick={handlers.onHighlightClick}
+        onCitationClick={onCitationClick && handlers.onCitationClick}
+      />
+    );
+  },
+);
+
+interface ArticleBodyProps extends Omit<MarkdownChunkProps, 'content' | 'deferCodeHighlight'> {
+  markdown: string;
+  flashQuote?: string;
+  answer: AnswerProps;
+  onTextSelect: MarkdownArticleProps['onTextSelect'];
+}
+
+// 另一节生成或输入框变化时，连已完成章节的段落列表和引用页脚也一起复用。
+const ArticleBody = memo(
+  function ArticleBody({
+    markdown, flashQuote, answer, quoteGroups, citationByTag,
+    onTermClick, onTextSelect, onHighlightClick, onCitationClick,
+  }: ArticleBodyProps) {
+    const language = useLanguage();
+    const containerRef = useRef<HTMLDivElement>(null);
+    const { quizContext, isStreaming = false } = answer;
+    const footerGroups = useMemo(
+      () => isStreaming || !citationByTag.size ? [] : footerCitationGroups(markdown, citationByTag),
+      [isStreaming, markdown, citationByTag, language],
+    );
 
     const { blocks, tailHasOpenFence } = useMemo(() => {
       let fence: CodeFence | undefined;
@@ -479,7 +505,7 @@ export const MarkdownArticle = memo(
       const prefix = pos >= 0 ? blockText.slice(Math.max(0, pos - 48), pos) : '';
       const suffix = pos >= 0 ? blockText.slice(pos + text.length, pos + text.length + 48) : '';
 
-      callbacksRef.current.onTextSelect({ quote: text, prefix, suffix }, range.getBoundingClientRect());
+      onTextSelect({ quote: text, prefix, suffix }, range.getBoundingClientRect());
     }
 
     return (
@@ -494,26 +520,22 @@ export const MarkdownArticle = memo(
         onMouseUpCapture={event => { if (event.button === 0) askSelection(); }}
         onKeyUp={event => { if (event.key === 'Shift') askSelection(); }}
       >
-        {blocks.map((block, idx) => {
-          const isLast = idx === blocks.length - 1;
-          return (
+        <AnswerContext.Provider value={answer}>
+          {blocks.map((block, idx) => (
             <MarkdownChunk
               key={idx}
               content={block}
-              deferCodeHighlight={isLast && tailHasOpenFence}
-              deferQuiz={isStreaming}
+              deferCodeHighlight={idx === blocks.length - 1 && tailHasOpenFence}
               quoteGroups={quoteGroups}
               citationByTag={citationByTag}
-              quizContext={quizContext}
-              nodeById={nodeById}
-              onTermClick={stableTermClick}
-              onHighlightClick={stableHighlightClick}
-              onCitationClick={stableCitationClick}
+              onTermClick={onTermClick}
+              onHighlightClick={onHighlightClick}
+              onCitationClick={onCitationClick}
             />
-          );
-        })}
+          ))}
+        </AnswerContext.Provider>
 
-        {quizContext && <LessonChecks key={JSON.stringify([quizContext.chapterId, quizContext.nodeId, quizContext.turnId, quizContext.version, isStreaming])}
+        {quizContext && <LessonChecks key={JSON.stringify([quizContext.bookId, quizContext.chapterId, quizContext.nodeId, quizContext.turnId, quizContext.version, isStreaming])}
           context={quizContext} streaming={isStreaming} />}
         {footerGroups.length > 0 && onCitationClick && (
           <div className="citation-footer" aria-label={t('本节参考溯源', 'Sources for this section')}>
@@ -533,22 +555,4 @@ export const MarkdownArticle = memo(
       </div>
     );
   },
-  (prev, next) =>
-    prev.markdown === next.markdown &&
-    prev.isStreaming === next.isStreaming &&
-    prev.flashQuote === next.flashQuote &&
-    prev.childNodes === next.childNodes &&
-    prev.citations === next.citations &&
-    prev.quizContext?.bookId === next.quizContext?.bookId &&
-    prev.quizContext?.nodeId === next.quizContext?.nodeId &&
-    prev.quizContext?.chapterId === next.quizContext?.chapterId &&
-    prev.quizContext?.quality === next.quizContext?.quality &&
-    prev.quizContext?.turnId === next.quizContext?.turnId &&
-    prev.quizContext?.version === next.quizContext?.version &&
-    prev.quizContext?.allowCheck === next.quizContext?.allowCheck &&
-    prev.quizContext?.busy === next.quizContext?.busy &&
-    prev.quizContext?.checking === next.quizContext?.checking &&
-    prev.quizContext?.ready === next.quizContext?.ready &&
-    prev.quizContext?.reviewPaused === next.quizContext?.reviewPaused &&
-    prev.quizContext?.savedAnswers === next.quizContext?.savedAnswers,
 );

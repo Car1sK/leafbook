@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { spreadIndexes } from '../ai/source-chunks.js';
 import { compactTerms, searchTerms } from '../shared/search-terms.js';
 
 /**
@@ -19,13 +20,28 @@ export function buildFtsIndexText(raw: string): string {
  * on punctuation, quotes, operators, or mixed CJK + English identifiers).
  */
 export function buildFtsMatchQuery(rawQuery: string, operator: 'AND' | 'OR' = 'OR'): string | null {
+  const limit = 16;
   const terms = new Set<string>();
+  const keep = new Set<string>();
   for (const term of searchTerms(rawQuery, operator)) {
+    // Preserve identifiers and whole words from the original prefix. Only
+    // redistribute an OR query when Han pairs take more than half its slots.
+    if (terms.size < limit && !/^\p{Script=Han}{2}$/u.test(term)) keep.add(term);
     terms.add(term);
-    if (terms.size === 16) break;
+    if (terms.size === limit && (operator === 'AND' || keep.size >= limit / 2)) break;
   }
   if (!terms.size) return null;
-  const escaped = [...terms].map((t) => `"${t.replace(/"/g, '""')}"`);
+  let selected = [...terms];
+  if (selected.length > limit) {
+    const edge = limit / 4;
+    for (const term of [...selected.slice(0, edge), ...selected.slice(-edge)]) keep.add(term);
+    for (const index of spreadIndexes(selected.length, limit)) {
+      keep.add(selected[index]!);
+      if (keep.size === limit) break;
+    }
+    selected = selected.filter((term) => keep.has(term));
+  }
+  const escaped = selected.map((t) => `"${t.replace(/"/g, '""')}"`);
   return escaped.join(` ${operator} `);
 }
 

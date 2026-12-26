@@ -6,7 +6,7 @@ LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sen
 
 [**Start**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
 
-**LeafBook 0.6.0** supports English and Simplified Chinese, including the built-in offline sample. [Choose your languages](docs/guide.en.md#choose-your-languages).
+**LeafBook 0.6.1** supports English and Simplified Chinese, including the built-in offline sample. [Choose your languages](docs/guide.en.md#choose-your-languages).
 
 ![A reader asks why the lesson skips both 4s, then selects 9 in the answer to ask a follow-up. Both questions stay in the tree when the reader returns to the same line.](docs/media/side-question.en.gif)
 

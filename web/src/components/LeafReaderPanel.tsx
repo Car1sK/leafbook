@@ -11,7 +11,6 @@ import {
   MessageSquareText,
   Pencil,
   RotateCcw,
-  Square,
   Trash2,
 } from 'lucide-react';
 import {
@@ -43,7 +42,7 @@ interface LeafReaderPanelProps {
   onSubmitQuestion: (question: string, branch?: BranchStyle) => void;
   onPick: PickVersion;
   discussion: React.ReactNode;
-  onStopStream: (nodeId: string) => void;
+  streamControl: React.ReactNode;
   onRetryLeaf: (nodeId: string, action?: 'retry' | 'resume' | 'regenerate') => void;
   onRenameLeaf: (nodeId: string, title: string) => void;
   onDeleteLeaf: (nodeId: string) => void;
@@ -73,7 +72,7 @@ export function LeafReaderPanel({
   onSubmitQuestion,
   onPick,
   discussion,
-  onStopStream,
+  streamControl,
   onRetryLeaf,
   onRenameLeaf,
   onDeleteLeaf,
@@ -206,14 +205,7 @@ export function LeafReaderPanel({
           <div className="leaf-panel__actions">
             <VersionPicker nodeId={leafNode.id} answer={leafNode} onPick={onPick} disabled={isStreaming}/>
             {isStreaming ? (
-              <button
-                type="button"
-                className="secondary-btn"
-                style={{ padding: '4px 9px', fontSize: 12 }}
-                onClick={() => onStopStream(leafNode.id)}
-              >
-                <Square size={10} /> {t('停止', 'Stop')}
-              </button>
+              streamControl
             ) : (
               <>
                 <button

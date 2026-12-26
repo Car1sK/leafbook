@@ -103,6 +103,63 @@ it('单段重生成不重写无关节点，调纲不重建搜索，移除节点�
   expect(log().filter(r => r.verb === 'd')).toEqual([{ verb: 'd', nid: 'child' }]);
 });
 
+it('正文与追问的检查点只保存能核对的引用，重启后正文、出处和搜索结果一致', async () => {
+  const book = await sample();
+  const now = book.updatedAt;
+  const [main, follow] = book.chapters;
+  const source = await store.addBookSource(book.id, {kind:'file',title:'案例',content:'<!-- page:2 -->\n原文'});
+  const cite = {tag:'S1:p2', sourceIndex:1, sourceId:source.source.id, sourceKind:'file' as const, sourceTitle:'案例', pageNum:2, snippet:'原文'};
+  for (const chapter of [main!, follow!]) {
+    const discussion = chapter.id === follow!.id;
+    await store.prepareGeneration(book.id, chapter.id, current => {
+      current.rootNodeId = 'n';
+      current.nodes.n = {id:'n',title:'阅读',parentId:null,kind:'lecture',childrenIds:[],createdAt:now,updatedAt:now,
+        content:discussion ? '原稿' : '',status:discussion ? 'ready' : 'streaming',generationToken:'job',
+        turns:discussion ? [{id:'turn',question:'为什么',content:'',status:'streaming',createdAt:now,updatedAt:now}] : undefined};
+    });
+    const turn = discussion ? 'turn' : undefined;
+    expect(await store.checkpointStreamingNode(book.id,chapter.id,'n','job','片段 [S1:p2] [S1:p900]',turn,[cite])).toBe(true);
+    expect(await store.checkpointStreamingNode(book.id,chapter.id,'n','stale','过时',turn,[])).toBe(false);
+  }
+  store.close();
+  store = new BookStore(directory);
+  const restored = (await store.getBook(book.id))!.chapters;
+  for (const answer of [restored[0]!.nodes.n!,restored[1]!.nodes.n!.turns![0]!]) {
+    expect(answer.content.trim()).toBe('片段 [S1:p2]');
+    expect(answer.citations).toEqual([cite]);
+  }
+  expect(restored[1]!.nodes.n!.content).toBe('原稿');
+  expect(await store.searchNodes('片段')).toHaveLength(2);
+});
+
+it('重启修正中断正文的全文检索，兼顾已由旧版恢复的内容，不重复命中、不动重写原稿', async () => {
+  const book = await sample();
+  const [live, previous, original] = book.chapters.map(c => c.id);
+  await store.mutateBook(book.id, b => {
+    for (const chapter of b.chapters) {
+      chapter.rootNodeId = 'main';
+      const rewriting = chapter.id === original;
+      chapter.nodes.main = { id:'main', parentId:null, childrenIds:[], kind:'lecture', title:chapter.title,
+        content:rewriting ? 'originalmarker' : 'stalemarker', status:rewriting ? 'ready' : 'streaming',
+        generationToken:'job', createdAt:book.updatedAt, updatedAt:book.updatedAt };
+    }
+  });
+  await store.checkpointStreamingNode(book.id, live!, 'main', 'job', 'savedmarker');
+  await store.checkpointStreamingNode(book.id, previous!, 'main', 'job', 'legacymarker');
+  // Simulate a previous release that already marked this checkpoint as interrupted.
+  store.database.prepare("UPDATE nodes SET status='error', generation_token=NULL WHERE chapter_id=?").run(previous!);
+  store.database.exec("DELETE FROM schema_meta WHERE key='checkpoint_search_v1'");
+  for (let i = 0; i < 2; i++) {
+    store.close();
+    store = new BookStore(directory);
+    for (const [term,id] of [['savedmarker',live],['legacymarker',previous],['originalmarker',original]]) {
+      expect((await store.searchNodes(term!)).map(hit => hit.chapterId)).toEqual([id]);
+    }
+    expect(await store.searchNodes('stalemarker')).toEqual([]);
+    expect((await store.getBook(book.id))!.chapters[2]!.nodes.main).toMatchObject({status:'ready',content:'originalmarker'});
+  }
+});
+
 it('重试之后任意顺序抵达的旧进度都不会盖掉新稿，保存重开仍成立', async () => {
   const updates = ['old-1', 'new-1', 'old-2', 'new-2', 'old-3'] as const;
   const cases: { book: Awaited<ReturnType<typeof sample>>; expected: string; order: string[] }[] = [];

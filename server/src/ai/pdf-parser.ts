@@ -158,20 +158,22 @@ function formatLines(pages: Line[][], sizes: PageSize[], bookmarks: string[]): s
 }
 
 export function markPdfReferences(pages: string[]): { content: string; referencesExcludedCount: number } {
-  const total = pages.reduce((sum, p) => sum + p.length + 1, 0);
+  const text = pages.join('\n');
+  const total = text.length + 1;
   let offset = 0, inReferences = false, count = 0;
   const lines: string[] = [];
   pages.forEach((page, i) => {
     lines.push('<!-- page:' + (i + 1) + ' -->');
     for (const line of page.split('\n')) {
-      if (inReferences && resumesAfterReferences(line.trim())) {
+      const trimmed = line.trim();
+      if (inReferences && resumesAfterReferences(trimmed, text.slice(offset + line.length))) {
         lines.push('<!-- ref-section:end -->');
         inReferences = false;
       }
-      if (!inReferences && offset >= total * 0.6 && referenceHeading.test(line.trim())) {
-        lines.push('<!-- ref-section:start -->');
+      if (offset >= total * 0.6 && referenceHeading.test(trimmed)) {
+        if (!inReferences) lines.push('<!-- ref-section:start -->');
         inReferences = true;
-      } else if (inReferences && line.trim()) count++;
+      } else if (inReferences && trimmed) count++;
       lines.push(line);
       offset += line.length + 1;
     }

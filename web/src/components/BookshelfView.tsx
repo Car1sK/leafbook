@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Companion } from './Companion';
 import {
   BookMarked,
@@ -23,7 +23,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, type ReviewCounts } from '../lib/api';
 import { defaultExplanationLanguage, studyText, t, uiLanguage, useLanguage, type StudyLanguages } from '../lib/language';
 import { StudyLanguageFields } from './LanguageControls';
 import { CHATGPT_LIMIT_MESSAGE, CHATGPT_LIMIT_EN, isPlanLimit, hasModelConfig, needsLocalModel } from '../../../server/src/shared/model-connection';
@@ -70,22 +70,15 @@ function anchorKindLabel(kind: BookReferenceAnchor['kind']): string {
   return t('教材', 'Textbook');
 }
 
-interface ReviewBannerInfo {
-  dueToday: number;
-  deferredCount: number;
-  completedToday: number;
-  totalCards: number;
-}
-
 interface BookshelfViewProps {
   settingsOpen?: boolean;
   companionReady?: boolean;
   books: BookSummary[];
   loading: boolean;
   settings: PublicSettingsResponse | null;
-  reviewInfo?: ReviewBannerInfo | null;
+  reviewInfo?: ReviewCounts | null;
   onOpenBook: (bookId: string) => void;
-  onBookCreated: (book: Book) => void;
+  beginBookCreation: () => (book: Book) => void;
   onBookDeleted: (bookId: string) => void;
   onOpenSettings: () => void;
   onOpenReview: () => void;
@@ -119,7 +112,7 @@ export function BookshelfView({
   settings,
   reviewInfo,
   onOpenBook,
-  onBookCreated,
+  beginBookCreation,
   onBookDeleted,
   onOpenSettings,
   onOpenReview,
@@ -164,6 +157,7 @@ export function BookshelfView({
 
   async function openExample() {
     if (openingExample) return;
+    const onBookCreated = beginBookCreation();
     setOpeningExample(true);
     setExampleError(null);
     try {
@@ -177,9 +171,23 @@ export function BookshelfView({
   const draftSources = uploads.sources;
   const parsingFile = uploads.busy;
   const abortRef = useRef<AbortController | null>(null);
+  const diagnosticRef = useRef<AbortController | null>(null);
   const discoverAbortRef = useRef<AbortController | null>(null);
   const discoverSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => () => {
+    diagnosticRef.current?.abort();
+    discoverAbortRef.current?.abort();
+  }, []);
+
+  function resetDiagnostic() {
+    diagnosticRef.current?.abort();
+    diagnosticRef.current = null;
+    setDiagLoading(false);
+    setDiagQuestions([]);
+    setDiagAnswers({});
+  }
 
   const ready = isAiReady(settings);
   const connectHelp = () => settings && needsLocalModel(settings)
@@ -206,8 +214,10 @@ export function BookshelfView({
   function handleTitleChange(nextTitle: string) {
     if (!title && nextTitle && !languages.explanationLanguage) setLanguages({ ...languages, explanationLanguage: study.explanationLanguage });
     setTitle(nextTitle);
-    if (discoveredForTitle && nextTitle.trim() !== discoveredForTitle) {
+    if (nextTitle.trim() !== title.trim()) {
+      resetDiagnostic();
       resetDiscoveryState();
+      setPreferredReference('');
     }
   }
 
@@ -275,8 +285,7 @@ export function BookshelfView({
     if (nextMode === 'review') {
       setAutoDiscover(false);
       resetDiscoveryState();
-      setDiagQuestions([]);
-      setDiagAnswers({});
+      resetDiagnostic();
     } else if (learningMode === 'review') {
       setAutoDiscover(false);
       resetDiscoveryState();
@@ -311,6 +320,9 @@ export function BookshelfView({
       setError({ text: () => t('当前尚未连接可用的 AI 模型，请先配置连接。', 'Connect an AI model in Settings first.') });
       return;
     }
+    diagnosticRef.current?.abort();
+    const controller = new AbortController();
+    diagnosticRef.current = controller;
     setDiagLoading(true);
     setError(null);
     // Run authoritative source discovery in parallel while the user answers the 30s diagnostic
@@ -323,13 +335,17 @@ export function BookshelfView({
         title: cleanTitle,
         background: background.trim() || undefined,
         goal: goal.trim() || undefined,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setDiagQuestions(res.questions);
       setDiagAnswers({});
     } catch (err) {
-      setError(err instanceof Error ? err.message : { text: () => t('生成摸底题失败，请重试。', 'Could not generate the quiz. Try again.') });
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : { text: () => t('生成摸底题失败，请重试。', 'Could not generate the quiz. Try again.') });
     } finally {
-      setDiagLoading(false);
+      if (diagnosticRef.current === controller) {
+        diagnosticRef.current = null;
+        setDiagLoading(false);
+      }
     }
   }
 
@@ -342,16 +358,16 @@ export function BookshelfView({
       return;
     }
 
-    discoverAbortRef.current?.abort();
-    discoverAbortRef.current = null;
-    setDiscovering(false);
+    const onBookCreated = beginBookCreation();
+    if (discovering) resetDiscoveryState();
+    if (diagLoading) resetDiagnostic();
 
     const controller = new AbortController();
     abortRef.current = controller;
     setGenerating(true);
     setError(null);
     try {
-      const answeredDiag = diagQuestions
+      const answeredDiag = (learningMode === 'review' || diagLoading ? [] : diagQuestions)
         .filter((q) => diagAnswers[q.id] !== undefined)
         .map((q) => {
           const idx = diagAnswers[q.id]!;
@@ -363,8 +379,9 @@ export function BookshelfView({
               .join(studyText(study, '；', '\n'))
           : undefined;
 
+      const selectionConfirmed = autoDiscover && !opts?.skipDiscovery && hasFreshDiscovery;
       const autoDrafts: DraftSource[] =
-        !opts?.skipDiscovery && hasFreshDiscovery && discoveryResult
+        selectionConfirmed && discoveryResult
           ? discoveryResult.candidates
               .filter((c) => selectedCandidateIds.has(c.id))
               .slice(0, 5)
@@ -380,7 +397,6 @@ export function BookshelfView({
                 },
               }))
           : [];
-      const selectionConfirmed = !opts?.skipDiscovery && hasFreshDiscovery;
       const anchorsToSend = selectionConfirmed ? confirmedAnchors : undefined;
 
       const res = await api.generateOutline(
@@ -407,7 +423,7 @@ export function BookshelfView({
               }
             : {}),
           ...(anchorsToSend ? { referenceAnchors: anchorsToSend } : {}),
-          ...(preferredReference.trim() && (!selectionConfirmed || confirmedAnchors.length) ? { preferredReference: preferredReference.trim() } : {}),
+          ...(selectionConfirmed && preferredReference.trim() && confirmedAnchors.length ? { preferredReference: preferredReference.trim() } : {}),
           ...(autoDrafts.length ? { sources: autoDrafts } : {}),
           sourceDraft: uploads.sourceDraft,
         },
@@ -420,8 +436,7 @@ export function BookshelfView({
       setFocusDirective('');
       setPreferredReference('');
       uploads.clear();
-      setDiagQuestions([]);
-      setDiagAnswers({});
+      resetDiagnostic();
       resetDiscoveryState();
       onBookCreated(res.book);
     } catch (err) {
@@ -453,6 +468,7 @@ export function BookshelfView({
         setError({ text: () => t('请至少输入一行章节标题，每行一章。', 'Enter at least one chapter title, one per line.') });
         return;
       }
+      const onBookCreated = beginBookCreation();
       setGenerating(true);
       try {
         const res = await api.createManualBook({
@@ -476,6 +492,8 @@ export function BookshelfView({
         setFocusDirective('');
         uploads.clear();
         setManualChaptersText('');
+        setPreferredReference('');
+        resetDiagnostic();
         resetDiscoveryState();
         onBookCreated(res.book);
       } catch (err) {
@@ -759,7 +777,11 @@ export function BookshelfView({
                 disabled={generating || parsingFile}
                 required
               />
-              {generating ? (
+              {generating && manualMode ? (
+                <button type="button" className="secondary-btn" disabled>
+                  <Loader2 size={15} className="spin" /> {t('正在创建…', 'Creating…')}
+                </button>
+              ) : generating ? (
                 <button
                   type="button"
                   className="secondary-btn"
@@ -828,6 +850,7 @@ export function BookshelfView({
                 <button
                   type="button"
                   className="link-btn create-manual-switch"
+                  disabled={generating}
                   onClick={() => setManualMode(true)}
                 >
                   {t('手动输目录', 'Enter outline manually')}
@@ -870,6 +893,7 @@ export function BookshelfView({
                   <button
                     type="button"
                     className="link-btn create-manual-switch"
+                    disabled={generating}
                     onClick={() => setManualMode(true)}
                   >
                     {t('手动输目录', 'Enter outline manually')}
@@ -878,7 +902,7 @@ export function BookshelfView({
               </>
             )}
 
-            {diagQuestions.length > 0 && !manualMode && (
+            {diagQuestions.length > 0 && learningMode !== 'review' && !manualMode && (
               <div className="shelf-diagnostic-box">
                 <div className="shelf-diagnostic-box__head">
                   <span>
@@ -888,10 +912,7 @@ export function BookshelfView({
                     type="button"
                     className="link-btn"
                     style={{ fontSize: 12 }}
-                    onClick={() => {
-                      setDiagQuestions([]);
-                      setDiagAnswers({});
-                    }}
+                    onClick={resetDiagnostic}
                   >
                     {t('跳过', 'Skip')}
                   </button>
@@ -1182,6 +1203,7 @@ export function BookshelfView({
                   <button
                     type="button"
                     className="link-btn"
+                    disabled={generating}
                     onClick={() => setManualMode(false)}
                   >
                     {t('切回 AI 生成目录', 'Generate with AI')}
@@ -1242,7 +1264,7 @@ export function BookshelfView({
                 <BookOpen size={14} /> {openingExample ? t('正在打开…', 'Opening…') : t('打开示例书', 'Open sample book')}
               </button>
             )}
-            <RestoreBookButton onRestored={onBookCreated} />
+            <RestoreBookButton beginRestore={beginBookCreation} />
           </div>
 
           {exampleError !== null && <div className="inline-banner is-error" role="alert">
@@ -1266,6 +1288,7 @@ export function BookshelfView({
                   tabIndex={0}
                   onClick={() => onOpenBook(book.id)}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
                       onOpenBook(book.id);

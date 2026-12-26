@@ -6,6 +6,8 @@ import { extractAndVerifyCitations, groundChapterSources } from '../src/ai/sourc
 import { BookStore } from '../src/storage/book-store.js';
 import { buildOutlineCorpusDigest } from '../src/ai/source-skeleton.js';
 import { buildChapterLecturePrompt, buildOutlinePrompt, parseOutlineResponse } from '../src/ai/prompts.js';
+import { extractPdfTextWithMeta } from '../src/ai/pdf-parser.js';
+import { smallPdf } from './pdf-fixture.js';
 
 let directory: string;
 let store: BookStore;
@@ -13,18 +15,23 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'study-library-'));
   store = new BookStore(directory);
 });
-it('升级后修复旧版过长书目段的检索，原文和引用行号不变，重启不重复写入', async () => {
+
+it.each(['## CHAPTER 7', 'Lecture 8', 'Exercises', '第8讲', '## 8 Kinematics'])('重建旧书目段内 %s 的索引，原文和行号不变，重启不重复写入', async title => {
   const content = ['<!-- page:1 -->','A lesson','<!-- ref-section:start -->','## References','onlybib',
-    '<!-- page:2 -->','## CHAPTER 7','recallableword','<!-- ref-section:end -->'].join('\n');
+    '<!-- page:2 -->',title,'recallableword','<!-- ref-section:end -->'].join('\n');
   const b = await store.createBook({title:'测试',overview:'',chapters:[{title:'课',summary:'',keyConcepts:[]}],
     sources:[{kind:'file',title:'Book',content}]});
-  store.database.exec("DELETE FROM schema_meta WHERE key='chapter_reference_boundary_v1'; DELETE FROM source_chunks WHERE page_num=2; DELETE FROM source_chunks_fts WHERE text LIKE '%recallableword%'");
+  store.database.exec(`INSERT OR IGNORE INTO schema_meta(key,value) VALUES ('chapter_reference_boundary_v1','1');
+    DELETE FROM schema_meta WHERE key='chapter_reference_boundary_v2';
+    DELETE FROM source_chunks WHERE page_num=2; DELETE FROM source_chunks_fts WHERE text LIKE '%recallableword%'`);
   store.close();
   store = new BookStore(directory);
   const hits = await store.searchSourceChunks(b.id,'recallableword');
   expect(hits).toMatchObject([{pageNum:2,lineStart:7}]);
   expect(await store.searchSourceChunks(b.id,'onlybib')).toHaveLength(0);
-  expect((await store.getBookSource(b.id,b.sources![0]!.id))?.content).toBe(content);
+  const saved = await store.getBookSource(b.id,b.sources![0]!.id);
+  expect(saved?.content).toBe(content);
+  expect(saved?.meta?.referencesExcludedCount).toBe(1);
   store.close();
   store = new BookStore(directory);
   expect(await store.searchSourceChunks(b.id,'recallableword')).toEqual(hits);
@@ -33,6 +40,38 @@ it('升级后修复旧版过长书目段的检索，原文和引用行号不变�
 afterEach(async () => {
   store.close();
   await rm(directory, { recursive: true, force: true });
+});
+
+it('新 PDF 和旧跨章标记入库后，检索能回到各讲和习题的原页，查不到中间的书目', async () => {
+  const page = (...lines: string[]) => 'BT /F1 12 Tf 40 700 Td ' +
+    lines.map(line => '(' + line + ') Tj').join(' 0 -22 Td ') + ' ET';
+  const parsed = await extractPdfTextWithMeta(smallPdf(
+    page(...Array(15).fill('The earlier lessons cover the fundamentals of motion.')),
+    page('References', '7 Smith J. Introductory mechanics, 2018', '8 A Study of Ellipses', '[9] onlybib'),
+    page('Lecture 8', '1. Work through angularmomentum'),
+    page('Bibliography', '[1] laterbib'),
+    page('Exercises', '1. Explain centrifugalforce'),
+  ));
+  expect(parsed.meta).toMatchObject({ pageCount: 5, referencesExcludedCount: 4 });
+  const legacy = parsed.content.replaceAll('<!-- ref-section:end -->\n', '')
+    .replace('<!-- ref-section:start -->\n## Bibliography', '## Bibliography') + '\n<!-- ref-section:end -->';
+  const b = await store.createBook({ title: '讲义', overview: '', chapters: [{ title: '力学', summary: '', keyConcepts: [] }],
+    sources: [parsed.content, legacy].map((content, i) => ({ kind: 'file', title: 'course' + i + '.pdf',
+      content, meta: { docFormat: 'pdf', pageCount: 5 } })) });
+  store.close();
+  store = new BookStore(directory);
+  for (const [i, content] of [parsed.content, legacy].entries()) {
+    const id = b.sources![i]!.id;
+    const saved = await store.getBookSource(b.id, id);
+    expect(saved?.content).toBe(content);
+    expect(saved?.pageCheck).toMatchObject({ indexedPages: 3, references: '2、4' });
+    for (const [word, pageNum, heading] of [['angularmomentum', 3, 'Lecture 8'], ['centrifugalforce', 5, 'Exercises']] as const) {
+      expect(await store.searchSourceChunks(b.id, word, 8, [id])).toMatchObject([{
+        pageNum, lineStart: content.split('\n').indexOf(heading) + 1,
+      }]);
+    }
+  }
+  expect(await store.searchSourceChunks(b.id, 'onlybib laterbib Smith Ellipses')).toHaveLength(0);
 });
 
 const source = (i: number) => ({

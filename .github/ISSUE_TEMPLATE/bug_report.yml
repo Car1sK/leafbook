@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: 版本和系统 / Version and OS
-      placeholder: 0.6.0, Windows 11, Node 24
+      placeholder: 0.6.1, Windows 11, Node 24
     validations:
       required: true
   - type: textarea

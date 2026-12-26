@@ -81,8 +81,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
   const [linkId, setLinkId] = useState<string>();
   const [showOptions, setShowOptions] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [action, setAction] = useState<'continue' | 'expand'>();
-  const [askBusy, setAskBusy] = useState(false);
+  const [action, setAction] = useState<'continue' | 'expand' | 'ask' | 'verify'>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [target, setTarget] = useState<CompanionTarget>();
@@ -326,7 +325,6 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
       }
     } finally {
       setBusy(false);
-      setAskBusy(false);
       setAction(undefined);
       request.current = null;
     }
@@ -356,7 +354,8 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
       ? studyText(project, '公开资料能核实哪些说法？', 'Which claims does this source support?')
       : question.trim();
     if (!project || !entry || !target || !text) return;
-    setAskBusy(true);
+    setNotice('');
+    setAction(referenceId ? 'verify' : 'ask');
     void perform(async (signal) => {
       const result = await companionApi.ask(
         project.id,
@@ -367,6 +366,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
         explanationLanguage,
         referenceId,
       );
+      if (signal.aborted) return;
       updateEntry(result.entry);
       if (!referenceId) setQuestion('');
     });
@@ -394,6 +394,9 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
     );
   const alternate =
     point?.kind === 'discovery' && entry ? historyOfExpansion(current?.entries, entry, position) : undefined;
+  const feedback = error
+    ? <span className="companion-error" role="alert">{error}</span>
+    : notice && <small role="status">{notice}</small>;
   const settings = (
     <label className="companion-row companion-language">
       {t('讲解语言', 'Explanations')}
@@ -452,7 +455,6 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                         reload={() => loadMore(link.threadId)}
                         cancel={() => request.current?.abort()}
                         setFollowing={(value) => watch(value ? link.threadId : undefined)}
-                        open={(preview) => start({ kind: 'chat', threadId: link.threadId, preview })}
                       />
                     )}
                     <button
@@ -624,14 +626,10 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
               </button>
             </div>
           )}
+          {feedback}
         </div>
       )}
-      {error && (
-        <span className="companion-error" role="alert">
-          {error}
-        </span>
-      )}
-      {notice && <small role="status">{notice}</small>}
+      {!(view === 'point' && entry) && feedback}
       {view === 'import' ? (
         <>
           <CompanionInput
@@ -687,6 +685,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
               verified={entry.discussion.some((v) => v.source)}
               memory={selectedNote?.id === entry.id ? selectedNote.text : undefined}
               onVerify={ask}
+              cancelVerification={action === 'verify' ? () => request.current?.abort() : undefined}
             />
             <div className="companion-actions">
               {alternate ? (
@@ -796,7 +795,7 @@ export function Companion({ connected, onSettings, settingsOpen }: Props) {
                   onChange={(e) => setQuestion(e.target.value)}
                   disabled={busy}
                 />
-                {askBusy ? (
+                {action === 'ask' ? (
                   <button type="button" className="secondary-btn" onClick={() => request.current?.abort()}>
                     <Loader2 size={14} className="spin" />
                     {t('停止', 'Stop')}

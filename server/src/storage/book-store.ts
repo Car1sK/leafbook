@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkLocalFileChanged } from '../ai/local-files.js';
 import { classifyAuthorityUrl, urlKey } from '../ai/source-discovery.js';
-import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO_SOURCES_PER_BOOK, SOURCE_PRIORITY, sourceLabel } from '../ai/source-context.js';
+import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO_SOURCES_PER_BOOK, SOURCE_PRIORITY, sourceLabel, verifyAndSanitizeNodeCitations } from '../ai/source-context.js';
 import { filterReferences } from '../ai/source-text.js';
 import { buildChunksForSource } from '../ai/source-chunks.js';
 import { withFigureContext } from '../ai/figure-context.js';
@@ -451,7 +451,7 @@ export class BookStore {
       }
     }, 60 * 60_000);
     this.#draftCleanup.unref();
-    this.#recoverInterruptedRows();
+    this.#runInTx(() => this.#recoverInterruptedRows());
     if (encoder) this.#semantic = new SemanticIndex(this.#db, encoder);
     this.#figures.schedule();
   }
@@ -472,6 +472,12 @@ export class BookStore {
   }
 
   get reviewEngine(): ReviewEngine {
+    return this.#review;
+  }
+
+  // Review endpoints can be the first request after a legacy library upgrade.
+  async readyForReview(): Promise<ReviewEngine> {
+    await this.#ensureMigrated();
     return this.#review;
   }
 
@@ -501,15 +507,27 @@ export class BookStore {
          WHERE status = 'generating'`,
       )
       .run(...interruptedMessages.chapter, now);
-    const interrupted = this.#db.prepare(`SELECT n.rowid, n.turns_json, b.explanation_language
+    // A checkpoint saves prose but doesn't update search until generation finishes.
+    // Older releases marked interruptions as errors without indexing that last text.
+    const repair = !this.#db.prepare("SELECT 1 FROM schema_meta WHERE key='checkpoint_search_v1'").get();
+    const interrupted = this.#db.prepare(`SELECT n.rowid, n.id, n.book_id, n.chapter_id, n.title, n.question,
+        n.content, n.status, n.turns_json, b.explanation_language
       FROM nodes n JOIN books b ON b.id = n.book_id
-      WHERE n.turns_json IS NOT NULL AND n.generation_token IS NOT NULL`).all();
+      WHERE n.status = 'streaming' OR (n.turns_json IS NOT NULL AND n.generation_token IS NOT NULL)
+      ${repair ? "OR n.status = 'error' OR EXISTS (SELECT 1 FROM json_each(n.turns_json) t WHERE json_extract(t.value,'$.status') = 'error')" : ''}`).all();
     for (const row of interrupted) {
-      const turns = JSON.parse(String(row.turns_json));
-      if (recoverTurns(turns, { explanationLanguage: row.explanation_language === 'en' ? 'en' : 'zh-CN' })) {
+      const turns: DiscussionTurn[] = row.turns_json ? JSON.parse(String(row.turns_json)) : [];
+      const changed = recoverTurns(turns, { explanationLanguage: row.explanation_language === 'en' ? 'en' : 'zh-CN' });
+      if (changed) {
         this.#db.prepare('UPDATE nodes SET turns_json=? WHERE rowid=?').run(JSON.stringify(turns), row.rowid!);
       }
+      if (changed || row.status === 'streaming' || (repair && (row.status === 'error' || turns.some(t => t.status === 'error')))) {
+        syncNodeFts(this.#db, String(row.book_id), String(row.chapter_id), {
+          id: String(row.id), title: String(row.title), question: String(row.question ?? ''), content: String(row.content), turns,
+        });
+      }
     }
+    if (repair) this.#db.exec("INSERT INTO schema_meta(key,value) VALUES ('checkpoint_search_v1','1')");
     this.#db
       .prepare(
         `UPDATE nodes
@@ -608,7 +626,7 @@ export class BookStore {
   // Rebuild derived data once for old PDF imports. Keep the original text,
   // hash, page/line anchors, attached files and saved answers unchanged.
   #restoreChapterIndexes(): void {
-    const key = 'chapter_reference_boundary_v1';
+    const key = 'chapter_reference_boundary_v2';
     if (this.#db.prepare('SELECT 1 FROM schema_meta WHERE key=?').get(key)) return;
     this.#runInTx(() => {
       const rows = this.#db.prepare("SELECT book_id, id FROM sources WHERE instr(content,'<!-- ref-section:start -->')>0").all();
@@ -1558,7 +1576,7 @@ export class BookStore {
   }
 
   /**
-   * Fast O(1) streaming checkpoint guarded strictly by `generationToken` so a stale checkpoint
+   * A single-row streaming checkpoint guarded strictly by `generationToken` so a stale checkpoint
    * can NEVER overwrite a newer retry or completed node.
    */
   async checkpointStreamingNode(
@@ -1568,28 +1586,32 @@ export class BookStore {
     generationToken: string,
     partialContent: string,
     turnId?: string,
+    available: NodeCitation[] = [],
   ): Promise<boolean> {
     assertBookId(bookId);
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => {
       const now = new Date().toISOString();
+      const { sanitizedMarkdown, verifiedCitations } = verifyAndSanitizeNodeCitations(partialContent, available);
+      const citations = JSON.stringify(verifiedCitations);
       if (turnId) {
         // Retrying an empty earlier reply must not checkpoint into a later turn.
-        const updated = this.#db.prepare(`UPDATE nodes SET turns_json=json_set(turns_json,'$[' || t.key || '].content', ?), updated_at=?
+        const updated = this.#db.prepare(`UPDATE nodes SET turns_json=json_set(turns_json,
+            '$[' || t.key || '].content', ?, '$[' || t.key || '].citations', json(?)), updated_at=?
           FROM (SELECT e.key FROM nodes n, json_each(n.turns_json) AS e
             WHERE n.book_id=? AND n.chapter_id=? AND n.id=? AND n.generation_token=?
               AND json_extract(e.value,'$.id')=? AND json_extract(e.value,'$.status')='streaming') AS t
           WHERE book_id=? AND chapter_id=? AND id=? AND generation_token=?`)
-          .run(partialContent, now, bookId, chapterId, nodeId, generationToken, turnId, bookId, chapterId, nodeId, generationToken);
+          .run(sanitizedMarkdown, citations, now, bookId, chapterId, nodeId, generationToken, turnId, bookId, chapterId, nodeId, generationToken);
         return updated.changes > 0;
       }
       const info = this.#db
         .prepare(
           `UPDATE nodes
-           SET content = ?, updated_at = ?
+           SET content = ?, citations_json = ?, updated_at = ?
            WHERE book_id = ? AND chapter_id = ? AND id = ? AND generation_token = ? AND status = 'streaming'`,
         )
-        .run(partialContent, now, bookId, chapterId, nodeId, generationToken);
+        .run(sanitizedMarkdown, citations, now, bookId, chapterId, nodeId, generationToken);
       return Number(info.changes) > 0;
     });
   }

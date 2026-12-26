@@ -19,7 +19,7 @@ api.getSettings=async()=>({
   chatgpt:{available:false,session:{status:'disconnected'}}
 });
 api.getSearchConfig=async()=>({provider:'off',configured:{}});
-api.getDueReviews=async()=>({cards:[]});
+api.getReviewCounts = async () => ({dueToday:0,totalCards:0,completedToday:0,deferredCount:0});
 api.latestQuizAnswers=async()=>({answers:[]});
 api.listBooks=async()=>({books:[]});
 api.createManualBook=async input=>{

@@ -29,7 +29,7 @@ export function DiagnosticAdaptModal({
   const [summary, setSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | Parameters<typeof t> | null>(null);
 
-  useEscapeStack(open, onClose, 38);
+  const dialogRef = useEscapeStack(open, onClose, 38);
 
   useEffect(() => {
     if (!open) return;
@@ -97,7 +97,7 @@ export function DiagnosticAdaptModal({
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('摸底与调整路线', 'Placement quiz and study path')}>
+    <div className="modal-backdrop" onClick={onClose} ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('摸底与调整路线', 'Placement quiz and study path')}>
       <div className="modal-card diagnostic-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>

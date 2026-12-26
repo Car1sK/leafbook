@@ -113,8 +113,15 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
         return entries[n - 1] ? [canonical(n)] : [];
       }),
     );
-  const scopeSourceIds = unique(scopeDocs.map(e => canonical(e.n)));
-  const named = unique(entries.filter(e => e.user && e.named && !e.isScope).map(e => canonical(e.n)));
+  // Keep every scope contributor attached. A notice with indexed questions
+  // still needs its scope lines masked when those questions are retrieved.
+  const scopeRefs = unique(scopeDocs.map(e => canonical(e.n)));
+  const scopeSourceIds = unique(scopeDocs.filter(e => !e.scope.teaching.length).map(e => canonical(e.n)));
+  const scopeOnly = new Set(
+    entries.filter(e => !e.alias && e.isScope && !e.scope.teaching.length && !e.questions.length).map(e => canonical(e.n)),
+  );
+  const named = unique(entries.filter(e => e.user && e.named).map(e => canonical(e.n))).filter(s => !scopeOnly.has(s));
+  const lectures = scopeDocs.filter(e => e.scope.teaching.length);
   const excluded = unique(inventory.excluded.map(e => e.label)).filter(
     t => !required.some(r => r.ref === '读者' && normalized(r.label) === normalized(t)),
   );
@@ -162,9 +169,7 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
       if (required.length && !links.length) continue;
       const scope = links.map(t => t.label);
       const specific = ids(m.sourceRefs);
-      const sourceIds = unique([...(specific.length ? specific : fallback), ...named]).filter(
-        s => !scopeSourceIds.includes(s) || scopeDocs.some(e => 'S' + e.n === s && e.questions.length),
-      );
+      const sourceIds = unique([...(specific.length ? specific : fallback), ...named]).filter(s => !scopeOnly.has(s));
       const questions: ReviewQuestion[] = [];
       const selected = new Set(terms(m.questions).map(v => v.toUpperCase()));
       const contrast = field(m.contrast, 32).toUpperCase();
@@ -257,6 +262,20 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
     combineQuestionSteps(ch.review, inventory);
     const names = new Set<string>();
     for (const method of ch.review.methods) {
+      // If the planner omitted sources, look for an explanation in the lecture
+      // that supplied the topic. Keep the passage itself out of search queries.
+      if (!method.sourceIds.length && lectures.length && method.scope.length) {
+        const topics = method.scope.map(normalized);
+        for (const lecture of lectures) {
+          const id = canonical(lecture.n);
+          const phrase = lecture.scope.teaching.find(line => {
+            const text = normalized(line);
+            return topics.some(topic => text.includes(topic)) && !excluded.some(term => text.includes(normalized(term)));
+          });
+          if (!phrase) continue;
+          method.sourceIds.push(id);
+        }
+      }
       const bare = method.name;
       if (names.has(reviewMethodKey(bare))) {
         const distinguish = method.scope[0] ?? ch.title;
@@ -266,13 +285,13 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
       }
       names.add(reviewMethodKey(method.name));
     }
-    ch.sourceRefs = unique([...ch.review.scopeSourceIds, ...ch.review.methods.flatMap(m => m.sourceIds)]);
+    ch.sourceRefs = unique([...scopeRefs, ...ch.review.methods.flatMap(m => m.sourceIds)]);
     ch.keyConcepts = ch.review.methods.map(m => m.name.slice(0, 60)).slice(0, 8);
   }
   const overview = field(obj.overview, 800);
   return {
     overview:
-      overview || (scopeSourceIds.length
+      overview || (scopeRefs.length
         ? t('依据上传的考试范围整理。', 'Based on the uploaded exam scope.')
         : t('根据已有资料归纳，考试范围未经确认。', 'The exam scope has not been confirmed.')),
     chapters,
@@ -403,10 +422,15 @@ export function prepareReviewChapter(book: Book, chapter: Chapter) {
     return;
   }
   if (chapter.outline?.review) return;
+  chapter.outline = compactReviewOutline(book, chapter);
+  if (root) root.outlinePartId = chapter.outline.parts[0]!.id;
+}
+
+export function compactReviewOutline(book: Book, chapter: Chapter): ChapterOutline {
   const refs = chapter.sourceRefs ?? [];
   const docs = book.sources ?? [];
   const scopeIds = docs.filter(s => refs.includes(s.id) && /考纲|考试范围|exam scope/i.test(s.title)).map(s => s.id);
-  chapter.outline = {
+  return {
     createdAt: new Date().toISOString(),
     parts: [
       {
@@ -414,7 +438,7 @@ export function prepareReviewChapter(book: Book, chapter: Chapter) {
         index: 1,
         title: chapter.title,
         goal: chapter.summary || chapter.title,
-        ...(root ? { nodeId: root.id } : {}),
+        ...(chapter.rootNodeId ? { nodeId: chapter.rootNodeId } : {}),
       },
     ],
     review: {
@@ -431,5 +455,4 @@ export function prepareReviewChapter(book: Book, chapter: Chapter) {
       ],
     },
   };
-  if (root) root.outlinePartId = 'part_1';
 }

@@ -115,7 +115,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
     (!onlyUnassigned || !unassigned.size || unassigned.has(source.id)));
   const close = () => { if (!busy) onClose(); };
 
-  useEscapeStack(open, close, 30);
+  const dialogRef = useEscapeStack(open, close, 30);
 
   useEffect(() => {
     if (!open) return;
@@ -288,7 +288,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t('书本参考资料管理', 'Manage book sources')} onClick={close}>
+    <div className="modal-backdrop" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('书本参考资料管理', 'Manage book sources')} onClick={close}>
       <div className="modal-card sources-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-card__head">
           <div>

@@ -55,7 +55,7 @@ function ReviewSession({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | Parameters<typeof t> | null>(null);
 
-  useEscapeStack(true, onClose, 40);
+  const dialogRef = useEscapeStack(true, onClose, 40);
 
   async function loadDue() {
     setLoading(true);
@@ -106,7 +106,7 @@ function ReviewSession({
   }
 
   return (
-    <div className="modal-backdrop review-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('今日复习', 'Today’s review')}>
+    <div className="modal-backdrop review-backdrop" onClick={onClose} ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('今日复习', 'Today’s review')}>
       <div className="modal-card review-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>

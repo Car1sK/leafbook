@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { Book, KnowledgeNode, StreamSseEvent } from '../types';
+import type { Book, Chapter, KnowledgeNode, StreamSseEvent } from '../types';
 
 type Draft = { text: string; pending?: symbol };
 const emptyDraft: Draft = { text: '' };
@@ -51,6 +51,29 @@ export function useQuestionDraft(scope: string) {
 
 export type StreamChannel = { signal: AbortSignal; onEvent: (event: StreamSseEvent) => void };
 type Result = 'finished' | 'cancelled' | 'discarded';
+
+export type TextDelta = { chapterId: string; turnId?: string; text: string };
+
+// One frame may carry multiple answers. Copy only the chapters receiving text.
+export function appendFrame(book: Book, batch: ReadonlyMap<string, TextDelta>): Book {
+  const pending = new Map<string, typeof book.chapters[number]['nodes']>();
+  for (const [id, delta] of batch) {
+    const nodes = pending.get(delta.chapterId) ?? book.chapters.find(ch => ch.id === delta.chapterId)?.nodes;
+    const node = nodes?.[id];
+    if (!node || !nodes) continue;
+    const copy = pending.get(delta.chapterId) ?? { ...nodes };
+    copy[id] = delta.turnId
+      ? { ...node, turns: node.turns?.map(turn => turn.id === delta.turnId
+        ? { ...turn, content: turn.content + delta.text } : turn) }
+      : { ...node, content: node.content + delta.text };
+    pending.set(delta.chapterId, copy);
+  }
+  if (!pending.size) return book;
+  return { ...book, chapters: book.chapters.map(ch => {
+    const nodes = pending.get(ch.id);
+    return nodes ? { ...ch, nodes } : ch;
+  }) };
+}
 
 // One instance per open book, including the interval before a new node receives its ID.
 export class ReaderStreams {
@@ -109,6 +132,73 @@ export class ReaderStreams {
       }
     }
   }
+}
+
+// Both a new stream and a snapshot that predates it must attach the node to the
+// same route. The caller owns the new nodes object, never the old chapter's nodes.
+export function connectTrunkOrLeaf(ch: Chapter, nodes: Chapter['nodes'], node: KnowledgeNode): Chapter {
+  const splicedChildIds = new Set(node.childrenIds ?? []);
+  // If server spliced a later planned part under this newly generated node (out-of-order back-fill),
+  // mirror the exact atomic reparenting in frontend state immediately (even if stream later aborts).
+  for (const splicedId of splicedChildIds) {
+    const splicedChild = nodes[splicedId];
+    if (splicedChild && splicedChild.parentId !== node.id) {
+      nodes[splicedId] = { ...splicedChild, parentId: node.id };
+    }
+  }
+  if (node.parentId && nodes[node.parentId]) {
+    const parent = nodes[node.parentId]!;
+    const cleanedParentChildren =
+      splicedChildIds.size > 0
+        ? parent.childrenIds.filter((cid) => !splicedChildIds.has(cid))
+        : parent.childrenIds;
+    const nextChildIds = cleanedParentChildren.includes(node.id)
+      ? cleanedParentChildren
+      : node.outlinePartId
+        ? [node.id, ...cleanedParentChildren]
+        : [...cleanedParentChildren, node.id];
+    nodes[node.parentId] = {
+      ...parent,
+      childrenIds: nextChildIds,
+    };
+  }
+  const nextOutline =
+    node.outlinePartId && ch.outline
+      ? {
+          ...ch.outline,
+          parts: ch.outline.parts.map((p) =>
+            p.id === node.outlinePartId ? { ...p, nodeId: node.id } : p,
+          ),
+        }
+      : ch.outline;
+  return {
+    ...ch,
+    ...(nextOutline ? { outline: nextOutline } : {}),
+    ...(node.parentId === null ? { rootNodeId: node.id, status: 'generating' as const, errorMessage: undefined } : {}),
+    nodes,
+  };
+}
+
+export function preserveStreams(incoming: Book, current: Book, live: ReadonlySet<string>): Book {
+  if (!live.size) return incoming;
+  const local = new Map(current.chapters.map(ch => [ch.id, ch]));
+  return { ...incoming, chapters: incoming.chapters.map(ch => {
+    const previous = local.get(ch.id);
+    if (!previous) return ch;
+    let result = ch;
+    for (const id of live) {
+      const active = previous.nodes[id];
+      if (!active) continue;
+      const nodes = result === ch ? { ...ch.nodes } : result.nodes;
+      const exists = Boolean(nodes[id]);
+      nodes[id] = active;
+      if (active.parentId === null && !result.outline && previous.outline) {
+        result = { ...result, outline: previous.outline };
+      }
+      result = exists ? { ...result, nodes } : connectTrunkOrLeaf(result, nodes, active);
+    }
+    return result;
+  }) };
 }
 
 // A response for a metadata edit may arrive after a stream advanced or a node was deleted.

@@ -11,6 +11,7 @@ type Props = {
   onPending?: (active: boolean) => void;
   onChoice?: (id?: string) => void;
   onVerify?: (id: string) => void;
+  cancelVerification?: () => void;
 };
 
 export function Reference({ source, method }: { source: CompanionSource; method?: string }) {
@@ -26,7 +27,7 @@ export function Reference({ source, method }: { source: CompanionSource; method?
   );
 }
 
-export function CompanionSources({ busy, method, target, onPending, onChoice, onVerify }: Props) {
+export function CompanionSources({ busy, method, target, onPending, onChoice, onVerify, cancelVerification }: Props) {
   useLanguage();
   const [query, setQuery] = useState(() => {
     // An editor can review and change the public term before any network access.
@@ -166,10 +167,10 @@ export function CompanionSources({ busy, method, target, onPending, onChoice, on
             <button
               type="button"
               className="secondary-btn"
-              disabled={disabled}
-              onClick={() => onVerify(source.id)}
+              disabled={disabled && !cancelVerification}
+              onClick={cancelVerification ?? (() => onVerify(source.id))}
             >
-              {t('核对这份资料', 'Check this source')}
+              {cancelVerification ? t('停止核对', 'Stop checking') : t('核对这份资料', 'Check this source')}
             </button>
           </div>
         )}

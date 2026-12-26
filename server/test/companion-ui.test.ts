@@ -91,14 +91,21 @@ browserTest(
     expect(await page.getByLabel('选择第 1 段').isChecked()).toBe(false);
     expect(await page.getByLabel('选择第 2 段').isChecked()).toBe(true);
     expect(await page.getByLabel('第 2 段内容').inputValue()).toBe('新消息');
-    expect(await page.evaluate(() => (window as any).checks)).toBe(1);
+    expect(await page.getByLabel('第 3 段内容').inputValue()).toBe('提醒之后又收到的消息');
+    expect(await page.evaluate(() => (window as any).checks)).toBe(2);
     expect(await page.evaluate(() => (window as any).sends)).toBe(0);
     expect(await page.getByRole('checkbox', { name: '跟随会话' }).count()).toBe(0);
+    await page.getByRole('button', { name: '项目设置' }).click();
+    await page.getByRole('button', { name: '解除关联' }).click();
+    expect(await page.getByLabel('关联会话，方便下次接着读').isChecked()).toBe(false);
   },
   async (page: Page) => {
     await prepare(page);
     const threadId = '014c5964-0be8-445e-9181-a49d71801d95';
     const project = { id: 'p', title: '预览实验', links: [{ threadId, lastMessage: 'm0' }] };
+    await page.route('**/api/companion/projects/p/links/' + threadId, (r) =>
+      r.fulfill({ json: { project: { ...project, links: [] } } }),
+    );
     await page.evaluate(() => {
       (window as any).checks = 0;
       (window as any).sends = 0;
@@ -120,14 +127,13 @@ browserTest(
       }),
     );
     await page.route('**/api/companion/preview', async (r) => {
-      await page.evaluate(() => {
-        (window as any).checks++;
-      });
+      const count = await page.evaluate(() => ++(window as any).checks);
       await r.fulfill({
         json: {
           messages: [
             { id: 'm0', role: 'user', text: '旧消息' },
             { id: 'm1', role: 'assistant', text: '新消息' },
+            ...(count > 1 ? [{id:'m2', role:'user', text:'提醒之后又收到的消息'}] : []),
           ],
           truncated: false,
           redactions: 0,
@@ -142,6 +148,152 @@ browserTest(
     });
   },
 );
+
+const threadA = '36c37cdf-0af8-4cc7-8d53-6eccc3b4cdf1';
+const threadB = '36c37cdf-0af8-4cc7-8d53-6eccc3b4cdf2';
+
+async function prepareLinkedChats(page: Page, explanationLanguage = 'zh-CN') {
+  await prepare(page);
+  const project = {
+    id: 'p',
+    title: '预览',
+    explanationLanguage,
+    links: [threadA, threadB].map((threadId) => ({ threadId, lastMessage: 'old' })),
+  };
+  const entry = {
+    id: 'note',
+    state: 'open',
+    discussion: [],
+    insight: { kind: 'decision', title: '依据', role: 'user', quote: '旧消息' },
+  };
+  await page.route('**/api/companion/projects', (r) => r.fulfill({ json: { projects: [project] } }));
+  await page.route('**/api/companion/projects/p', (r) => r.fulfill({ json: { project, entries: [entry] } }));
+  await page.route('**/api/companion/projects/p/links/*', (r) => {
+    const id = r.request().url().split('/').at(-1);
+    project.links = project.links.filter((l) => l.threadId !== id);
+    return r.fulfill({ json: { project } });
+  });
+  await page.route('**/api/companion/preview', (r) =>
+    r.fulfill({
+      json: {
+        messages: [
+          { id: 'old', role: 'user', text: '旧消息' },
+          { id: 'new', role: 'assistant', text: '新消息' },
+          { id: 'last', role: 'user', text: '不发送' },
+        ],
+        truncated: false,
+        redactions: 0,
+      },
+    }),
+  );
+  await page.route('**/api/companion/memory', (r) =>
+    r.fulfill({ json: { items: ['选中的记忆'], redactions: 0, truncated: false } }),
+  );
+  await page.route('**/api/companion/analyze', (r) => r.fulfill({ json: { project, entry } }));
+}
+
+async function sendPreview(page: Page, name: string) {
+  const [response] = await Promise.all([
+    page.waitForResponse('**/api/companion/analyze'),
+    page.getByRole('button', { name, exact: true }).click(),
+  ]);
+  return response.request().postDataJSON();
+}
+
+for (const ui of ['zh-CN', 'en']) {
+  const label = (zh: string, en: string) => (ui === 'en' ? en : zh);
+  browserTest(
+    `解除关联保留预览和记忆，只有重新勾选才能再次关联（${ui}）`,
+    `import { setLanguagePreferences } from './lib/language';
+     setLanguagePreferences({ uiLanguage: '${ui}' });${fixture}`,
+    async (page: Page) => {
+      const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+      const settings = label('项目设置', 'Project settings');
+      const unlink = label('解除关联', 'Unlink');
+      const remember = page.getByLabel(label('关联会话，方便下次接着读', 'Link chat for next time'));
+      const analyze = label('开始分析', 'Analyze');
+      await click(label('读取新消息', 'Load updates'));
+      await page.getByLabel(label('第 2 段内容', 'Message 2 text')).fill('编辑后');
+      await page.getByLabel(label('选择第 3 段', 'Select message 3')).uncheck();
+      await click(label('选择记忆', 'Choose notes'));
+      await page.getByLabel(label('选择记忆 1', 'Select note 1')).check();
+      await page.getByText(label('更多选项', 'More options')).click();
+      await page.getByLabel(label('讲解方式', 'Detail')).selectOption('direct');
+      await page.getByLabel(label('想弄懂的问题', 'What you want to understand')).fill('目标');
+      await click(settings);
+      await click(unlink);
+      expect(await remember.isChecked()).toBe(false);
+      expect(await sendPreview(page, analyze)).toEqual({
+        projectId: 'p',
+        ticket: 'abc',
+        explanationLanguage: ui,
+        messages: [{ id: 'new', role: 'assistant', text: '编辑后' }],
+        memory: ['选中的记忆'],
+        depth: 'direct',
+        focus: '目标',
+      });
+
+      await click(label('导入对话', 'Import chat'));
+      if (ui === 'en') {
+        await page.getByLabel('Chat text').fill(threadB);
+        await click('Load preview');
+      } else {
+        await click('读取新消息 · ' + threadB.slice(-8));
+      }
+      await click(settings);
+      await click(unlink);
+      expect(await remember.isChecked()).toBe(false);
+      await remember.check();
+      const relink = await sendPreview(page, analyze);
+      expect(relink).toMatchObject({ threadId: threadB, through: 'last' });
+      expect(relink).not.toHaveProperty('after');
+    },
+    (page: Page) => prepareLinkedChats(page, ui),
+  );
+}
+
+browserTest(
+  '最近会话中解除其他关联不影响续读，换来源保留新会话手动取消的勾选',
+  fixture,
+  async (page: Page) => {
+    const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+    const remember = page.getByLabel('关联会话，方便下次接着读');
+    const threads = [
+      { threadId: threadA, title: '会话甲', updatedAt: 1798000000 },
+      { threadId: '36c37cdf-0af8-4cc7-8d53-6eccc3b4cdf3', title: '新会话', updatedAt: 1798000000 },
+    ];
+    await page.route('**/api/companion/recent', (r) => r.fulfill({ json: { threads } }));
+    await click('导入对话');
+    await click('最近会话');
+    await page.getByText('会话甲', { exact: true }).click();
+    await click('项目设置');
+    await page.getByLabel('已关联的会话').selectOption(threadB);
+    await click('解除关联');
+    await page.getByText(/已解除关联/).waitFor();
+    expect(await sendPreview(page, '开始分析')).toMatchObject({
+      threadId: threadA,
+      after: 'old',
+      through: 'last',
+    });
+
+    await click('导入对话');
+    await click('最近会话');
+    await page.getByText('会话甲', { exact: true }).click();
+    await click('项目设置');
+    await click('解除关联');
+    expect(await remember.isChecked()).toBe(false);
+    await click('更换来源');
+    await page.getByText('新会话', { exact: true }).click();
+    expect(await remember.isChecked()).toBe(true);
+    await remember.uncheck();
+    await click('更换来源');
+    await page.getByText('新会话', { exact: true }).click();
+    expect(await remember.isChecked()).toBe(false);
+    expect(await sendPreview(page, '开始分析')).not.toHaveProperty('threadId');
+  },
+  prepareLinkedChats,
+);
+
 browserTest(
   '发现与拓展同轮切换，记忆先预览再选，换方向不重发记忆或整段对话',
   fixture,
@@ -367,8 +519,11 @@ browserTest(
       searches.push(r.request().postDataJSON());
       return r.fulfill({ json: { sources: [source] } });
     });
-    await page.route('**/api/companion/projects/one/entries/story/ask', (r) => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/companion/projects/one/entries/story/ask', async (r) => {
       checks.push(r.request().postDataJSON());
+      await pending;
       return r.fulfill({
         json: {
           entry: {
@@ -400,6 +555,9 @@ browserTest(
     expect(searches).toEqual([{ query: 'Dominators' }]);
     expect(checks).toHaveLength(0);
     await click('核对这份资料');
+    await page.locator('.companion-lookup').getByRole('button', {name:'停止核对'}).waitFor();
+    expect(await page.locator('.companion-ask').getByRole('button',{name:'停止'}).count()).toBe(0);
+    release();
     await page.getByText('支持必经场景的概念。', { exact: true }).waitFor();
     expect(checks[0].referenceId).toBe(source.id);
     expect(checks[0].memory).toBeUndefined();

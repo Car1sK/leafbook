@@ -37,7 +37,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<{ text: () => string } | null>(null);
 
-  useEscapeStack(true, onClose, 30);
+  const dialogRef = useEscapeStack<HTMLFormElement>(true, onClose, 30);
 
   function moveChapter(index: number, delta: -1 | 1) {
     const target = index + delta;
@@ -108,7 +108,7 @@ function OutlineForm({ book, onSaved, onClose }: OutlineEditorModalProps) {
     <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <form
         className="modal-card"
-        role="dialog"
+        ref={dialogRef} tabIndex={-1} role="dialog"
         aria-modal="true"
         aria-label={t('编辑书本目录', 'Edit book outline')}
         onSubmit={(e) => void handleSave(e)}

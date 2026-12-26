@@ -78,7 +78,11 @@ export function CompanionInput({
   const [focus, setFocus] = useState('');
   const [options, setOptions] = useState<CompanionContextOptions>({});
   const [contextBusy, setContextBusy] = useState(false);
-  const [remember, setRemember] = useState(true);
+  // Existing links allow updates, but removing one requires a fresh opt-in for that chat.
+  const [linkChoices, setLinkChoices] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries((project?.links ?? []).map((l) => [l.threadId, false])),
+  );
+  const remember = linkChoices[threadId] ?? true;
   const [preview, setPreview] = useState<TranscriptPreview | undefined>(
     incoming?.kind === 'chat' ? incoming.preview : undefined,
   );
@@ -593,7 +597,7 @@ export function CompanionInput({
                 type="checkbox"
                 checked={remember}
                 disabled={busy}
-                onChange={(e) => setRemember(e.target.checked)}
+                onChange={(e) => setLinkChoices({ ...linkChoices, [threadId]: e.target.checked })}
               />
               {t('关联会话，方便下次接着读', 'Link chat for next time')}
             </label>

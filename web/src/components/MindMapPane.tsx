@@ -341,13 +341,16 @@ const nodeTypes = {
 const MIN_ZOOM = 0.1;
 const AUTO_FIT_MIN_ZOOM = 0.45;
 
-interface MindMapInnerProps {
+interface MindMapState {
   chapter: Chapter;
   activeTrunkId: string | undefined;
   activeLeafId: string | undefined;
   visibleTrunkIds: Set<string>;
   streamingNodeIds: Set<string>;
   theme: ThemeId;
+}
+
+interface MindMapActions {
   onSelectTrunk: (trunkId: string) => void;
   onSelectLeaf: (leafId: string) => void;
   onForkFromTrunk: (trunkId: string) => void;
@@ -360,24 +363,42 @@ interface MindMapInnerProps {
   onRegenerateNode: (nodeId: string) => void;
 }
 
-function MindMapInner({
+function sameIds(a: Set<string>, b: Set<string>) {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+function sameTree(a: Chapter, b: Chapter) {
+  if (a === b) return true;
+  if (a.id !== b.id || a.rootNodeId !== b.rootNodeId || a.outline !== b.outline) return false;
+  const ids = Object.keys(a.nodes);
+  if (ids.length !== Object.keys(b.nodes).length) return false;
+  return ids.every(id => {
+    const prev = a.nodes[id]!;
+    const next = b.nodes[id];
+    if (prev === next) return true;
+    if (!next) return false;
+    // 流式追加只替换正文或追问列表。保留其余字段的比较，包括新增和移除的可选字段。
+    const keys = Object.keys({ ...prev, ...next }) as (keyof KnowledgeNode)[];
+    return keys.every(key => key === 'content' || key === 'turns' || prev[key] === next[key]);
+  });
+}
+
+const MindMapInner = memo(function MindMapInner({
   chapter,
   activeTrunkId,
   activeLeafId,
   visibleTrunkIds,
   streamingNodeIds,
   theme,
-  onSelectTrunk,
-  onSelectLeaf,
-  onForkFromTrunk,
-  onPromoteLeaf,
-  onDemoteTrunk,
-  onMoveNode,
-  onToggleLeafStyle,
-  onRenameNode,
-  onDeleteNode,
-  onRegenerateNode,
-}: MindMapInnerProps) {
+  actions,
+}: MindMapState & { actions: MindMapActions }) {
+  const {
+    onSelectTrunk, onSelectLeaf, onForkFromTrunk, onPromoteLeaf, onDemoteTrunk,
+    onMoveNode, onToggleLeafStyle, onRenameNode, onDeleteNode, onRegenerateNode,
+  } = actions;
   const language = useLanguage();
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -668,12 +689,30 @@ function MindMapInner({
       />
     </div>
   );
-}
+}, (a, b) => a.actions === b.actions && a.theme === b.theme &&
+  a.activeTrunkId === b.activeTrunkId && a.activeLeafId === b.activeLeafId &&
+  sameIds(a.visibleTrunkIds, b.visibleTrunkIds) && sameIds(a.streamingNodeIds, b.streamingNodeIds) &&
+  sameTree(a.chapter, b.chapter));
 
-export const MindMapPane = memo(function MindMapPane(props: MindMapInnerProps) {
+export const MindMapPane = memo(function MindMapPane(props: MindMapState & MindMapActions) {
+  // 跳转和分叉等操作会捕获最新章节。复用画布时仍调用最新操作，菜单随可用操作变化。
+  const latest = useRef(props);
+  useLayoutEffect(() => { latest.current = props; });
+  const actions = useMemo<MindMapActions>(() => ({
+    onSelectTrunk: id => latest.current.onSelectTrunk(id),
+    onSelectLeaf: id => latest.current.onSelectLeaf(id),
+    onForkFromTrunk: id => latest.current.onForkFromTrunk(id),
+    onRegenerateNode: id => latest.current.onRegenerateNode(id),
+    onRenameNode: (id, title) => latest.current.onRenameNode(id, title),
+    onDeleteNode: id => latest.current.onDeleteNode(id),
+    onPromoteLeaf: props.onPromoteLeaf && (id => latest.current.onPromoteLeaf?.(id)),
+    onDemoteTrunk: props.onDemoteTrunk && (id => latest.current.onDemoteTrunk?.(id)),
+    onMoveNode: props.onMoveNode && (id => latest.current.onMoveNode?.(id)),
+    onToggleLeafStyle: props.onToggleLeafStyle && ((id, style) => latest.current.onToggleLeafStyle?.(id, style)),
+  }), [!!props.onPromoteLeaf, !!props.onDemoteTrunk, !!props.onMoveNode, !!props.onToggleLeafStyle]);
   return (
     <ReactFlowProvider key={props.chapter.id}>
-      <MindMapInner {...props} />
+      <MindMapInner {...props} actions={actions} />
     </ReactFlowProvider>
   );
 });

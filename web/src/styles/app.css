@@ -1942,6 +1942,15 @@ html[data-theme="swiss"] .tree-leaf-pill { border-radius: 2px 3px 3px 3px; }
 }
 .toast--reader > span { text-wrap: balance; }
 .toast--reader .toast-settings { flex: none; white-space: nowrap; }
+.app-shell:has(.modal-backdrop) .toast--reader {
+  z-index: 90;
+  left: 50%;
+  top: auto;
+  bottom: 12px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+.app-shell:has(.modal-backdrop) .toast--reader :is(a, button) { pointer-events: auto; }
 
 /* ================= Mastery Toggle, Feynman Self-Check & Reference Sources ================= */
 .leaf-mastery-btn {

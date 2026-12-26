@@ -1,5 +1,19 @@
 # 版本记录 · Changelog
 
+## 0.6.1 · 尚未发布 / Unreleased
+
+- 书架按需加载阅读器，显示今日复习数量时无需加载题目。生成新书或新章节期间切到别处，回复到达后继续留在你正在读的位置。
+- 搜索换词或切换范围后，不会误开上一批结果。中文输入法确认选字时不会跳页。从导图里点搜索结果或复习卡片可以直接回到正文。
+- 中断后重新打开书库，可以搜到已保存的正文与追问。新生成的片段会一同保存已核验的出处。复习续写时，即使个别题目核对失败，也能切换查看保留下来的讲解和原稿。
+- 检索长中文问题时兼顾末尾关键词。中文考纲命中后，仍会查找所选外语教材。修复部分 PDF 把参考文献之后的章节或习题一起排除的问题。
+- 伴学收到提醒后，点击预览会读取最新的已完成消息。预览期间解除关联，继续分析时不会自动关联回去。
+
+The bookshelf loads less up front. Late replies no longer move you away from another book or section. Search waits for the current results, respects text composition and opens the passage from map view.
+
+Saved partial answers and follow-ups are searchable after restart. New checkpoints keep verified citations. Exam review preserves useful work when a later question needs checking. Search covers more of long Chinese queries, foreign-language readings and chapters following a bibliography.
+
+Learn by doing refreshes new messages when you open the preview and respects your choice to unlink a chat.
+
 ## 0.6.0 · 2026-12-25
 
 - 伴学新增「发现」和「拓展」。对照你和 AI 的原话找出偏差，复制指令继续工作。也可以只用勾选的记忆找新做法。可从最近的 Codex 会话直接导入，搜索记忆或接着读新消息。切换时保留各条追问草稿，重开回到上次的结果。

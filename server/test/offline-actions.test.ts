@@ -28,7 +28,7 @@ const reader = (connected = false) => `
   api.saveApiKey=async input=>({settings:settings={...settings,apiKey:input}});
   api.updateProvider=async patch=>(settings={...settings,...patch});
   api.getSearchConfig=async()=>({provider:'off',configured:{}});
-  api.getDueReviews=async()=>({cards:[]});
+  api.getReviewCounts = async () => ({dueToday:0,totalCards:0,completedToday:0,deferredCount:0});
   api.latestQuizAnswers=async()=>({answers:[]});
   api.listBooks=async()=>({books:[book]});
   api.getBook=async()=>({book:structuredClone(book)});
@@ -93,6 +93,7 @@ async function openSettings(page: Page, form: string) {
 
 async function connect(page: Page) {
   await page.getByRole('button',{name:'本地 Ollama',exact:true}).click();
+  await page.locator('#api-model-input').fill('sample');
   await page.getByRole('button',{name:'保存并启用'}).click();
   await page.locator('.conn-btn:not(.is-warn)').waitFor();
   await page.getByRole('button',{name:'关闭设置'}).click();

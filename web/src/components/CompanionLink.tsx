@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
-import type { CompanionProject, TranscriptPreview } from '../../../server/src/shared/companion';
+import type { CompanionProject } from '../../../server/src/shared/companion';
 import { companionApi } from '../lib/companion';
 import { t, useLanguage } from '../lib/language';
 
@@ -8,7 +8,6 @@ export function FollowLink({
   projectId,
   multiple,
   link,
-  open,
   following,
   setFollowing,
   busy,
@@ -23,16 +22,16 @@ export function FollowLink({
   reload: () => void;
   cancel: () => void;
   link: CompanionProject['links'][number];
-  open: (data: TranscriptPreview) => void;
   following: boolean;
   setFollowing: (next: boolean) => void;
 }) {
   useLanguage();
-  const [pending, setPending] = useState<TranscriptPreview>();
+  // Keep only a notification. More replies can arrive before the reader opens it.
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (!following) {
-      setPending(undefined);
+      setPending(false);
       return;
     }
     if (pending) return;
@@ -48,7 +47,7 @@ export function FollowLink({
         );
         if (signal.aborted) return;
         setError(false);
-        if (data.messages.length && data.messages.at(-1)!.id !== link.lastMessage) setPending(data);
+        if (data.messages.length && data.messages.at(-1)!.id !== link.lastMessage) setPending(true);
       } catch {
         if (!signal.aborted) {
           setFollowing(false);
@@ -74,7 +73,7 @@ export function FollowLink({
         )}
         disabled={busy && !checking}
         className={pending ? 'primary-btn' : 'secondary-btn'}
-        onClick={() => (checking ? cancel() : pending ? open(pending) : reload())}
+        onClick={checking ? cancel : reload}
       >
         {checking ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
         {checking

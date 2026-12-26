@@ -79,6 +79,61 @@ it('中问英德资料只为本轮问题补查一次，译问不成为证据，�
   expect(g.promptText).not.toMatch(/另一个标题|How does infiltration|Was passiert|不能引用/);
 });
 
+it('中文考纲精确命中短词后仍补查所选英文教材，只用原问改写一次', async () => {
+  const b = await library(['<!-- page:1 -->\n考试范围包括下渗。', first, second]);
+  const ids = b.sources!.slice(0, 2).map((s) => s.id);
+  const q = '下渗';
+  const calls: unknown[] = [];
+  const rewrite: SearchRewrite = async (requests) => {
+    calls.push(requests);
+    return [{ id: 'Q1', language: 'en', question: 'Infiltration', terms: ['infiltration'] }];
+  };
+  const g = await store.groundSources(b, q + ' 划词内容', 1200, ids, '', undefined, q, undefined, rewrite);
+  expect(calls).toEqual([[{ id: 'Q1', question: q, languages: ['en'] }]]);
+  expect(g.citations.map((c) => c.tag)).toEqual(['S1:p1', 'S2:p58']);
+  expect(g.promptText).toContain('考试范围包括下渗');
+  expect(g.promptText).toContain('the infiltration front');
+});
+
+it('同语种只补查未命中的教材，已命中的原文与关联源码不参与改写', async () => {
+  const covered = first.replace('<!-- page:2 -->', '<!-- page:2 -->\n下渗');
+  const b = await library([covered, first]);
+  const { source } = await store.addBookSource(b.id, { kind: 'local-file', title: 'local', content: second });
+  b.sources!.push(source);
+  const calls: unknown[] = [];
+  const lookup: SearchRewrite = async (requests) => {
+    calls.push(requests);
+    return [{ id: 'Q1', language: 'en', question: 'Infiltration', terms: ['infiltration'] }];
+  };
+  const q = '下渗';
+  const ids = [b.sources![0]!.id, source.id];
+  const only = await store.groundSources(b, q, 1200, ids, '', undefined, q, undefined, lookup);
+  expect(only.citations.map((c) => c.tag)).toEqual(['S1:p2']);
+  expect(calls).toEqual([]);
+  const all = await store.groundSources(b, q, 1200, undefined, '', undefined, q, undefined, lookup);
+  expect(calls).toEqual([[{ id: 'Q1', question: q, languages: ['en'] }]]);
+  expect(all.citations.map((c) => c.tag)).toEqual(['S1:p2', 'S2:p58']);
+});
+
+it('原问命中后最多一次补查四种语言，改写为空仍保留原问出处', async () => {
+  const b = await library([
+    '<!-- page:1 -->\n考纲要求掌握下渗。',
+    first,
+    second,
+    'この地域では雨が多く、地表の水がゆっくりと地中に移動する。',
+    '비가 내리면 물은 흙 속으로 스며들어 지하로 이동한다.',
+    'Вода медленно проникает в почву после сильного дождя на склоне горы.',
+  ]);
+  const q = '下渗';
+  const calls: unknown[] = [];
+  const g = await store.groundSources(b, q, 1200, undefined, '', undefined, q, undefined, async (requests) => {
+    calls.push(requests);
+    return [];
+  });
+  expect(calls).toEqual([[{ id: 'Q1', question: q, languages: ['en', 'de', 'ja', 'ko'] }]]);
+  expect(g.citations.map((c) => c.tag)).toEqual(['S1:p1']);
+});
+
 it('优先当前问题的已核原词，不为相邻考点付费或把整章挤进来', async () => {
   const book = await library([
     pages(

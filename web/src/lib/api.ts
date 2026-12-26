@@ -38,6 +38,13 @@ import type {
 
 export type ConceptSelection = { ticket: string; sourceId: string; labels: string[] };
 
+export interface ReviewCounts {
+  dueToday: number;
+  deferredCount: number;
+  completedToday: number;
+  totalCards: number;
+}
+
 import { t, type StudyLanguages } from './language';
 import type { LanguagePreferences } from '../../../server/src/shared/language';
 
@@ -522,11 +529,11 @@ export const api = {
   restoreBookBackup: (file: File) =>
     requestJson<{ book: Book }>('/api/books/restore', { method: 'POST', body: file }),
 
-  searchNodes: (q: string, opts?: { bookId?: string; limit?: number }) => {
+  searchNodes: (q: string, opts?: { bookId?: string; limit?: number; signal?: AbortSignal }) => {
     const params = new URLSearchParams({ q });
     if (opts?.bookId) params.set('bookId', opts.bookId);
     if (opts?.limit) params.set('limit', String(opts.limit));
-    return requestJson<{ hits: NodeSearchHit[] }>(`/api/search?${params.toString()}`);
+    return requestJson<{ hits: NodeSearchHit[] }>(`/api/search?${params.toString()}`, { signal: opts?.signal });
   },
 
   changeQuiz: (bookId: string, chapterId: string, nodeId: string, payload: {
@@ -562,6 +569,8 @@ export const api = {
     requestJson<{ answers: Pick<QuizAttempt, 'chapterId' | 'nodeId' | 'questionHash' | 'selectedIndex' | 'correctIndex' | 'isCorrect'>[] }>(
       `/api/books/${encodeURIComponent(bookId)}/quiz-answers`,
     ),
+
+  getReviewCounts: () => requestJson<ReviewCounts>('/api/review/due?countsOnly=1'),
 
   getDueReviews: (opts?: { bookId?: string; cap?: number }) => {
     const params = new URLSearchParams();

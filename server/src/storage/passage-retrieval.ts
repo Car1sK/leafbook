@@ -281,11 +281,15 @@ export async function retrievePassages(options: Options): Promise<Hit[]> {
         (h) => sourcePhrase(h, labels) && h.sourceKind !== 'local-file',
       )
     : [];
+  // A literal match in a syllabus covers that file alone. Keep the original
+  // search over all selected files, but only translate for the remaining ones.
   const covered = new Set([...glossary, ...(options.verified ?? [])].map((h) => h.sourceId));
-  const groups =
-    rewrite && !raw.some((h) => hasTerm(h, q))
-      ? (await languages.groups(bookId, docs, q)).filter((group) => group.ids.some((id) => !covered.has(id)))
-      : [];
+  if (rewrite) {
+    for (const hit of raw) if (hasTerm(hit, q)) covered.add(hit.sourceId);
+  }
+  const groups = rewrite
+    ? await languages.groups(bookId, docs.filter((s) => !covered.has(s.id)), q)
+    : [];
   const variants =
     groups.length && rewrite
       ? await rewrite([{ id: 'Q1', question: q, languages: groups.map((g) => g.language) }])

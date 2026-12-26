@@ -332,6 +332,24 @@ const storageFixture = `
   render();
 `;
 
+browserTest('初次切换服务不把默认 OpenAI 模型带给其他平台或免密服务', storageFixture, async page => {
+  const button = (name: string) => page.getByRole('button', { name, exact:true });
+  await button('关闭设置').click();
+  await page.evaluate("reopen(true,{configured:false,keyMatchesBaseUrl:false,baseUrl:'https://api.openai.com/v1',model:'gpt-4o-mini'})");
+  const model = page.locator('#api-model-input');
+  await button('DeepSeek').click();
+  expect(await model.inputValue()).toBe('');
+  await button('OpenAI').click();
+  expect(await model.inputValue()).toBe('gpt-4o-mini');
+  await button('本地 Ollama').click();
+  expect(await model.inputValue()).toBe('');
+  await button('保存并启用').click();
+  expect(await model.evaluate((el:HTMLInputElement) => el.validity.valueMissing)).toBe(true);
+  await button('测试连接').click();
+  await page.getByText('请填写要使用的模型名称。').waitFor();
+  expect(await page.evaluate('calls')).toEqual([]);
+});
+
 browserTest('Linux 首次仅预选本机，保留已有地址和模型，收到空列表或失败不显示成功', storageFixture, async page => {
   const button = (name: string) => page.getByRole('button', { name, exact:true });
   const url = page.locator('#api-base-url');
@@ -566,7 +584,7 @@ browserTest('离线阅读可继续，打开设置提示保留八秒，普通和�
     chatgpt:{available:false,session:{status:'disconnected'},usageUrl:'https://usage.invalid/'}
   });
   api.getSearchConfig = async () => ({provider:'off',configured:{}});
-  api.getDueReviews = async () => ({cards:[]});
+  api.getReviewCounts = async () => ({dueToday:0,totalCards:0,completedToday:0,deferredCount:0});
   api.latestQuizAnswers = async () => ({answers:[]});
   api.listBooks = async () => ({books:[book]});
   window.failList = limit => { api.listBooks = async () => { throw Error(limit ? CHATGPT_LIMIT_MESSAGE : '读取书架失败。'); }; };

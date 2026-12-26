@@ -1,6 +1,49 @@
 import { expect, it, vi } from 'vitest';
 import type { Book, KnowledgeNode } from '../../web/src/types.js';
-import { applyNodeEdit, ReaderStreams, type StreamChannel } from '../../web/src/lib/reader-streams.js';
+import { appendFrame, applyNodeEdit, preserveStreams, ReaderStreams, type StreamChannel } from '../../web/src/lib/reader-streams.js';
+
+it('晚到的书本快照仍连接新旁支、补讲小节与新章主干，保持其他章节原样', () => {
+  const root = {id:'root', parentId:null, childrenIds:['end']};
+  const end = {id:'end', parentId:'root', childrenIds:[]};
+  const incoming = {chapters:[
+    {id:'ch', nodes:{root,end}, outline:{parts:[{id:'two'}]}},
+    {id:'new', nodes:{}}, {id:'other',nodes:{}},
+  ]} as unknown as Book;
+  const current = {chapters:[
+    {id:'ch', nodes:{
+      leaf:{id:'leaf',parentId:'root',childrenIds:[],content:'新旁支'},
+      middle:{id:'middle',parentId:'root',childrenIds:['end'],outlinePartId:'two'},
+    }},
+    {id:'new',nodes:{first:{id:'first',parentId:null,childrenIds:[]}},outline:{parts:[{id:'one',nodeId:'first'}]}},
+  ]} as unknown as Book;
+  const result = preserveStreams(incoming, current, new Set(['leaf','middle','first']));
+  expect(result.chapters[0]!.nodes.root!.childrenIds).toEqual(['middle','leaf']);
+  expect(result.chapters[0]!.nodes.end!.parentId).toBe('middle');
+  expect(result.chapters[0]!.outline!.parts[0]!.nodeId).toBe('middle');
+  expect(result.chapters[1]).toMatchObject({rootNodeId:'first',status:'generating',outline:current.chapters[1]!.outline});
+  expect(result.chapters[2]).toBe(incoming.chapters[2]);
+  const withRoot = {chapters:[{id:'new',rootNodeId:'first',nodes:{first:current.chapters[1]!.nodes.first}}]} as unknown as Book;
+  expect(preserveStreams(withRoot,current,new Set(['first'])).chapters[0]!.outline).toBe(current.chapters[1]!.outline);
+  expect(root.childrenIds).toEqual(['end']);
+  expect(end.parentId).toBe('root');
+});
+
+it('流式正文和追问按帧一起追加，未接收文字的章节不扫描也不复制节点', () => {
+  const untouched = {id:'other', get nodes() { throw Error('不得遍历无关章节'); }};
+  const original = { chapters:[
+    untouched, {id:'first',nodes:{a:{content:'甲'}, b:{turns:[{id:'t',content:'问题'}]}}},
+    {id:'second',nodes:{c:{content:'丙'}}},
+  ] } as unknown as Book;
+  const next = appendFrame(original, new Map([
+    ['a',{chapterId:'first',text:'一'}], ['b',{chapterId:'first',turnId:'t',text:'二'}],
+    ['c',{chapterId:'second',text:'三'}], ['deleted',{chapterId:'second',text:'旧'}],
+  ]));
+  expect(next.chapters[0]).toBe(untouched);
+  expect(next.chapters[1]?.nodes).toEqual({a:{content:'甲一'}, b:{turns:[{id:'t',content:'问题二'}]}});
+  expect(next.chapters[2]?.nodes).toEqual({c:{content:'丙三'}});
+  expect(original.chapters[1]?.nodes.a?.content).toBe('甲');
+  expect(appendFrame(next, new Map([['deleted',{chapterId:'first',text:'旧'}]]))).toBe(next);
+});
 
 function controlled() {
   let channel: StreamChannel;

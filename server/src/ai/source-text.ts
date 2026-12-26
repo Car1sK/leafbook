@@ -46,11 +46,37 @@ export function cleanPagedText(raw: string): string {
 export const referenceHeading = /^(?:#{1,3}\s*)?(?:References|Bibliography|参考文献)$/i;
 export const appendixPattern = /^(?:#{1,3}\s*)?(?:\d+(?:\.\d+)*\.?\s+)?(?:(?:Appendix(?:es)?|Appendices|Supplementary Materials?|Supporting Information)\b|附录|补充材料)/i;
 
-// Textbooks often have a bibliography at the end of each chapter. Do not
-// treat page numbers in running headers or "see Chapter ..." as boundaries.
-export function resumesAfterReferences(line: string): boolean {
-  return appendixPattern.test(line) ||
-    /^(?:#{1,6}\s*)?(?:(?:chapter|unit|part)\s+(?:\d+|[IVXLCDM]+)\b|第\s*[零〇一二三四五六七八九十百\d]+\s*(?:章|篇|单元)|(?:answers to (?:problems|exercises)|习题答案|习题解答|索引|index)\s*$)/i.test(line);
+const chapterLabel = /^(?:(?:chapter|unit|part|lecture|lesson)\s+(?:\d{1,3}|[IVXLCDM]+)|第\s*[零〇一二三四五六七八九十百\d]+\s*(?:章|篇|单元|讲|节))/i;
+const sectionName = /^(?:exercises|problems|answers to (?:problems|exercises)|习题|练习题?|思考题|习题答案|习题解答|索引|index)$/i;
+const numberedHeading = /^#{1,6}\s+(\d{1,2}(?:\.\d{1,2})*)/;
+const numberedTitle = /^(?:\.?\s+(?=[\p{Lu}\p{Lo}])|\s*[:：–—-]\s*)(\p{L}[\p{L}\p{M} '&’:/：-]*)$/u;
+const namedTitle = /^(?:\.?\s+(?=[\p{Lu}\p{Lo}\d])|\s*[:：–—-]\s*|(?=\p{Script=Han}))(.+)$/u;
+const citationLine = /^(?:\[\d+\]|doi:|https?:\/\/)|[,(，]\s*(?:19|20)\d{2}\b/i;
+
+// A bare number can be a bibliography entry. Require a marked heading and
+// a title, even though a named chapter or lecture can stand on its own.
+export function resumesAfterReferences(line: string, following?: string): boolean {
+  if (appendixPattern.test(line)) return true;
+  const text = line.replace(/^#{1,6}\s*/, '');
+  if (sectionName.test(text)) return true;
+  if (text.length > 90) return false;
+  const label = chapterLabel.exec(text)?.[0];
+  const prefix = label ?? numberedHeading.exec(line)?.[1];
+  if (!prefix) return false;
+  if (label !== text) {
+    const title = (label ? namedTitle : numberedTitle).exec(text.slice(prefix.length))?.[1];
+    if (!title || referenceHeading.test(title) || !/\p{L}/u.test(title) ||
+        /[。.!?！？]$|[|·]\s*\d+$/u.test(title) || citationLine.test(title)) return false;
+  }
+
+  // PDF formatting can promote a reference number or page header to ##.
+  // Look for body text rather than another entry or a publication line.
+  if (following === undefined) return true;
+  const next = /^\s*(?:<!-- page:\d+ -->\s*)*([^\r\n]*)/.exec(following)?.[1] ?? '';
+  if (citationLine.test(next) || referenceHeading.test(next)) return false;
+  if (label) return true;
+  return !!next && next !== '<!-- ref-section:end -->' &&
+    !/^(?:#{1,6}\s+)?(?:\d+[.)]?\s+|\(\d+\))/.test(next);
 }
 
 export function filterReferences(content: string) {
@@ -61,10 +87,10 @@ export function filterReferences(content: string) {
   const visible = content.replace(/^<!-- ref-section:start -->\r?$[\s\S]*?(?:^<!-- ref-section:end -->\r?$|(?![\s\S]))/gm,
     section => {
       let hidden = true;
-      return section.replace(/^[^\r\n]+/gm, line => {
+      return section.replace(/^[^\r\n]+/gm, (line, offset) => {
         if (line === '<!-- ref-section:start -->' || line === '<!-- ref-section:end -->') return '';
         if (/^<!--\s*page:\d+\s*-->/.test(line)) return line;
-        if (hidden && resumesAfterReferences(line.trim())) {
+        if (hidden && resumesAfterReferences(line.trim(), section.slice(offset + line.length))) {
           hidden = false;
           resumed = true;
         }

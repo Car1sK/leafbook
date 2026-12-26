@@ -295,6 +295,28 @@ it.each([
   });
 });
 
+it('续写完成一道题但下一道未通过核对时，保留补写内容和先前存稿', async () => {
+  const split = reliable.indexOf('用同期记录');
+  await exercise([historyPlan, reliable + '\n\n' + stance, reliable.slice(split) + '\n\n### 立场比较\n仅有标题。', ''],
+    async ({ post, store }) => {
+      const { book } = await post('/generate-outline', historyInput);
+      const cid = book.chapters[0].id;
+      const path = '/' + book.id + '/chapters/' + cid;
+      const node = (await post(path + '/generate')).at(-1).node;
+      const seed = reliable.slice(0, split);
+      await store.mutateBook(book.id, b => {
+        const ch = b.chapters[0]!;
+        ch.status = 'error';
+        Object.assign(ch.nodes[node.id]!, {status:'error',content:seed});
+      });
+      const result = (await post(path + '/nodes/' + node.id + '/retry', {resume:true})).at(-1);
+      expect(result.node).toMatchObject({status:'error',version:2});
+      expect(result.node.content).toContain(reliable);
+      expect(result.node.content).toContain('讲解待核');
+      expect((await store.selectAnswerVersion(book.id,cid,node.id,{from:2,version:1})).content).toBe(seed);
+    });
+});
+
 it('一类题一次读完，只有引用但没有方法的段落须定向补讲，已通过的段落原样保留', async () => {
   const hollow = '### 立场比较\n本节很重要，详见材料。[S1:p3] [S2:p6]';
   await exercise([historyPlan, reliable + '\n\n' + hollow, stance], async ({ post, prompts, store }) => {
@@ -1331,6 +1353,60 @@ it('对比追问保留原题和新文件，变量 s3 与自动附带的标题不
     expect(prompts[2]).toContain('补充档案中的任意特例');
     for (const turn of prompts.slice(2)) expect(turn).toContain('成文日期决定回忆偏差风险');
     expect(prompts[3]).not.toContain('补充档案中的任意特例');
+  });
+});
+
+it('深学切复习只在章首重生成成功后替换旧提纲，速查同样使用当前档位', async () => {
+  const deep = '<<<OUTLINE_JSON>>>\n' + JSON.stringify({parts:[
+    { title:'概念',goal:'先读定义' },{ title:'深入',goal:'再看资料' }
+  ]}) + '\n<<<PART_1>>>\n旧版讲解。';
+  await exercise([deep,'',reliable,'速查版结论。'],async ({post,prompts,store})=>{
+    const book = await store.createBook({ ...historyInput,learningMode:'deep',overview:'',
+      chapters:[{title:'证据可靠性',summary:'回忆录',keyConcepts:['证据可靠性'],sourceRefs:['S1','S2']}] });
+    const chapter = async () => (await store.getBook(book.id))!.chapters[0]!;
+    const path = '/' + book.id + '/chapters/' + book.chapters[0]!.id;
+    const node = (await post(path + '/generate')).at(-1).node;
+    const original = await chapter();
+    expect(original.outline!.parts).toHaveLength(2);
+    const retry = path + '/nodes/' + node.id + '/retry';
+    await store.setBookLearningMode(book.id,'review');
+    const failed = (await post(retry,{regenerate:true})).at(-1);
+    expect(failed.type).toBe('error');
+    expect((await chapter()).outline).toEqual(original.outline);
+    expect((await chapter()).nodes[node.id]!.content).toBe(node.content);
+    const review = (await post(retry,{regenerate:true})).at(-1);
+    expect(prompts.at(-1)).toContain('卷面答案');
+    expect(review).toMatchObject({type:'done',node:{content:reliable,version:2}});
+    expect(review.outline.review.methods[0].name).toBe('证据可靠性');
+    expect(review.outline.parts[0].nodeId).toBe(node.id);
+    await store.setBookLearningMode(book.id,'fast');
+    const fast = (await post(retry,{regenerate:true})).at(-1);
+    expect(fast).toMatchObject({type:'done',outline:null,node:{version:3,content:'速查版结论。'}});
+    expect((await chapter()).outline).toBeUndefined();
+  });
+});
+
+it('已有材料缺口切到只出题，直接打开或重生成失败都不改写旧提纲', async () => {
+  await exercise(['{"methods":[]}'],async ({post,store}) => {
+    const book = await store.createBook({title:'试卷',overview:'',learningMode:'deep',goal:'只列出原题，不给答案',
+      chapters:[{title:'解题',summary:'材料',keyConcepts:[]}]});
+    await store.mutateBook(book.id,b=>{
+      const ch = b.chapters[0]!;
+      ch.rootNodeId = 'root';
+      ch.status = 'ready';
+      ch.nodes.root = {id:'root',title:'旧章',content:'**材料缺口** 缺失。',kind:'lecture',parentId:null,
+        childrenIds:[],status:'ready',outlinePartId:'old',createdAt:b.createdAt,updatedAt:b.createdAt};
+      ch.outline={createdAt:b.createdAt,parts:[{id:'old',index:1,title:'首节',goal:'入门',nodeId:'root'},
+        {id:'next',index:2,title:'深入',goal:'应用'}]};
+    });
+    await store.setBookLearningMode(book.id,'review');
+    const chapter = async () => (await store.getBook(book.id))!.chapters[0]!;
+    const original = await chapter();
+    const path = '/' + book.id + '/chapters/' + original.id + '/generate';
+    expect((await post(path)).chapter.outline).toEqual(original.outline);
+    expect((await post(path,{regenerate:true})).at(-1).type).toBe('error');
+    expect((await chapter()).outline).toEqual(original.outline);
+    expect((await chapter()).nodes.root).toEqual(original.nodes.root);
   });
 });
 

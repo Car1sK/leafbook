@@ -52,6 +52,11 @@ export function reviewNeeds(
   return needs;
 }
 
+export function supplementRoom(budget: number, evidence: string) {
+  const room = budget - evidence.length - 2;
+  return room >= 160 ? room : 0;
+}
+
 // Only the unfilled tasks compete for the remaining context. An already
 // grounded question must not be displaced by a newly found multi-topic page.
 export async function supplementReview(
@@ -61,8 +66,8 @@ export async function supplementReview(
   budget: number,
   lookup: (partial: ReviewGuide, room: number) => Promise<GroundedSourceContext>,
 ): Promise<GroundedSourceContext | undefined> {
-  const room = budget - first.evidence.length - 2;
-  if (room < 160 || !needs.length) return;
+  const room = supplementRoom(budget, first.evidence);
+  if (!room || !needs.length) return;
   const extra = await lookup({ ...guide, methods: needs.map(n => guide.methods[n.index]!) }, room);
   if (!extra.promptText || !extra.evidence) return;
   const evidence = first.review.tasks.map(({ examples, support, answers, contrasts, unreadable }) => ({
