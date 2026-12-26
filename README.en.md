@@ -69,12 +69,12 @@ The original exercise has just two 4s, so the answer is index 4. The sample quiz
 
 All installers include both sample languages, local search and a bundled Node.js runtime. To switch languages, use the globe in the top bar or open Settings.
 
-[Version 0.6.0](https://github.com/Car1sK/leafbook/releases/tag/v0.6.0) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
+[Version 0.6.1](https://github.com/Car1sK/leafbook/releases/tag/v0.6.1) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
 
-- **Windows** [x64 installer](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Windows-x64-Setup.exe) · Open LeafBook from Start.
-- **macOS** [Apple silicon and Intel](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-macOS-universal.pkg) · Open it from Applications.
-- **Ubuntu / Debian** [amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-arm64.deb)
-- **Fedora / RPM** [x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.0/LeafBook-0.6.0-Linux-aarch64.rpm)
+- **Windows** [x64 installer](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/LeafBook-0.6.1-Windows-x64-Setup.exe) · Open LeafBook from Start.
+- **macOS** [Apple silicon and Intel](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/LeafBook-0.6.1-macOS-universal.pkg) · Open it from Applications.
+- **Ubuntu / Debian** [amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/LeafBook-0.6.1-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/LeafBook-0.6.1-Linux-arm64.deb)
+- **Fedora / RPM** [x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/LeafBook-0.6.1-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.1/LeafBook-0.6.1-Linux-aarch64.rpm)
 
 The Windows and macOS installers are unsigned. The Mac package is also unnotarized. If installation is blocked, you can [run from source](#run-from-source). Linux supports offline reading and local Ollama. Encrypted API key storage and account sign-in require Windows or macOS.
 
