@@ -143,6 +143,10 @@ const triple = { ...basic, question: '1+1+2 等于几？', explanation: '原始�
 const other = { ...basic, question: '1+3 等于多少？' };
 const reading = {
   foreign: true,
+  points: [
+    {role:'goal',text:'要找最少需要的座位数。',quote:'what is the fewest you can use?'},
+    {role:'constraint',text:'至少要有四个座位。',quote:'at least four seats'},
+  ],
   steps: [
     {quote:'at least',prompt:'是否包括界限本身？',options:['包括','不包括'],answerLetter:'A',answerText:'包括',why:'at least 表示至少，可以取等号。'},
     {quote:'fewest',prompt:'取哪一端？',options:['最大','最小'],answerLetter:'B',answerText:'最小',why:'fewest 问满足条件的最小数量。'},
@@ -172,17 +176,66 @@ it('读题辅助独立校验，缺失原文、重复歧义或泄题的步骤不�
   }
 });
 
+it('长题按所求、已知、限制排列，过滤错误原句、数字、单位和泄题，局部缺失不丢题', () => {
+  const question = 'At least 10 of the bags are damaged.\n  The flag is at $(2,8)$. Weight must be at least 15 kg. ' +
+    'Discard 50% of boxes. Dose is not less than 50 mg.\nWhat is the\n  smallest number of bags?';
+  const goal = {role:'goal',text:'求最少的袋数。',quote:'What is the smallest number of bags?'};
+  const given = {role:'given',text:'At least 10 bags are damaged.',quote:'At least 10 of the bags are damaged.'};
+  const coord = {role:'given',text:'旗子位于 $(2, 8)$。',quote:'The flag is at $(2,8)$.'};
+  const limit = {role:'constraint',text:'至少 15 kg。',quote:'at least 15 kg'};
+  const parse = (points:unknown[])=>parseQuizPayload(JSON.stringify({...basic,question,guide:{points}}))[0]!.item!;
+  const ok=parse([limit, given, goal, given, coord]);
+  expect(ok.guide).toEqual({foreign:false, steps:[], points:[{...goal,quote:'What is the\n  smallest number of bags?'},given,coord,limit]});
+  for (const bad of [
+    {...limit,quote:'15 kg'}, {...limit,quote:'less than 50 mg',text:'小于 50 mg。'},
+    {...limit,quote:'Discard 50% of boxes.',text:'丢掉 50 箱。'},
+    {...limit,quote:'must be at most 15 kg'}, {...limit,role:'method'},
+    ...['最多 15 kg。','至少 15 g。','至少 51 kg。','正确答案是 B。','B is the correct answer.', 'B 是正确选项。','5'].map(text=>({...limit,text})),
+  ]) {
+    const item = parse([given,bad]);
+    expect(item.guide?.points,JSON.stringify(bad)).toEqual([given]);
+    expect(quizKey(item)).toBe(quizKey(ok));
+  }
+});
+
+it('旧题已有步骤时只补要点，今日复习按错题快照核对归属，补读不改排期或原题',async()=>{
+  const previous = {...reading,points:undefined};
+  await scenario((p,i)=>i===0 ? block({...guided,guide:previous}) : i===1 ? choices(p,[0])
+    : JSON.stringify({points:reading.points, steps:reading.steps.slice(1), feedback:['改动','改动']}),
+    async ({post,raw,calls,path,bookId,chapterId,store})=>{
+      const done=(await post(path+'/generate')).at(-1);
+      const id=done.node.quality.quizzes[0].id;
+      const url=path+'/nodes/'+done.nodeId+'/quiz';
+      const first=await post(url,{action:'guide',from:1,questionHash:id});
+      expect(first.guide).toEqual(reading);
+      expect(calls[2]!.instructions).toContain('guide.points');
+      expect(JSON.parse(calls[2]!.messages[0]!.content)).toEqual({question:guided.question,options:guided.options});
+      await post('/api/books/'+bookId+'/quiz-attempts',{nodeId:done.nodeId,chapterId,questionHash:id,
+        questionText:guided.question,options:guided.options,selectedIndex:1,correctIndex:0});
+      const before=store.reviewEngine.getDueSummary().cards;
+      const input={action:'review-guide',cardId:before[0]!.id,questionHash:hashQuizQuestion(guided.question,guided.options)};
+      expect((await raw(url,{...input,questionHash:'changed'})).ok).toBe(false);
+      expect((await raw(path+'/nodes/wrong/quiz',input)).ok).toBe(false);
+      expect(calls).toHaveLength(3);
+      expect((await post(url,input)).guide).toEqual(reading);
+      expect(JSON.parse(calls[3]!.messages[0]!.content)).toEqual({question:guided.question,options:guided.options});
+      expect(store.reviewEngine.getDueSummary().cards).toEqual(before);
+      expect(before[0]?.prompt.guide?.points).toBeUndefined();
+      expect(await store.listQuizAttempts(bookId)).toHaveLength(1);
+    });
+});
+
 it('独立盲解完全隔离阅读引导，错题快照和单书恢复保留经解析的引导', async () => {
   await scenario((p,i)=>i===0 ? block(guided) : choices(p,[0]), async ({post,calls,store,path,bookId,chapterId})=>{
     const result=(await post(path+'/generate')).at(-1);
     expect(result.type).toBe('done');
     expect(calls).toHaveLength(2);
     expect(JSON.parse(calls[1]!.messages[0]!.content).items).toEqual([{id:'q1',question:guided.question,options:guided.options}]);
-    expect(calls[1]!.messages[0]!.content).not.toMatch(/包括界限|正好符合|feedback|steps/);
+    expect(calls[1]!.messages[0]!.content).not.toMatch(/包括界限|正好符合|feedback|steps|points|座位数/);
     const [hit] = await store.searchNodes('fewest');
     for (const preview of [hit?.snippet,condenseMarkdownContext(result.node.content,2000)]) {
       expect(preview).toContain('fewest');
-      expect(preview).not.toMatch(/answerLetter|answerText|正好符合|feedback|steps|hint|正好四个/);
+      expect(preview).not.toMatch(/answerLetter|answerText|正好符合|feedback|steps|points|座位数|hint|正好四个/);
     }
     const id=result.node.quality.quizzes[0].id;
     await post('/api/books/'+bookId+'/quiz-attempts',{nodeId:result.nodeId,chapterId,questionHash:id,
@@ -191,6 +244,11 @@ it('独立盲解完全隔离阅读引导，错题快照和单书恢复保留经�
     const copy=await store.restoreBackup(await store.exportBackup(bookId));
     expect(store.reviewEngine.getDueSummary({bookId:copy.id}).cards[0]?.prompt.guide).toEqual(reading);
     expect(exportBookMarkdown(copy)).toContain('是否包括界限本身');
+    expect(exportBookMarkdown(copy)).toContain('要找最少需要的座位数');
+    expect(store.reviewEngine.exportAnkiTsv(bookId)).toContain('至少要有四个座位');
+    const answer=await post(path+'/nodes/'+result.nodeId+'/quiz',{action:'guide',from:1,questionHash:id});
+    expect(answer.guide).toEqual(reading);
+    expect(calls).toHaveLength(2);
   });
 });
 
@@ -206,7 +264,7 @@ it('旧题由读者主动补读，不发答案与书本资料，不改题、不�
       expect((await raw(url,{...input,question:'不能从浏览器任意出题'})).ok).toBe(false);
       expect(calls).toHaveLength(2);
       const result=await post(url,input);
-      expect(result.guide).toEqual({foreign:true,steps:reading.steps});
+      expect(result.guide).toEqual({foreign:true,points:reading.points,steps:reading.steps});
       expect(JSON.parse(calls[2]!.messages[0]!.content)).toEqual({question:guided.question,options:guided.options});
       expect((await store.exportBackup(bookId))?.chapters).toEqual(before?.chapters);
       expect(await store.listQuizAttempts(bookId)).toHaveLength(0);

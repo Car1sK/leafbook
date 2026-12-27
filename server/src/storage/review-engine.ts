@@ -151,6 +151,11 @@ export class ReviewEngine {
     this.#db = db;
   }
 
+  readQuiz(cardId: string) {
+    const row = this.#db.prepare(CARD_BY_ID).get(cardId) as unknown as ReviewCardRow | undefined;
+    if (row?.card_type === 'quiz') return { ...rowToItem(row), explanationLanguage: row.explanationLanguage };
+  }
+
   #scheduledBook(bookId: string): StudyLanguages | undefined {
     return this.#db.prepare(`SELECT ${BOOK_LANGUAGE} FROM books b WHERE b.id = ? AND ${LONG_TERM_BOOK}`).get(bookId);
   }
@@ -539,6 +544,10 @@ export class ReviewEngine {
         frontParts.push(prompt.options.map((opt, idx) => `${String.fromCharCode(65 + idx)}. ${ankiText(opt)}`).join('\n'));
       }
       const backParts = row.card_type === 'quiz' ? [concept] : [];
+      if (prompt.guide?.points?.length) {
+        backParts.push('<b>' + studyText(row, '读题要点', 'Key information') + '</b>',
+          ...prompt.guide.points.map(point => ankiText(point.text)));
+      }
       if (prompt.answer) backParts.push(`<b>${studyText(row, '要点：', 'Key point: ')}</b>${ankiText(prompt.answer)}`);
       if (prompt.explanation) backParts.push(`<b>${studyText(row, '解析：', 'Explanation: ')}</b>${ankiText(prompt.explanation)}`);
       if (row.misconception) backParts.push(`<i>${studyText(row, '易错提醒：', 'Watch out: ')}${ankiText(row.misconception)}</i>`);

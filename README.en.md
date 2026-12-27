@@ -37,7 +37,7 @@ The original exercise has just two 4s, so the answer is index 4. The sample quiz
 
 ![The sample quiz shows the conflicting key and explanation and pauses grading](docs/media/quiz-conflict.en.png)
 
-In chapter 2 of the new offline sample, choose **Read in steps**. Select `half-open interval` to check which endpoint counts. Then decide which positions to rule out. The reading steps are ungraded and you can skip straight to the question. [How guided practice works](docs/guide.en.md#read-in-steps)
+In chapter 2 of the new offline sample, check the goal and constraints under **Key information**, then choose **Read in steps**. Select `half-open interval` to check which endpoint counts. Then decide which positions to rule out. The reading steps are ungraded and you can skip straight to the question. [How guided practice works](docs/guide.en.md#read-in-steps)
 
 [View the source beside the lesson](docs/media/folio.en.png) · [Try it offline](docs/guide.en.md#follow-the-sample)
 

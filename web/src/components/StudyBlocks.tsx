@@ -12,7 +12,6 @@ import {
   Workflow,
 } from 'lucide-react';
 import { parseQuizPayload, quizIdentity } from '../../../server/src/shared/quiz';
-import type { QuizGuide } from '../../../server/src/shared/quiz-guide';
 import { quizConflict } from '../../../server/src/shared/quality-rules';
 import { ChoiceExercise, useChoiceWork } from './ChoiceExercise';
 import { QuizConflictPanel } from './AnswerChecks';
@@ -252,41 +251,6 @@ export const QuizCard = memo(function QuizCard(props: QuizCardProps) {
   );
 });
 
-function RequestReading({context, hash, onReady}: {
-  context: QuizPersistenceContext; hash: string; onReady: (guide: QuizGuide) => void;
-}) {
-  const controller = React.useRef<AbortController | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => () => controller.current?.abort(), []);
-
-  async function request() {
-    if (controller.current || context.requireModel?.(t('分步读题', 'Read in steps')) === false) return;
-    const ctrl = new AbortController();
-    controller.current = ctrl;
-    setError('');
-    setLoading(true);
-    try {
-      const {guide} = await api.readQuiz(context.bookId, context.chapterId, context.nodeId,
-        {from:context.version ?? 1, turnId:context.turnId, questionHash:hash},ctrl.signal);
-      if (!ctrl.signal.aborted) onReady(guide);
-    } catch (e) {
-      if (!ctrl.signal.aborted) setError(e instanceof ApiError ? e.message : t('读题引导加载失败，仍可直接作答。','Could not load the reading guide. You can still answer.'));
-    } finally {
-      controller.current = null;
-      setLoading(false);
-    }
-  }
-  return <>
-    <button type="button" className="link-btn request-reading"
-      title={t('将本题题干和选项发给当前模型，只在这次阅读中使用。','Send the question and options to your model for this reading session.')}
-      onClick={() => loading ? controller.current?.abort() : void request()}>
-      {loading ? t('正在拆题 · 取消','Preparing steps · Cancel') : t('用 AI 分步读题','Read in steps with AI')}
-    </button>
-    {error && <div role="alert" className="study-quiz__hint">{error}</div>}
-  </>;
-}
-
 function QuizQuestions({
   rawJson,
   deferRender,
@@ -347,9 +311,7 @@ function QuizQuestions({
   }
 
   const safeIdx = Math.min(activeIdx, items.length - 1);
-  const [extra, setExtra] = useState<Record<number, QuizGuide>>({});
-  const guide = items[safeIdx]?.guide ?? extra[safeIdx];
-  const work = useChoiceWork(safeIdx, guide);
+  const work = useChoiceWork(safeIdx, items[safeIdx]?.guide);
 
   if (deferRender) {
     return (
@@ -421,16 +383,15 @@ function QuizQuestions({
       </div>
 
       <ChoiceExercise question={current.question} options={current.options} work={work}
-        guide={conflict || corrected ? undefined : guide}
+        guide={conflict || corrected ? undefined : work.guide}
+        loadGuide={quizContext?.ready && !corrected ? signal => {
+          if (quizContext.requireModel?.(t('读题引导', 'Reading guide')) === false) return;
+          return api.readQuiz(quizContext.bookId, quizContext.chapterId, quizContext.nodeId,
+            {from:quizContext.version ?? 1, turnId:quizContext.turnId, questionHash:current.hash}, signal);
+        } : undefined}
         selected={chosen} correct={correctIndex}
         disabled={saving || !!conflict || !!quizContext?.busy || quizContext?.ready === false}
         onChoose={handleSelectOption}>
-        {!guide && !answered && !conflict && !saving && quizContext?.ready && !quizContext.busy && (
-          <RequestReading key={safeIdx} context={quizContext} hash={current.hash} onReady={reading => {
-            setExtra(prev => ({...prev,[safeIdx]:reading}));
-            work.update({reading:true,step:0});
-          }}/>
-        )}
         {current.hint && hintOpenByIdx[safeIdx] && !answered && (
           <div className="study-quiz__hint">{t('提示：', 'Hint · ')}{renderInlineCardText(current.hint)}</div>
         )}

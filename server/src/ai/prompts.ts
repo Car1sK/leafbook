@@ -94,7 +94,7 @@ function prerequisiteGaps(book: Book, missing: { title: string }[]): string[] {
   )];
 }
 
-const practiceRequest = /练习|出题|测验|测试题|单选题|选择题|小测|\b(?:quiz(?:zes)?|reveal|practice|practise|exercises?|self[- ]?test|test me|multiple[- ]choice)\b/i;
+const practiceRequest = /练习|出(?:几|一|两|[0-9]+)?(?:道|个)?题|做题|刷题|自测|测验|测试题|单选题|选择题|小测|\b(?:quiz(?:zes)?|reveal|practice|practise|exercises?|self[- ]?test|test me|(?:give|ask) me (?:a|one|some|another|\d+) questions?|multiple[- ]choice)\b/i;
 
 function learningInstructions(book: Book, target: string, question = ''): string[] {
   const direction = [book.focusDirective, question].join(' ');
@@ -738,11 +738,11 @@ const CARD_MATH_RULE = String.raw`互动卡内数学式用 $...$ 或 $$...$$，�
 
 const LEARNING_CARDS_SYNTAX = [
   CARD_MATH_RULE,
-  '  a) 随堂小测卡：用 ```quiz 代码块输出严格 JSON：{"question":"简明题干（支持 $公式$）","options":["选项1","选项2","选项3"],"answerLetter":"A","answerText":"选项1","hint":"可选提示","explanation":"说明为什么选 A"}。只有一个正确答案，字母和对应的选项原文必须一致，不使用数字下标。',
+  '  a) 随堂小测卡：用 ```quiz 代码块输出严格 JSON：{"question":"完整题干（支持 $公式$）","options":["选项1","选项2","选项3"],"answerLetter":"A","answerText":"选项1","hint":"可选提示","explanation":"说明为什么选 A"}。这是基础字段，读题引导按要求放在同一对象的 guide 中，别遗漏 points。只有一个正确答案，字母和对应的选项原文必须一致，不使用数字下标。',
   '  b) 点击揭晓思考卡：用 ```reveal 代码块输出严格 JSON：{"title":"先自己想 10 秒：...","prompt":"可选补充情境或短句","answer":"简洁揭晓与原因"}，适合“猜输出/找错/先想再看”环节。',
 ].join('\n');
 
-const REVIEW_CARD_SYNTAX = CARD_MATH_RULE + '互动卡使用 JSON。quiz 含 question、options、answerLetter（正确选项字母 A 开始）、answerText（对应选项原文）、explanation（完整解题步骤且结论一致），仅一个正确选项，不使用数字下标；reveal 含 title、prompt、answer（完整解题步骤）。';
+const REVIEW_CARD_SYNTAX = CARD_MATH_RULE + '互动卡使用 JSON。quiz 含 question、options、guide（按读题要求含 points）、answerLetter（正确选项字母 A 开始）、answerText（对应选项原文）、explanation（完整解题步骤且结论一致），仅一个正确选项，不使用数字下标；reveal 含 title、prompt、answer（完整解题步骤）。';
 
 const LEARNING_CARDS_GUIDANCE_DEEP = [
   '深学每节只嵌入一张带 guide 的 ```quiz 单选卡，不用 ```reveal 代替。先讲懂原理，再让读者运用到改变一个条件的例子。开篇练辨认所问，中间练判断下一步，收尾练区分相似情形。优先用本节选入的外语题，出处放在卡片前。不要在正文提前报出答案。读者要求不出题或不提供答案时不出卡。',
@@ -784,7 +784,7 @@ function cardGuideEn(mode: LearningMode, requireCard = false) {
       ? 'After explaining the principle, give exactly one guided single-choice quiz in a ```quiz fence. Do not substitute a ```reveal. Ask what is required at the start, what move comes next in the middle, or how one changed condition affects the result at the end. Prefer a supplied foreign-language problem. Cite it before the card. Do not give the answer in the prose. Omit practice if requested.'
       : 'Add a self-check only if the reader requests one.',
     'Use a standalone ```quiz or ```reveal fence containing only strict JSON. Close with ``` on a separate line. Replace all sample values. Keep formulas in $...$ or $$...$$. Write each TeX backslash as two backslashes in JSON, e.g. "Find $\\\\frac{1}{2}$".',
-    'Quiz shape: {"question":"What follows?","options":["First option","Second option","Third option"],"answerLetter":"A","answerText":"First option","hint":"Optional clue","explanation":"Why A is correct"}. Exactly one correct option. Use its uppercase letter starting at A and copy its complete text into answerText. Never use a numeric index.',
+    'Quiz shape: {"question":"What follows?","options":["First option","Second option","Third option"],"answerLetter":"A","answerText":"First option","hint":"Optional clue","explanation":"Why A is correct"}. These are the base fields. Include the reading guide and its points in the same quiz object as instructed. Exactly one correct option. Use its uppercase letter starting at A and copy its complete text into answerText. Never use a numeric index.',
     'Reveal shape: {"title":"Predict the result","prompt":"A short scenario","answer":"Result and reasoning"}.',
     ...(mode === 'review' ? ['Label invented problems as such. Include all solution steps in explanation or answer and check that the conclusion agrees with the selected option.'] : []),
   ].join('\n');

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ChoiceExercise, useChoiceWork } from './ChoiceExercise';
 import { api } from '../lib/api';
+import { hashQuizQuestion } from '../../../server/src/shared/quiz';
 import { renderExplicitMath, renderInlineCardText } from '../lib/cardMath';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import type { ReviewCardItem } from '../types';
@@ -185,7 +186,9 @@ function ReviewSession({
               {!isQuizCard && <div className="review-card__question">{renderInlineCardText(current.prompt.question)}</div>}
 
               {isQuizCard && current.prompt.options ? (
-                <ChoiceExercise review work={work} guide={current.prompt.guide}
+                <ChoiceExercise review work={work} guide={work.guide}
+                  loadGuide={signal => api.readReviewQuiz(current.bookId, current.chapterId, current.nodeId,
+                    current.id, hashQuizQuestion(current.prompt.question, current.prompt.options!), signal)}
                   question={current.prompt.question} options={current.prompt.options}
                   selected={pickedQuizIdx ?? undefined} correct={current.prompt.correctIndex}
                   onChoose={i => { setPickedQuizIdx(i); setRevealed(true); }}/>

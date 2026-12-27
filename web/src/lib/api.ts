@@ -542,6 +542,10 @@ export const api = {
     requestJson<{ guide: import('../../../server/src/shared/quiz-guide').QuizGuide }>(
       nodeUrl(bookId, chapterId, nodeId) + '/quiz', { method:'POST', body:JSON.stringify({...payload,action:'guide'}), signal }),
 
+  readReviewQuiz: (bookId: string, chapterId: string, nodeId: string, cardId: string, questionHash: string, signal: AbortSignal) =>
+    requestJson<{ guide: import('../../../server/src/shared/quiz-guide').QuizGuide }>(
+      nodeUrl(bookId, chapterId, nodeId) + '/quiz', { method:'POST', body:JSON.stringify({action:'review-guide',cardId,questionHash}), signal }),
+
   changeQuiz: (bookId: string, chapterId: string, nodeId: string, payload: {
     turnId?: string; from: number; questionHash: string;
   } & ({ action: 'confirm'; index: number } | { action: 'replace' })) =>

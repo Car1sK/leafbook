@@ -1,11 +1,15 @@
-import { useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, XCircle } from 'lucide-react';
-import type { QuizGuide, ReadingStep } from '../../../server/src/shared/quiz-guide';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronUp, ListFilter, Quote, XCircle } from 'lucide-react';
+import { ApiError } from '../lib/api';
+import { extendQuizGuide, type QuizGuide, type ReadingPoint, type ReadingStep } from '../../../server/src/shared/quiz-guide';
 import { renderInlineCardText } from '../lib/cardMath';
 import { t, useLanguage } from '../lib/language';
 import '../styles/choice-exercise.css';
 
 interface Work {
+  extra?: QuizGuide;
+  pointsOpen?: boolean;
+  source?: number;
   reading: boolean;
   step: number;
   picks: Record<number, number>;
@@ -23,11 +27,13 @@ export function useChoiceWork(id: string | number, guide?: QuizGuide) {
   function reset() {
     setWork(old => {
       const next = new Map(old);
-      next.delete(id);
+      const extra = old.get(id)?.extra;
+      if (extra) next.set(id, { extra, reading: extra.foreign, step: 0, picks: {}, excluded: [] });
+      else next.delete(id);
       return next;
     });
   }
-  return { state, update, reset };
+  return { id, state, update, reset, guide: state.extra ?? guide };
 }
 
 interface Props {
@@ -35,6 +41,7 @@ interface Props {
   question: string;
   options: string[];
   guide?: QuizGuide;
+  loadGuide?: LoadGuide;
   selected?: number;
   correct?: number;
   disabled?: boolean;
@@ -73,11 +80,81 @@ function markedQuestion(question: string, steps: ReadingStep[], current: number,
   return { content, marked };
 }
 
-export function ChoiceExercise({ work, question, options, guide, selected, correct, disabled, review, onChoose, children }: Props) {
+type LoadGuide = (signal: AbortSignal) => Promise<{ guide: QuizGuide }> | undefined;
+
+function RequestReading({load, guide, onReady}: {
+  load: LoadGuide; guide?: QuizGuide; onReady: (guide: QuizGuide) => void;
+}) {
+  const controller = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => () => controller.current?.abort(), []);
+
+  async function request() {
+    if (controller.current) return;
+    const ctrl = new AbortController();
+    controller.current = ctrl;
+    setError('');
+    setLoading(true);
+    try {
+      const result = await load(ctrl.signal);
+      if (!result || ctrl.signal.aborted) return;
+      const combined = extendQuizGuide(guide, result.guide);
+      if (combined) onReady(combined);
+      else setError(t('未能补全读题引导，仍可直接作答。', 'Could not complete the reading guide. You can still answer directly.'));
+    } catch (e) {
+      if (!ctrl.signal.aborted) setError(e instanceof ApiError ? e.message : t('读题引导加载失败，仍可直接作答。','Could not load the reading guide. You can still answer.'));
+    } finally {
+      controller.current = null;
+      setLoading(false);
+    }
+  }
+  return <>
+    <button type="button" className="link-btn request-reading"
+      title={t('将本题题干和选项发给当前模型，只在这次阅读中使用。','Send the question and options to your model for this reading session.')}
+      onClick={() => loading ? controller.current?.abort() : void request()}>
+      {loading ? t('正在整理 · 取消','Preparing guide · Cancel')
+        : guide?.points ? t('用 AI 分步读题','Read in steps with AI') : t('用 AI 整理要点','Summarize with AI')}
+    </button>
+    {error && <div role="alert" className="study-quiz__hint">{error}</div>}
+  </>;
+}
+
+function KeyInformation({work, points, expanded}: {
+  work: Props['work']; points: ReadingPoint[]; expanded: boolean;
+}) {
+  const {state, update} = work;
+  const open = state.pointsOpen ?? expanded;
+  const labels = {goal:t('问什么', 'Goal'), given:t('已知', 'Given'), constraint:t('限制', 'Limits')};
+  return <div className="read-points">
+    <button type="button" aria-expanded={open} className="read-points__toggle"
+      onClick={() => update({pointsOpen:!open})}>
+      <ListFilter size={16}/>{t('读题要点', 'Key information')}
+      {open && <span aria-hidden="true">{t('点要点看原句', 'Select to see original wording')}</span>}
+      {open ? <ChevronUp size={15}/> : <ChevronDown size={15}/>}
+    </button>
+    {open && points.map(({role, text, quote}, i) => {
+      const showing = state.source === i;
+      const first = role !== points[i-1]?.role;
+      return <div key={i}>
+        <button className="read-points__row" type="button" aria-expanded={showing}
+          onClick={() => update({source:showing ? undefined : i})}>
+          <span className="read-points__label">{first && labels[role]}</span>
+          <span>{renderInlineCardText(text)}</span>
+          <Quote size={13} aria-hidden="true"/>
+        </button>
+        {showing && <div className="read-points__source">{renderInlineCardText(quote)}</div>}
+      </div>;
+    })}
+  </div>;
+}
+
+export function ChoiceExercise({ work, question, options, guide, loadGuide, selected, correct, disabled, review, onChoose, children }: Props) {
   useLanguage();
   const { state, update } = work;
   const { step, picks, excluded } = state;
   const answered = selected !== undefined;
+  const long = question.length >= 180 || (question.length >= 90 && /[\u3400-\u9fff]/.test(question));
   const steps = guide?.steps ?? [];
   const active = !answered && state.reading ? steps[step] : undefined;
   const open = (i: number) => update({reading:true, step:i});
@@ -88,11 +165,19 @@ export function ChoiceExercise({ work, question, options, guide, selected, corre
   const feedback = selected === undefined ? undefined : guide?.feedback?.[selected];
   return (
     <>
-      <div className={review ? 'review-card__question' : 'study-quiz__question'}>
+      {guide?.points?.length && <KeyInformation work={work} points={guide.points}
+        expanded={guide.foreign || guide.points.length >= 3 || long}/>}
+      {!answered && !disabled && loadGuide && (!guide?.points || !steps.length) && (
+        <RequestReading key={work.id} load={loadGuide} guide={guide} onReady={extra => {
+          update({extra, source:undefined, pointsOpen:!!extra.points,
+            ...(!steps.length && extra.steps.length ? {reading:true, step:0} : {})});
+        }}/>
+      )}
+      <div className={review ? 'review-card__question' : 'study-quiz__question'} data-long={long || undefined}>
         {marked ? marked.content : renderInlineCardText(question)}
       </div>
       {children}
-      {guide && !answered && (
+      {steps.length > 0 && !answered && (
         <div className={'read-guide' + (active ? ' is-open' : '')}>
           <div className="read-guide__bar">
             {active ? (

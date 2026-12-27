@@ -28,7 +28,7 @@ export function reviewGuidance(book: StudyLanguages) {
 export const preserveTerms =
   '保留决定解法的原文关键词，紧跟通俗释义，不漏掉否定、比较边界、数字、符号和单位。';
 
-export const readQuestion = '先用日常话还原情境、已知条件和每一问要做什么，不提前给答案。' + preserveTerms;
+export const readQuestion = '先用日常话还原情境、已知条件和每一问要做什么，不提前给答案。长题先在题目段内用短行整理读题要点，按所求、已知、限制归纳，保留主体与数量的对应关系，注意末句、例外和括号。略去无关故事，解法和计算留到后面。' + preserveTerms;
 
 export const explainReasoning =
   '逐问指出用到的条件和依据，用题中对象解释新概念、原理为何适用，写出从条件到结论的关键步骤。计算先解释各量、单位与量纲，再列式代入。论述把材料事实与判断之间的因果说清。条件改变时指出哪一步要换、结论如何变，分清独立假设与连续步骤。';
@@ -43,7 +43,7 @@ export function reviewSteps(book: StudyLanguages) {
   if (languageOf(book) !== 'en') return { preserveTerms, readQuestion, explainReasoning, examAnswer };
   return {
     preserveTerms: preserveTermsEn,
-    readQuestion: 'Restate the situation, givens and task for each part in plain English in the Question section, even if the exercise is in a different language. Do not merely copy the source. Do not reveal the answer yet. ' + preserveTermsEn,
+    readQuestion: 'Restate the situation, givens and task for each part in plain English in the Question section, even if the exercise is in a different language. For long problems, summarize the goal, relevant facts and constraints in short lines within Question. Keep quantities tied to their subjects, including exceptions and final conditions. Skip incidental background and save calculations and methods for later. Do not merely copy the source. Do not reveal the answer yet. ' + preserveTermsEn,
     explainReasoning: 'For each part identify the conditions and evidence used. Explain new ideas with the objects in the problem and show why the principle applies. Work through the steps connecting the givens to the conclusion. Explain quantities, units and dimensions before substituting values. For essays, connect evidence to judgments explicitly. When conditions change, identify the step and conclusion affected. Distinguish independent assumptions from successive steps.',
     examAnswer: 'Give an exam-ready answer to each part in order. Include only the conclusion, required reasoning, calculations, evidence, units and conditions. Never invent marks without a rubric.',
   };

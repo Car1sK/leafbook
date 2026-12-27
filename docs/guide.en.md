@@ -44,11 +44,13 @@ The quiz deliberately labels option A as correct while its explanation says B. W
 
 Existing sample books keep your work. If chapter 2 has no quiz, download the [updated sample](../examples/bounds/study-book.en.json) and use **Restore backup** on the bookshelf to open it as a separate copy.
 
-Open chapter 2 of the new offline sample and select **Read in steps**. Identify what the question asks, decide whether the right endpoint counts in a `half-open interval`, then choose which positions to rule out. Select an underlined phrase to jump to that step. Each step offers a single choice with feedback. You can change your mind, go back or skip to the final question.
+Open chapter 2 of the new offline sample. **Key information** summarizes the goal, given facts and limits in the teaching language. It opens automatically for long or foreign-language questions. Select a point to check the exact wording in the question.
+
+For optional practice, select **Read in steps**. Identify what the question asks, decide whether the right endpoint counts in a `half-open interval`, then choose which positions to rule out. Select an underlined phrase to jump to that step. Each step offers a single choice with feedback. You can change your mind, go back or skip to the final question.
 
 Use the control beside a choice to cross it out or restore it. Selecting the choice itself submits your answer. Only final answers count toward your score. Reading checks and exclusions never create review cards. Trying again clears the practice selections.
 
-Built-in steps work offline. For older quizzes, **Read in steps with AI** sends just the question and its choices to your configured model. This may use model credits. The temporary guide does not change the original quiz and is cleared when you leave. The independent answer check covers the final question. A model can still misinterpret a reading step.
+Built-in guides work offline. In a quiz or a daily review, **Summarize with AI** and **Read in steps with AI** send only the question and its choices to your configured model. This may use model credits. The temporary guide does not change the original quiz and is cleared when you leave. The independent answer check covers the final question. Check the original wording if a summary or a reading step seems wrong.
 
 ## Study your own material
 

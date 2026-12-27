@@ -4,10 +4,13 @@
 
 - 深学档从一个具体问题讲起，沿用本书的摸底信息。继续或重生成时会考虑本节目标，跳过或中断的内容不再被当作已讲完。
 - 后续各组正文也能打开提纲，查看每节目标、定位中断处或继续学习。目录会显示实际讲完的节数。
+- 长题和外语题先展示 AI 整理的读题要点，分清问什么、有哪些已知信息和限制。点任一条即可对照原句。
 - 新版选择题能带着你读原文、辨条件、选做法，再独立作答。可以直接跳到正式选项，也可以先排除干扰项。读题和排除不计分。新版离线示例第二章可以直接体验。
-- 没有引导的随堂小测可以按需请 AI 拆读，不改写原题和成绩。
+- 随堂小测和今日复习里的旧题可以按需请 AI 补要点和读题步骤，不改写原题和成绩。
 
 Deep study builds each section around a concrete problem and carries your starting point forward. Open the outline in any group to find unfinished sections and their goals. Skipped or interrupted sections no longer count as covered.
+
+Long and foreign-language questions open with a short summary of the goal, facts and constraints. Select any point to see the original wording. Older quizzes and review cards can request a temporary summary.
 
 Guided multiple-choice questions help you read the original wording, interpret constraints and choose a method. Skip ahead or cross out options at any time. Only the final answer counts. Try chapter 2 of the new offline sample, or request temporary reading steps for an older quiz.
 

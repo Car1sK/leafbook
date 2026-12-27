@@ -106,7 +106,11 @@ it('keeps the current request, exact source, selection and per-part language pol
   expect(leaf.messages[0]!.content).toContain('初温');
   expect(leaf.messages[0]!.content.endsWith(question)).toBe(true);
   expect(leaf.instructions).not.toContain('answerText');
-  expect(buildFollowupPrompt({ ...follow, question: 'Give me a practice quiz.' }).instructions).toContain('answerText');
+  for (const request of ['Give me a practice quiz.', 'Give me a question.', '给我出一道题', '刷题', '做题', '自测']) {
+    const prompt = buildFollowupPrompt({ ...follow, question: request });
+    expect(prompt.instructions).toContain('answerText');
+    expect(prompt.instructions).toContain('guide.points');
+  }
 });
 
 it('keeps question-only requests separate from worked solutions and answer-bearing cards', () => {

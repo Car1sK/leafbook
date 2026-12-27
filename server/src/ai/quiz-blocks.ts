@@ -180,7 +180,12 @@ export function exportQuizzes(text: string, checks?: QuizCheck[], study?: StudyL
         if (check?.status === 'conflict' || item.conflict || quizConflict(item)) {
           parts.push('', t('**答案存疑，暂不判分。**', '**Grading paused. Check the disputed answer.**'));
         } else {
-          if (item.guide) {
+          if (item.guide?.points?.length) {
+            const labels = { goal: t('问什么', 'Goal'), given: t('已知', 'Given'), constraint: t('限制', 'Constraint') };
+            parts.push('', t('**读题要点**', '**Key information**'));
+            for (const point of item.guide.points) parts.push('- **' + labels[point.role] + '** ' + point.text + ' — “' + point.quote + '”');
+          }
+          if (item.guide?.steps.length) {
             parts.push('',t('**分步读题**','**Read the question**'));
             for (const step of item.guide.steps) {
               parts.push('',step.prompt, ...step.options.map((s,i) => '- ' + String.fromCharCode(65+i) + '. ' + s),
