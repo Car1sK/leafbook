@@ -1,3 +1,5 @@
+import { readQuizGuide, type QuizGuide } from './quiz-guide.js';
+
 export type QuizCheck = {
   key: string;
   id: string;
@@ -12,6 +14,7 @@ export interface ParsedQuizItem {
   answerIndex: number;
   explanation: string;
   hint?: string;
+  guide?: QuizGuide;
 }
 
 // Old attempts are keyed by the question and options. New questions get a
@@ -24,6 +27,7 @@ export function hashQuizQuestion(question: string, options: string[]): string {
 }
 
 export function quizKey(item: ParsedQuizItem) {
+  // Changing an optional reading aid must never detach an earlier answer or check.
   return hashQuizQuestion(
     JSON.stringify([item.question, item.options, item.answerIndex, item.explanation, item.hint, item.conflict]),
     [],
@@ -69,7 +73,8 @@ function normalizeQuizItem(raw: unknown): ParsedQuizItem | null {
       : undefined;
   const explanation = typeof obj.explanation === 'string' ? obj.explanation.trim() : '';
   const hint = typeof obj.hint === 'string' && obj.hint.trim() ? obj.hint.trim() : undefined;
-  return { question, options, answerIndex, explanation, hint, ...(conflict ? { conflict } : {}) };
+  const guide = !conflict && readQuizGuide(obj.guide, question, options);
+  return { question, options, answerIndex, explanation, hint, ...(conflict ? { conflict } : {}), ...(guide ? { guide } : {}) };
 }
 
 export function quizIdentity(item: ParsedQuizItem, checks: QuizCheck[] | undefined) {

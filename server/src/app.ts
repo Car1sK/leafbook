@@ -29,6 +29,7 @@ import {
   createOutlinePartStreamParser,
   deriveNodeTitle,
   getNodeRole,
+  isCompleteSection,
   parseAdaptOutlineResponse,
   parseDiagnosticQuestionsResponse,
   parseFeynmanResponse,
@@ -72,7 +73,7 @@ import { adaptationSnapshot } from './outline-snapshot.js';
 import { bookForReader, SourceDraftError } from './storage/source-library.js';
 import { BookStore, exportBookMarkdown, MAX_CHAPTERS_PER_BOOK, resolveSourceRefsToIds } from './storage/book-store.js';
 import { SettingsStore } from './storage/settings-store.js';
-import type { AnswerQuality, Book, BookSourceMeta, Chapter, ChapterOutline, KnowledgeNode, NodeCitation, StreamSseEvent } from './types.js';
+import type { AnswerQuality, Book, BookSourceMeta, Chapter, ChapterOutline, ChapterOutlinePart, KnowledgeNode, NodeCitation, StreamSseEvent } from './types.js';
 
 export interface CreateAppOptions {
   instanceId?: string;
@@ -1101,7 +1102,7 @@ export function createApp(options: CreateAppOptions): Express {
     }
   });
 
-  function collectUnmasteredQuestionSignals(chapter: Chapter, trunkNodeIds: string[]): string[] {
+  function collectUnmasteredQuestionSignals(book: Book, chapter: Chapter, trunks: KnowledgeNode[]): string[] {
     const signals: string[] = [];
     const seen = new Set<string>();
     const visitLeaves = (parentId: string) => {
@@ -1120,16 +1121,32 @@ export function createApp(options: CreateAppOptions): Express {
         visitLeaves(child.id);
       }
     };
-    for (const tid of trunkNodeIds) {
-      if (!buildAncestorTrail(chapter, tid).some(node => node.branchStyle === 'divergent')) visitLeaves(tid);
+    for (const trunk of trunks) {
+      if ((book.learningMode ?? 'deep') === 'deep' && !isCompleteSection(trunk)) continue;
+      if (!buildAncestorTrail(chapter, trunk.id).some(node => node.branchStyle === 'divergent')) visitLeaves(trunk.id);
     }
     return signals.slice(-5);
   }
 
-  function getRemainingSyllabusParts(chapter: Chapter): Array<{ index: number; title: string; goal: string }> {
+  function priorPartContext(book: Book, chapter: Chapter, outline: ChapterOutline, partIndex: number) {
+    const priorPartNodes = outline.parts.slice(0, partIndex)
+      .map(p => p.nodeId ? chapter.nodes[p.nodeId] : undefined)
+      .filter((node): node is KnowledgeNode => Boolean(node?.content));
+    return { priorPartNodes, questionSignals: collectUnmasteredQuestionSignals(book, chapter, priorPartNodes) };
+  }
+
+  function plannedPartQuery(book: Book, chapter: Chapter, part: ChapterOutlinePart) {
+    return book.learningMode === 'review' ? partQuery(chapter, part) : `${chapter.title} ${part.title} ${part.goal}`;
+  }
+
+  function getRemainingSyllabusParts(book: Book, chapter: Chapter): Array<{ index: number; title: string; goal: string }> {
     if (!chapter.outline?.parts) return [];
+    const deep = (book.learningMode ?? 'deep') === 'deep';
     return chapter.outline.parts
-      .filter((p) => !p.nodeId || chapter.nodes[p.nodeId]?.status !== 'ready')
+      .filter(p => {
+        const node = p.nodeId ? chapter.nodes[p.nodeId] : undefined;
+        return deep ? !isCompleteSection(node) : node?.status !== 'ready';
+      })
       .map((p) => ({ index: p.index, title: p.title, goal: p.goal }));
   }
 
@@ -1150,9 +1167,10 @@ export function createApp(options: CreateAppOptions): Express {
   };
 
   async function chapterPrompt(book: Book, chapter: Chapter, keep: boolean, supplement?: GroundedSourceContext, rewrite?: SearchRewrite): Promise<GenerationPrompt> {
+    const first = keep && book.learningMode !== 'fast' ? chapter.outline?.parts[0] : undefined;
     const { book: active, grounded } = supplement ? {book,grounded:supplement} : await prepareGroundedSourcesForBook(
       book,
-      partQuery(chapter, keep && book.learningMode==='review' ? chapter.outline?.parts[0] : undefined),
+      first ? plannedPartQuery(book, chapter, first) : partQuery(chapter),
       chapter,
       { lesson: keep, rewrite, topic: keep ? chapter.outline?.parts[0]?.title : chapter.title },
     );
@@ -1744,21 +1762,9 @@ export function createApp(options: CreateAppOptions): Express {
       }, async (book, result, rewrite) => {
         const outline = result.chapter.outline!;
         const targetPart = outline.parts[result.targetIdx]!;
-        const priorPartNodes: KnowledgeNode[] = [];
-        for (let i = 0; i < result.targetIdx; i += 1) {
-          const prevId = outline.parts[i]?.nodeId;
-          const prevNode = prevId ? result.chapter.nodes[prevId] : undefined;
-          if (prevNode && prevNode.content) priorPartNodes.push(prevNode);
-        }
-
-        const questionSignals = collectUnmasteredQuestionSignals(
-          result.chapter,
-          priorPartNodes.map((n) => n.id),
-        );
         const { book: groundedBook, grounded } = await prepareGroundedSourcesForBook(
           book,
-          book.learningMode==='review' ? partQuery(result.chapter, targetPart)
-            : `${result.chapter.title} ${targetPart.title} ${targetPart.goal}`,
+          plannedPartQuery(book, result.chapter, targetPart),
           result.chapter, {lesson:true,rewrite,topic:targetPart.title},
         );
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
@@ -1767,8 +1773,7 @@ export function createApp(options: CreateAppOptions): Express {
           chapter: result.chapter,
           outline,
           partIndex: result.targetIdx,
-          priorPartNodes,
-          questionSignals,
+          ...priorPartContext(book, result.chapter, outline, result.targetIdx),
           groundedSources: grounded,
           learnerProfile,
         });
@@ -1827,10 +1832,7 @@ export function createApp(options: CreateAppOptions): Express {
           existingTrail,
         };
       }, async (book, result, rewrite) => {
-        const questionSignals = collectUnmasteredQuestionSignals(
-          result.chapter,
-          result.existingTrail.map((n) => n.id),
-        );
+        const questionSignals = collectUnmasteredQuestionSignals(book, result.chapter, result.existingTrail);
         const { book: groundedBook, grounded } = await prepareGroundedSourcesForBook(
           book,
           `${result.chapter.title} ${result.chapter.summary} ${result.chapter.keyConcepts.join(' ')}`,
@@ -1907,7 +1909,7 @@ export function createApp(options: CreateAppOptions): Express {
                 chapter: result.chapter,
                 parentNodeId,
                 question: body.question,
-                remainingSyllabusParts: getRemainingSyllabusParts(result.chapter),
+                remainingSyllabusParts: getRemainingSyllabusParts(book, result.chapter),
                 groundedSources: grounded,
                 learnerProfile,
               })
@@ -2047,7 +2049,7 @@ export function createApp(options: CreateAppOptions): Express {
             ? retryOutline.parts.findIndex((p) => p.id === result.node.outlinePartId)
             : -1;
         const retryPart = retryOutline?.parts[retryPartIdx];
-        const retryQuery = retryPart && book.learningMode==='review' ? partQuery(result.chapter,retryPart)
+        const retryQuery = retryPart && book.learningMode !== 'fast' ? plannedPartQuery(book, result.chapter, retryPart)
           : result.isRoot ? partQuery(result.chapter)
           : `${result.node.anchor?.quote ?? ''} ${result.node.question ?? result.node.title} ${result.chapter.title}`;
         const { book: groundedBook, grounded } =
@@ -2056,15 +2058,6 @@ export function createApp(options: CreateAppOptions): Express {
             : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
               result.isRoot || retryPart ? {lesson:true,rewrite,topic:retryPart?.title} : {question:result.node.question,rewrite});
 
-        const retryPriorPartNodes: KnowledgeNode[] = [];
-        if (retryPartIdx > 0 && retryOutline) {
-          for (let i = 0; i < retryPartIdx; i += 1) {
-            const pid = retryOutline.parts[i]?.nodeId;
-            const pNode = pid ? result.chapter.nodes[pid] : undefined;
-            if (pNode && pNode.content) retryPriorPartNodes.push(pNode);
-          }
-        }
-
         const prompt =
           retryPartIdx >= 0 && retryOutline
             ? buildChapterPartPrompt({
@@ -2072,11 +2065,7 @@ export function createApp(options: CreateAppOptions): Express {
                 chapter: result.chapter,
                 outline: retryOutline,
                 partIndex: retryPartIdx,
-                priorPartNodes: retryPriorPartNodes,
-                questionSignals: collectUnmasteredQuestionSignals(
-                  result.chapter,
-                  retryPriorPartNodes.map((n) => n.id),
-                ),
+                ...priorPartContext(book, result.chapter, retryOutline, retryPartIdx),
                 groundedSources: grounded,
                 learnerProfile,
               })
@@ -2091,7 +2080,7 @@ export function createApp(options: CreateAppOptions): Express {
                     chapter: result.chapter,
                     parentNodeId: result.node.parentId!,
                     question: result.node.question ?? result.node.title,
-                    remainingSyllabusParts: getRemainingSyllabusParts(result.chapter),
+                    remainingSyllabusParts: getRemainingSyllabusParts(book, result.chapter),
                     groundedSources: grounded,
                     learnerProfile,
                   })

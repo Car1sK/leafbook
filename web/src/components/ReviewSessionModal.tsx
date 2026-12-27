@@ -9,8 +9,8 @@ import {
   Loader2,
   Sparkles,
   X,
-  XCircle,
 } from 'lucide-react';
+import { ChoiceExercise, useChoiceWork } from './ChoiceExercise';
 import { api } from '../lib/api';
 import { renderExplicitMath, renderInlineCardText } from '../lib/cardMath';
 import { useEscapeStack } from '../lib/useEscapeStack';
@@ -81,6 +81,7 @@ function ReviewSession({
   }, [bookId]);
 
   const current = cards[0] ?? null;
+  const work = useChoiceWork(current?.id ?? '', current?.prompt.guide);
   const isQuizCard = Boolean(current?.cardType === 'quiz' && current.prompt.options && current.prompt.options.length >= 2);
 
   async function handleRate(rating: 1 | 2 | 3 | 4) {
@@ -181,40 +182,13 @@ function ReviewSession({
                 </div>
               )}
 
-              <div className="review-card__question">{renderInlineCardText(current.prompt.question)}</div>
+              {!isQuizCard && <div className="review-card__question">{renderInlineCardText(current.prompt.question)}</div>}
 
               {isQuizCard && current.prompt.options ? (
-                <div className="study-quiz__options">
-                  {current.prompt.options.map((opt, idx) => {
-                    const answered = pickedQuizIdx !== null;
-                    const isRight = idx === current.prompt.correctIndex;
-                    const isPicked = pickedQuizIdx === idx;
-                    const stateClass = !answered
-                      ? ''
-                      : isRight
-                        ? ' is-correct'
-                        : isPicked
-                          ? ' is-wrong'
-                          : ' is-dim';
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        className={`study-quiz__option${stateClass}`}
-                        disabled={answered}
-                        onClick={() => {
-                          setPickedQuizIdx(idx);
-                          setRevealed(true);
-                        }}
-                      >
-                        <span className="study-quiz__letter">{String.fromCharCode(65 + idx)}</span>
-                        <span className="study-quiz__opt-text">{renderInlineCardText(opt)}</span>
-                        {answered && isRight && <CheckCircle2 size={15} className="study-quiz__mark is-correct" />}
-                        {answered && isPicked && !isRight && <XCircle size={15} className="study-quiz__mark is-wrong" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <ChoiceExercise review work={work} guide={current.prompt.guide}
+                  question={current.prompt.question} options={current.prompt.options}
+                  selected={pickedQuizIdx ?? undefined} correct={current.prompt.correctIndex}
+                  onChoose={i => { setPickedQuizIdx(i); setRevealed(true); }}/>
               ) : !revealed ? (
                 <button
                   type="button"

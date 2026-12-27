@@ -536,6 +536,12 @@ export const api = {
     return requestJson<{ hits: NodeSearchHit[] }>(`/api/search?${params.toString()}`, { signal: opts?.signal });
   },
 
+  readQuiz: (bookId: string, chapterId: string, nodeId: string, payload: {
+    turnId?: string; from: number; questionHash: string;
+  }, signal: AbortSignal) =>
+    requestJson<{ guide: import('../../../server/src/shared/quiz-guide').QuizGuide }>(
+      nodeUrl(bookId, chapterId, nodeId) + '/quiz', { method:'POST', body:JSON.stringify({...payload,action:'guide'}), signal }),
+
   changeQuiz: (bookId: string, chapterId: string, nodeId: string, payload: {
     turnId?: string; from: number; questionHash: string;
   } & ({ action: 'confirm'; index: number } | { action: 'replace' })) =>

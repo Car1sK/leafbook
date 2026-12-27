@@ -2,7 +2,7 @@
 
 [English home](../README.en.md) · [Run from source](#run-from-source) · [中文指南](guide.md)
 
-LeafBook 0.6.1 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
+LeafBook 0.6.2 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
 
 ## Choose your languages
 
@@ -40,7 +40,19 @@ The quiz deliberately labels option A as correct while its explanation says B. W
 - Choose **Set correct answer**, select **B** and click **Confirm B**. You can answer the corrected quiz and use the version arrows to inspect the previous one.
 - **Replace question** calls your model. You do not need that button for the walkthrough. Automated checks can miss errors, so always verify critical steps.
 
+## Read in steps
+
+Existing sample books keep your work. If chapter 2 has no quiz, download the [updated sample](../examples/bounds/study-book.en.json) and use **Restore backup** on the bookshelf to open it as a separate copy.
+
+Open chapter 2 of the new offline sample and select **Read in steps**. Identify what the question asks, decide whether the right endpoint counts in a `half-open interval`, then choose which positions to rule out. Select an underlined phrase to jump to that step. Each step offers a single choice with feedback. You can change your mind, go back or skip to the final question.
+
+Use the control beside a choice to cross it out or restore it. Selecting the choice itself submits your answer. Only final answers count toward your score. Reading checks and exclusions never create review cards. Trying again clears the practice selections.
+
+Built-in steps work offline. For older quizzes, **Read in steps with AI** sends just the question and its choices to your configured model. This may use model credits. The temporary guide does not change the original quiz and is cleared when you leave. The independent answer check covers the final question. A model can still misinterpret a reading step.
+
 ## Study your own material
+
+In Deep study, open the outline above any group of sections. The contents show how many sections have been completed. You can jump to a partial draft or retry it. If you continue past a gap, the model is asked to supply any essential prerequisite.
 
 Press `Ctrl+K` (`⌘K` on Mac) to search lessons and follow-ups. Use the arrow keys to select a result and press Enter to read it, even from the map. If another tab is generating an answer, select **Refresh progress** to see what has been saved. To stop generation, use the tab where you started it.
 
@@ -99,7 +111,7 @@ The published installers include a multilingual search model. For a source build
 
 ## Optional ChatGPT sign-in
 
-On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.1 uses component 0.3.4. Skip installation if sign-in already works.
+On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.2 uses component 0.3.4. Skip installation if sign-in already works.
 
 1. Choose **ChatGPT sign-in**, then **Download component** to open the [component repository](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
 2. Open `sign-in-chatgpt-leafbook-0.3.4.sb-login` and select **Download raw file**. Do not save the web page.

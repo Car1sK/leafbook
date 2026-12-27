@@ -286,7 +286,7 @@
       ],
       "nodes": {
         "half": {
-          "content": "### 每次至少排除一个位置\n\n**判断**　区间 $[l,r)$ 包含左端点，右端点留在区间外。初始取 $l=0$、$r=n$。[S2:p1]\n\n**作答**　取中点 $m$。如果中点太小，就令 $l=m+1$。否则令 $r=m$，保留这个位置作为可能的返回值。\n\n**示范**　区间 $[2,3)$ 里只有一个数。取 $m=2$，无论哪种更新，两个端点都会相遇。\n\n**易错**　当左端点就是中点时，写成 $l=m$ 会卡在原地。",
+          "content": "### 每次至少排除一个位置\n\n**判断**　区间 $[l,r)$ 包含左端点，右端点留在区间外。初始取 $l=0$、$r=n$。[S2:p1]\n\n**作答**　取中点 $m$。如果中点太小，就令 $l=m+1$。否则令 $r=m$，保留这个位置作为可能的返回值。\n\n**示范**　区间 $[2,3)$ 里只有一个数。取 $m=2$，无论哪种更新，两个端点都会相遇。\n\n**易错**　当左端点就是中点时，写成 $l=m$ 会卡在原地。\n\n**换个区间试试**　以下练习由示例改编。\n\n~~~quiz\n{\"question\":\"A binary search on an ascending array uses the half-open interval $[2, 8)$. The value at the midpoint $m=5$ is too small. Which interval remains after this step?\",\"options\":[\"$[5, 8)$\",\"$[6, 8)$\",\"$[2, 5)$\"],\"answerLetter\":\"B\",\"answerText\":\"$[6, 8)$\",\"guide\":{\"foreign\":true,\"steps\":[{\"quote\":\"Which interval remains\",\"prompt\":\"题目要你选出什么？\",\"options\":[\"这轮比较的中点\",\"下一轮要搜索的范围\"],\"answerLetter\":\"B\",\"answerText\":\"下一轮要搜索的范围\",\"why\":\"remains 指比较后还要继续查的位置。题目已经给出了中点。\"},{\"quote\":\"half-open interval\",\"prompt\":\"右端点 8 在搜索范围内吗？\",\"options\":[\"在，两个端点都算\",\"不在，只包含左端点\"],\"answerLetter\":\"B\",\"answerText\":\"不在，只包含左端点\",\"why\":\"half-open 表示只包含一端。左方括号包含 2，右圆括号排除 8。\"},{\"quote\":\"too small\",\"prompt\":\"中点的值太小，哪些位置可以排除？\",\"options\":[\"中点和它左边的位置\",\"中点右边的位置\",\"只排除中点左边的位置\"],\"answerLetter\":\"A\",\"answerText\":\"中点和它左边的位置\",\"why\":\"数组升序排列，中点都达不到要求，它左边的值也达不到。\"}],\"feedback\":[\"左端点 5 仍在区间内，会重复检查已排除的中点。\",\"左端点越过 5，右端点保持不变。\",\"这个区间留下了比中点还小或相等的值，方向反了。\"]},\"explanation\":\"下标 2 到 5 全部排除，只剩 6 和 7。按左闭右开写成 $[6, 8)$。\"}\n~~~",
           "status": "ready",
           "citations": [
             {

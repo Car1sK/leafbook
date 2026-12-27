@@ -23,6 +23,32 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
+it('书架深学进度与正文一致，最后一节完成前不把整章计作已生成',async()=>{
+  const book=await sample();
+  const count=async()=> (await store.listBooks())[0]!.generatedChapterCount;
+  await store.mutateBook(book.id,b=>{
+    const ch=b.chapters[0]!;
+    ch.rootNodeId='first';
+    ch.status='ready';
+    ch.outline={createdAt:b.createdAt,parts:[
+      {id:'p1',index:1,title:'前提',goal:'认识',nodeId:'first'},
+      {id:'p2',index:2,title:'应用',goal:'应用'},
+    ]};
+    ch.nodes.first={id:'first',title:'前提',content:'例子',parentId:null,childrenIds:[],
+      status:'ready',kind:'lecture',createdAt:b.createdAt,updatedAt:b.updatedAt};
+  });
+  expect(await count()).toBe(0);
+  await store.mutateBook(book.id,b=>{
+    const ch=b.chapters[0]!;
+    ch.outline!.parts[1]!.nodeId='second';
+    ch.nodes.first!.childrenIds.push('second');
+    ch.nodes.second={...ch.nodes.first!,id:'second',parentId:'first',childrenIds:[],kind:'trunk',status:'error'};
+  });
+  expect(await count()).toBe(0);
+  await store.mutateBook(book.id,b=>{b.chapters[0]!.nodes.second!.status='ready';});
+  expect(await count()).toBe(1);
+});
+
 it('重排旧章后在同一位置按输入顺序补章，保存重开后保留未列出的章节', async () => {
   const book = await sample();
   const [a, b, c] = book.chapters.map(ch => ch.id);

@@ -100,6 +100,17 @@ afterEach(async () => {
 });
 const chapter = async () => (await store.getBook(bookId))!.chapters[0]!;
 const node = async () => (await chapter()).nodes.a!;
+it('收进主线后重试某轮，只沿用那一轮之前的对话，当前请求不让已完成的正文变成残稿', async () => {
+  replies.push('前轮完整推理', '第二轮原稿', '重新解释');
+  await send('/turns', { question:'前轮提问' });
+  await send('/turns', { question:'继续解释' });
+  const turn = (await node()).turns![1]!;
+  await store.updateNode(bookId, chapterId, 'a', {kind:'trunk'});
+  await send('/turns/' + turn.id + '/retry');
+  expect(inputs[2]).toContain('前轮完整推理');
+  expect(inputs[2]).not.toMatch(/残稿片段|第二轮原稿/);
+});
+
 it('原地问两轮，重试只带前文，切换单一答案版本，备份重开保留历史，删除不动下级', async () => {
   replies.push('第一轮答案 [S1]', '第二轮答案', '另一种第一轮', '替换原回答');
   const events = await send('/turns', { question: '第一次追问' });

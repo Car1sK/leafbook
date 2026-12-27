@@ -24,7 +24,7 @@ export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { getNodeRole } from '../ai/prompts.js';
 import { exportLessonPlots } from '../ai/lesson-diagrams.js';
-import { currentQuiz, changedQuiz, exportQuizzes, type QuizEdit } from '../ai/quiz-blocks.js';
+import { currentQuiz, changedQuiz, exportQuizzes, quizPreview, type QuizEdit } from '../ai/quiz-blocks.js';
 import { adaptationSnapshot, outlineSnapshot, verifiedDeletion, type DeleteConfirmation } from '../outline-snapshot.js';
 import type {
   AnchorQuote,
@@ -1026,7 +1026,14 @@ export class BookStore {
            b.created_at,
            b.updated_at,
            (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id) AS chapter_count,
-           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.status = 'ready') AS generated_chapter_count,
+           (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.status = 'ready'
+              AND NOT EXISTS (
+                SELECT 1 FROM json_each(CASE WHEN COALESCE(b.learning_mode,'deep') = 'deep'
+                  AND json_valid(c.outline_json) THEN c.outline_json END, '$.parts') part
+                LEFT JOIN nodes n ON n.book_id = c.book_id AND n.chapter_id = c.id
+                  AND n.id = json_extract(part.value,'$.nodeId')
+                WHERE n.status IS NOT 'ready'
+              )) AS generated_chapter_count,
            (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id) AS total_nodes,
            (SELECT COUNT(*) FROM sources s WHERE s.book_id = b.id) AS source_count,
            (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id AND n.role = 'leaf') AS total_leaf_count,
@@ -2372,6 +2379,7 @@ export class BookStore {
         correctIndex: input.correctIndex,
         selectedIndex: input.selectedIndex,
         ...(item.explanation ? { explanation: item.explanation } : {}),
+        ...(item.guide ? { guide: item.guide } : {}),
       });
       const skipped = !isCorrect && cardId === undefined;
       this.#db
@@ -2540,7 +2548,7 @@ export class BookStore {
     const phrase = query.trim().toLowerCase();
     function snippet({ content, turns_json }: typeof rows[number]) {
       const turns: DiscussionTurn[] = turns_json ? JSON.parse(turns_json) : [];
-      const text = [content, ...turns.flatMap(turn => [turn.question, turn.content])]
+      const text = [quizPreview(content), ...turns.flatMap(turn => [turn.question, quizPreview(turn.content)])]
         .join(' ').replace(/\[\[([^\[\]\n]{1,60})\]\]/g, '$1').replace(/\s+/g, ' ').trim();
       const start = Math.max(0, text.toLowerCase().indexOf(phrase) - 36);
       return (start ? '…' : '') + text.slice(start, start + 140);

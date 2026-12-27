@@ -170,6 +170,7 @@ export class ReviewEngine {
     correctIndex: number;
     selectedIndex: number;
     explanation?: string;
+    guide?: ReviewCardItem['prompt']['guide'];
   }): string | undefined {
     const book = this.#scheduledBook(input.bookId);
     if (!book) return;
@@ -195,6 +196,7 @@ export class ReviewEngine {
       correctIndex: input.correctIndex,
       answer: optionText(input.correctIndex),
       ...(input.explanation ? { explanation: input.explanation } : {}),
+      ...(input.guide ? { guide: input.guide } : {}),
     });
 
     const existing = this.#db

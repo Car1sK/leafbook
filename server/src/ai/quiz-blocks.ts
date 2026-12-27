@@ -68,6 +68,25 @@ export function replaceOneQuiz(text: string, row: QuizRef, replacement: object) 
   return text.slice(0, row.from) + lines + text.slice(row.to);
 }
 
+// Previews and lesson history need the exercise, not its answer key or the
+// machine-readable guide. Keep code examples containing a nested fence intact.
+export function quizPreview(text: string) {
+  const blocks = new Map<number, { to: number; questions: string[] }>();
+  for (const {from, to, item} of quizzesIn(text)) {
+    const block = blocks.get(from) ?? { to, questions: [] };
+    block.questions.push(item.question + '\n' + item.options.map((option, i) =>
+      String.fromCharCode(65 + i) + '. ' + option).join('  '));
+    blocks.set(from, block);
+  }
+  let start = 0;
+  const out: string[] = [];
+  for (const [from, block] of blocks) {
+    out.push(text.slice(start, from), block.questions.join('\n'));
+    start = block.to;
+  }
+  return out.length ? out.join('') + text.slice(start) : text;
+}
+
 export function currentQuiz(answer: Answer, id: string, version?: number) {
   if (version !== undefined && version !== (answer.version ?? 1))
     throw new Error(uiText('当前版本已经改变，请重新打开题目。', 'This version changed. Open the quiz again.'));
@@ -161,6 +180,13 @@ export function exportQuizzes(text: string, checks?: QuizCheck[], study?: StudyL
         if (check?.status === 'conflict' || item.conflict || quizConflict(item)) {
           parts.push('', t('**答案存疑，暂不判分。**', '**Grading paused. Check the disputed answer.**'));
         } else {
+          if (item.guide) {
+            parts.push('',t('**分步读题**','**Read the question**'));
+            for (const step of item.guide.steps) {
+              parts.push('',step.prompt, ...step.options.map((s,i) => '- ' + String.fromCharCode(65+i) + '. ' + s),
+                '', '“' + step.quote + '” — ' + step.why);
+            }
+          }
           const label =
             check?.status === 'confirmed'
               ? t('手动确认的答案', 'Answer confirmed by the reader')

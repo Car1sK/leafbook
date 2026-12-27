@@ -1,4 +1,5 @@
 import { quizzesIn } from '../ai/quiz-blocks.js';
+import { readQuizGuide } from '../shared/quiz-guide.js';
 import { z } from 'zod';
 import { studyLanguagesSchema, uiText } from '../languages.js';
 import { protectSharedCopy, publicLink } from './sharing-privacy.js';
@@ -152,7 +153,11 @@ const card = z.object({
   prompt: z.object({
     question: text(1_000_000), options: z.array(text(1_000_000)).min(2).max(8).optional(),
     correctIndex: count.max(7).optional(), answer: text(1_000_000).optional(), explanation: text(1_000_000).optional(),
-  }).strict(),
+    guide: z.unknown().optional(),
+  }).strict().transform(({guide, ...prompt}) => {
+    const reading = prompt.options && readQuizGuide(guide, prompt.question, prompt.options);
+    return reading ? { ...prompt, guide: reading } : prompt;
+  }),
   misconception: text(2000).nullable(), dueAt: date, stability: z.number().finite().min(0).max(36500),
   difficulty: z.number().min(0).max(10), elapsedDays: z.number().min(0).max(36500), scheduledDays: z.number().min(0).max(36500),
   reps: count, lapses: count, state: count.max(3), learningSteps: count,

@@ -1,3 +1,5 @@
+import { guidedChoiceRule } from './quiz-guide.js';
+import { quizPreview } from './quiz-blocks.js';
 import {
   buildGroundedSourceContext,
   chapterExcerpts,
@@ -67,12 +69,48 @@ function teachingLanguage(book: Book) {
   return book.learningMode === 'review' ? reviewGuidance(book) : [studyLanguageInstructions(book)];
 }
 
+export function isCompleteSection(node?: KnowledgeNode, writingTurn?: string): boolean {
+  // Retrying a discussion turn locks its owner too, but does not rewrite the lesson.
+  return node?.status === 'ready' && Boolean(node.content.trim()) &&
+    (!node.generationToken || Boolean(writingTurn && node.turns?.some(t => t.id === writingTurn)));
+}
+
+function diagnosticContext(book: Book, trail: KnowledgeNode[] = []): string[] {
+  if ((book.learningMode ?? 'deep') !== 'deep' || trail.some(node => node.branchStyle === 'divergent')) return [];
+  const summary = book.diagnostic?.summary?.trim().replace(/\s+/g, ' ');
+  if (!summary) return [];
+  return [studyText(book,
+    '本书摸底（只用相关信息调整讲解起点和例子，不能据此认定已掌握）：',
+    'Diagnostic summary for this book (use relevant details only to adjust the starting point and examples, never as proof of mastery): ',
+  ) + (summary.length > 240 ? summary.slice(0, 240) + '…' : summary)];
+}
+
+function prerequisiteGaps(book: Book, missing: { title: string }[]): string[] {
+  if (!missing.length) return [];
+  const titles = missing.map(item => item.title);
+  return [studyText(book,
+    `尚未讲完的前置小节：${titles.join('、')}。不要假定读者已学过。若需要其中的内容，开头用一句话补足必要前提，不展开补讲。`,
+    `Earlier sections not covered: ${titles.join(', ')}. Do not assume prior knowledge. If needed, bridge the missing prerequisite in one sentence at the start without reteaching the section.`,
+  )];
+}
+
+const practiceRequest = /练习|出题|测验|测试题|单选题|选择题|小测|\b(?:quiz(?:zes)?|reveal|practice|practise|exercises?|self[- ]?test|test me|multiple[- ]choice)\b/i;
+
 function learningInstructions(book: Book, target: string, question = ''): string[] {
   const direction = [book.focusDirective, question].join(' ');
   const lines = [
     ...teachingLanguage(book), ...focusDirectiveInstructions(book), keyStepFor(book),
     visualGuide(direction, book), visualHint(target, direction, book),
   ];
+  if ((book.learningMode ?? 'deep') === 'deep') {
+    lines.push(studyText(book,
+      '围绕本节能解决的一个问题展开。续讲时用一句话从已讲清的结论引出问题，缺前提时就用这句话补足。用一个具体例子贯穿，合适时沿用前例。每一步都用上一步的结果，术语用到再解释。说清关键一步为什么这样选，或用反例说明条件变了会怎样。结尾简短点明读者现在能做什么、下一步能用它解决什么。行文自然简练，不套固定模板。',
+      'Focus on one problem the reader can solve in this section. When continuing, use one sentence to connect an established result to the problem or supply a missing prerequisite. Carry one concrete example through the steps, reusing the earlier example when it fits. Build each step on the last and introduce terms as needed. Explain the key decision or use a counterexample to show what changes under different conditions. Close briefly with what the reader can now do and where to apply it next. Keep the prose natural and concise without a fixed template.',
+    ));
+  }
+  if ((!question && (book.learningMode ?? 'deep') === 'deep') || practiceRequest.test(direction)) {
+    lines.push(guidedChoiceRule(book));
+  }
   if (book.learningMode !== 'review') return lines;
   const { readQuestion, explainReasoning, examAnswer } = reviewSteps(book);
   if (languageOf(book) === 'en') return [
@@ -707,7 +745,7 @@ const LEARNING_CARDS_SYNTAX = [
 const REVIEW_CARD_SYNTAX = CARD_MATH_RULE + '互动卡使用 JSON。quiz 含 question、options、answerLetter（正确选项字母 A 开始）、answerText（对应选项原文）、explanation（完整解题步骤且结论一致），仅一个正确选项，不使用数字下标；reveal 含 title、prompt、answer（完整解题步骤）。';
 
 const LEARNING_CARDS_GUIDANCE_DEEP = [
-  '内置互动学习卡片（深学档要求：在核心机制讲完后的关键转折处，自然嵌入 1 张高质量 ```quiz 或 ```reveal 自测卡检验理解；有必要的图解按上文选择，不重复出卡）：',
+  '深学每节只嵌入一张带 guide 的 ```quiz 单选卡，不用 ```reveal 代替。先讲懂原理，再让读者运用到改变一个条件的例子。开篇练辨认所问，中间练判断下一步，收尾练区分相似情形。优先用本节选入的外语题，出处放在卡片前。不要在正文提前报出答案。读者要求不出题或不提供答案时不出卡。',
   LEARNING_CARDS_SYNTAX,
 ].join('\n');
 
@@ -743,7 +781,7 @@ function cardGuideEn(mode: LearningMode, requireCard = false) {
   return [
     'When asked to withhold answers, give plain questions without hints or cards. This takes precedence over the card guidance below.',
     mode === 'deep' && requireCard
-      ? 'After explaining the main mechanism, include one focused self-check at a natural turning point. Use either quiz or reveal.'
+      ? 'After explaining the principle, give exactly one guided single-choice quiz in a ```quiz fence. Do not substitute a ```reveal. Ask what is required at the start, what move comes next in the middle, or how one changed condition affects the result at the end. Prefer a supplied foreign-language problem. Cite it before the card. Do not give the answer in the prose. Omit practice if requested.'
       : 'Add a self-check only if the reader requests one.',
     'Use a standalone ```quiz or ```reveal fence containing only strict JSON. Close with ``` on a separate line. Replace all sample values. Keep formulas in $...$ or $$...$$. Write each TeX backslash as two backslashes in JSON, e.g. "Find $\\\\frac{1}{2}$".',
     'Quiz shape: {"question":"What follows?","options":["First option","Second option","Third option"],"answerLetter":"A","answerText":"First option","hint":"Optional clue","explanation":"Why A is correct"}. Exactly one correct option. Use its uppercase letter starting at A and copy its complete text into answerText. Never use a numeric index.',
@@ -880,7 +918,8 @@ export function buildChapterLecturePrompt(
   const userParts = [
     ...bookContext(book),
     en ? `Study mode: ${mode}` : `当前学习档位：${mode === 'fast' ? '速查档（高密度一次性直给结论）' : mode === 'review' ? '复习档' : '深学档（先定章内提纲，再逐节讲透 + 内嵌微测验）'}`,
-    ...(book.diagnostic?.summary ? [(en ? 'Diagnostic summary: ' : '摸底背景：') + book.diagnostic.summary] : []),
+    ...(mode === 'deep' ? diagnosticContext(book)
+      : book.diagnostic?.summary ? [(en ? 'Diagnostic summary: ' : '摸底背景：') + book.diagnostic.summary] : []),
     '',
     en ? 'Book outline:' : '全书目录：',
     ...chapterList(book, chapter),
@@ -1119,6 +1158,16 @@ export function createOutlinePartStreamParser(
   return { push, finish };
 }
 
+function mainlineHistory(book: Book, trail: KnowledgeNode[]) {
+  const covered: { node: KnowledgeNode; index: number }[] = [];
+  const missing: KnowledgeNode[] = [];
+  trail.forEach((node, index) => {
+    if ((book.learningMode ?? 'deep') === 'deep' && !isCompleteSection(node)) missing.push(node);
+    else covered.push({ node, index });
+  });
+  return { covered, gaps: prerequisiteGaps(book, missing) };
+}
+
 /**
  * Single-pass prompt for continuing the original mainline on a legacy chapter that was generated
  * before chapter-level syllabi existed. Retroactively plans the remaining 1-3 parts needed to
@@ -1140,6 +1189,7 @@ export function buildLegacyContinueMainlinePrompt(params: {
   const { book, chapter, existingTrail } = params;
   const en = languageOf(book) === 'en';
   const mode: LearningMode = book.learningMode ?? 'deep';
+  const { covered, gaps } = mainlineHistory(book, existingTrail);
   const grounded =
     params.groundedSources ??
     chapterExcerpts(book, chapter, `${chapter.title} ${chapter.summary} ${chapter.keyConcepts.join(' ')}`);
@@ -1149,10 +1199,12 @@ export function buildLegacyContinueMainlinePrompt(params: {
     'The reader is continuing an older chapter. Review what has already been covered and plan only the remaining 1–3 sections. Use just one when enough. Stay with the original objective.',
     'Put <<<OUTLINE_JSON>>> on a line of its own. Follow it with raw JSON without a code fence. Use titles up to 40 characters and goals up to 120 characters. ' + planShapeEn,
     'Next put <<<PART_1>>> on its own line. Write only the first remaining section. Continue naturally from the previous material without repeating it. If this completes the chapter, end with a short synthesis.',
-    ...lessonRulesEn(mode),
+    ...lessonRulesEn(mode, true),
   ] : [
     '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
-    '读者正在阅读一个此前已讲过前几段的章节，现在点击了「继续生成下一节」，希望你沿着本章既定教学目标自动规划剩余主线并直接开讲下一节。',
+    mode === 'deep'
+      ? '读者在旧章节点击了「继续生成下一节」。请沿着本章目标规划剩余主线并直接开讲下一节。'
+      : '读者正在阅读一个此前已讲过前几段的章节，现在点击了「继续生成下一节」，希望你沿着本章既定教学目标自动规划剩余主线并直接开讲下一节。',
     '请分两步、在同一次回复中完成（Markdown）：',
     '【第一步：规划本章剩余未讲的主线小节（必须严格按以下分隔符格式输出）】',
     '先输出独立一行 `<<<OUTLINE_JSON>>>`，紧接输出纯 JSON（不要加 ```json 代码块），对照前文已讲过的内容，规划接下来还需要讲的 **1 到 3 节**（如果剩余内容紧凑，1 节即可收尾；绝不重复前面已经讲透的内容），格式：',
@@ -1162,7 +1214,7 @@ export function buildLegacyContinueMainlinePrompt(params: {
     '写作规范：',
     '1. 自然承接前面已讲过的主干内容，绝不重讲前文，不要写寒暄套话，也不要重复输出大标题。',
     '2. 挑出 2 到 5 个新引入的关键术语，首次出现时用 [[术语名]] 标注（不要在代码、学习卡片或公式内标注）。',
-    `3. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+    `3. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP}`,
     `4. ${CITATION_RULE}`,
     `5. ${ANTI_SYCOPHANCY_RULE}`,
   ];
@@ -1173,15 +1225,17 @@ export function buildLegacyContinueMainlinePrompt(params: {
 
   const userParts: string[] = [
     ...bookContext(book, chapter),
+    ...diagnosticContext(book, existingTrail),
     ...(chapter.keyConcepts.length ? [(en ? 'Key concepts: ' : '本章关键概念：') + chapter.keyConcepts.join(en ? ', ' : '、')] : []),
     '',
-    en ? `Already covered (${existingTrail.length} sections). Plan only what remains.` : `本章已经讲过的主干内容（共 ${existingTrail.length} 节，请只规划尚未讲完的部分）：`,
-    ...existingTrail.map((node, idx) => {
-      const dist = existingTrail.length - 1 - idx;
+    en ? `Already covered (${covered.length} sections). Plan only what remains.` : `本章已经讲过的主干内容（共 ${covered.length} 节，请只规划尚未讲完的部分）：`,
+    ...covered.map(({ node, index }, idx) => {
+      const dist = covered.length - 1 - idx;
       const budget = dist === 0 ? 3600 : 1200;
-      const heading = en ? `[Section ${idx + 1} · ${node.title}]` : `【已讲第 ${idx + 1} 节 · ${node.title}】`;
+      const heading = en ? `[Section ${index + 1} · ${node.title}]` : `【已讲第 ${index + 1} 节 · ${node.title}】`;
       return heading + '\n' + condenseMarkdownContext(node.content, budget, dist === 0 ? 'tail-priority' : 'summary', book);
     }),
+    ...gaps,
   ];
 
   const signals = (params.questionSignals ?? []).slice(0, 5);
@@ -1228,11 +1282,10 @@ export function buildChapterPartPrompt(params: {
   evidence: string;
   review?: ReviewLesson;
 } {
-  const { book, chapter, outline, partIndex, priorPartNodes } = params;
+  const { book, chapter, outline, partIndex } = params;
   const en = languageOf(book) === 'en';
   const part = outline.parts[partIndex]!;
   const totalParts = outline.parts.length;
-  const isFirst = partIndex === 0;
   const isLast = partIndex === totalParts - 1;
   const mode: LearningMode = book.learningMode ?? 'deep';
 
@@ -1246,21 +1299,29 @@ export function buildChapterPartPrompt(params: {
   }
 
   const profileLines = formatLearnerProfileLines(book, undefined, params.learnerProfile);
+  const covered = outline.parts.map(p => Boolean(p.nodeId && (mode !== 'deep' || isCompleteSection(chapter.nodes[p.nodeId]))));
+  const earlier = outline.parts.slice(0, partIndex);
+  const priorPartNodes = mode === 'deep'
+    ? params.priorPartNodes.filter(node => isCompleteSection(node) && earlier.some((p, i) => covered[i] && p.nodeId === node.id))
+    : params.priorPartNodes;
   const roadmapLines = outline.parts.map((p, idx) => {
     if (en) {
-      const status = idx === partIndex ? 'current' : p.nodeId ? 'covered' : idx < partIndex ? 'skipped' : 'upcoming';
+      const incomplete = mode === 'deep' ? 'not covered' : 'skipped';
+      const status = idx === partIndex ? 'current' : covered[idx] ? 'covered' : idx < partIndex ? incomplete : 'upcoming';
       return `Section ${p.index}/${totalParts} [${status}] ${p.title} — ${p.goal}`;
     }
     const marker =
-      idx === partIndex ? '【当前正在讲】' : p.nodeId ? '（已讲）' : idx < partIndex ? '（暂未讲）' : '（后续待讲）';
+      idx === partIndex ? '【当前正在讲】' : covered[idx] ? '（已讲）' : idx < partIndex ? '（暂未讲）' : '（后续待讲）';
     return `第 ${p.index}/${totalParts} 节 ${marker} ${p.title} — ${p.goal}`;
   });
 
   const task = en ? [
     `Write only section ${part.index} of ${totalParts}, "${part.title}". Focus on this objective: ${part.goal}`,
-    'Build on prior sections without reteaching them. Leave later objectives for their own sections.',
+    mode === 'deep'
+      ? 'Build only on completed earlier sections. Leave later objectives for their own sections.'
+      : 'Build on prior sections without reteaching them. Leave later objectives for their own sections.',
     isLast ? 'Close the chapter with a brief synthesis.' : 'End at a natural stopping point.',
-    ...lessonRulesEn(mode, isFirst || isLast),
+    ...lessonRulesEn(mode, true),
   ] : [
     '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
     `你正在按既定的章内分段提纲，撰写第 ${part.index} / ${totalParts} 节《${part.title}》的正文（Markdown）。`,
@@ -1270,7 +1331,7 @@ export function buildChapterPartPrompt(params: {
       ? '2. 速查档节奏：高信息密度，直给核心结论、对比表与可运行代码。'
       : mode === 'review' ? '共用条件只讲一次，卷面答案不重复教学过程。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，篇幅通常控制在 700-1300 字），用 ### 小标题、贴切例子、对比表或规范代码块（标明语言，公式用 $...$ 或 $$...$$）把这一个核心目标真正讲透。',
     '3. 可点击核心术语标记：挑出 3 到 6 个本节最值得深挖的关键术语，仅在首次出现时用 [[术语名]] 标注（不要在代码块、学习卡片或数学公式内标注）。',
-    `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : isFirst || isLast ? LEARNING_CARDS_GUIDANCE_DEEP : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+    `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP}`,
     `5. ${CITATION_RULE}`,
     `6. ${ANTI_SYCOPHANCY_RULE}`,
     '7. 不要写客套开场白，也不要重复输出节标题（界面已展示小节标题与进度）。',
@@ -1282,6 +1343,7 @@ export function buildChapterPartPrompt(params: {
 
   const userParts: string[] = [
     ...bookContext(book, chapter),
+    ...diagnosticContext(book),
     '',
     en ? `Chapter outline (${totalParts} sections):` : `本章分段提纲（共 ${totalParts} 节）：`,
     ...roadmapLines,
@@ -1299,8 +1361,10 @@ export function buildChapterPartPrompt(params: {
     });
   }
 
-  const skippedEarlier = outline.parts.slice(0, partIndex).filter((p) => !p.nodeId);
-  if (skippedEarlier.length > 0) {
+  const skippedEarlier = earlier.filter((_, i) => !covered[i]);
+  if (mode === 'deep') {
+    userParts.push(...prerequisiteGaps(book, skippedEarlier));
+  } else if (skippedEarlier.length > 0) {
     userParts.push(
       '',
       en ? `The reader skipped ${skippedEarlier.map(p => p.title).join(', ')}. Give only essential prerequisites in one or two sentences if teaching this section.`
@@ -1389,7 +1453,7 @@ function splitFenceSafeBlocks(text: string): string[] {
  *   and the complete tail so continuations never lose the ending section or unclose a code fence.
  */
 export function condenseMarkdownContext(text: string, maxChars: number, mode: 'tail-priority' | 'summary' = 'tail-priority', study?: StudyLanguages): string {
-  const clean = text.trim();
+  const clean = quizPreview(text).trim();
   if (clean.length <= maxChars) return clean;
 
   const blocks = splitFenceSafeBlocks(clean);
@@ -1496,7 +1560,8 @@ export function buildTrunkContinuationPrompt(params: {
   const { book, chapter } = params;
   const en = languageOf(book) === 'en';
   const mode: LearningMode = book.learningMode ?? 'deep';
-  const trail = buildAncestorTrail(params.chapter, params.parentNodeId).filter((n) => getNodeRole(n) === 'trunk');
+  const trail = buildAncestorTrail(chapter, params.parentNodeId);
+  const { covered, gaps } = mainlineHistory(book, trail.filter(n => getNodeRole(n) === 'trunk'));
   const grounded =
     params.groundedSources ??
     chapterExcerpts(params.book, params.chapter, `${params.chapter.title} ${params.question}`);
@@ -1527,19 +1592,21 @@ export function buildTrunkContinuationPrompt(params: {
 
   const stableHistoryParts = [
     ...bookContext(book, chapter),
+    ...diagnosticContext(book, trail),
     '',
     en ? 'Chapter history:' : '以下是本章已经讲过的主干脉络：',
-    ...trail.map((node, idx) => {
-      const distFromEnd = trail.length - 1 - idx;
+    ...covered.map(({ node, index }, idx) => {
+      const distFromEnd = covered.length - 1 - idx;
       const budget = distFromEnd === 0 ? 6000 : distFromEnd <= 2 ? 1600 : 600;
       const condenseMode = distFromEnd === 0 ? 'tail-priority' : 'summary';
       const header = en
-        ? `[Section ${idx + 1} · ${node.question || node.title}]`
-        : idx === 0
+        ? `[Section ${index + 1} · ${node.question || node.title}]`
+        : index === 0
           ? '【主干 01 · 本章主讲】'
-          : `【主干 ${String(idx + 1).padStart(2, '0')} · ${node.question || node.title}】`;
+          : `【主干 ${String(index + 1).padStart(2, '0')} · ${node.question || node.title}】`;
       return `${header}\n${condenseMarkdownContext(node.content, budget, condenseMode, book)}`;
     }),
+    ...gaps,
   ];
 
   const turnTailParts = [
@@ -1611,6 +1678,7 @@ export function buildFollowupPrompt(params: {
   const en = languageOf(book) === 'en';
   const mode: LearningMode = book.learningMode ?? 'deep';
   const isDivergent = params.branchStyle === 'divergent';
+  const practice = practiceRequest.test(params.question);
   const trail = buildAncestorTrail(params.chapter, params.parentNodeId);
   const immediateParent = trail.at(-1);
   const profileLines = formatLearnerProfileLines(params.book, params.parentNodeId, params.learnerProfile);
@@ -1642,6 +1710,7 @@ export function buildFollowupPrompt(params: {
       studyLanguageInstructions(book),
       ...focusDirectiveInstructions(params.book),
       diagnoseAttemptFor(book), visualGuide(direction, book),
+      ...(practice ? [guidedChoiceRule(book)] : []),
       ...task,
     ].join('\n');
 
@@ -1670,7 +1739,6 @@ export function buildFollowupPrompt(params: {
     params.groundedSources ??
     chapterExcerpts(params.book, params.chapter, `${params.anchor?.quote ?? ''} ${params.question} ${params.chapter.title}`);
 
-  const practice = /练习|出题|测验|测试题|\b(?:quiz(?:zes)?|reveal|practice|practise|exercises?|self[- ]?test|test me)\b/i.test(params.question);
   const task = en ? [
     'Address the current question about the selected concept in Markdown. Use the history for context. Only the last request is active. Skip greetings. Write formulas as $...$ or $$...$$.',
     ...(mode === 'review' ? [
@@ -1703,14 +1771,19 @@ export function buildFollowupPrompt(params: {
   const instructions = only ?? [
     ...teachingLanguage(book), ...focusDirectiveInstructions(book),
     ...(mode === 'review' ? [reviewSteps(book).preserveTerms] : []),
+    ...(practice ? [guidedChoiceRule(book)] : []),
     diagnoseAttemptFor(book),
     visualGuide(direction, book),
     visualHint(anchor?.quote ?? '', direction, book),
     ...task,
   ].join('\n');
 
+  const unfinished = mode === 'deep' ? trail.filter(node => getNodeRole(node) === 'trunk' &&
+    !isCompleteSection(node, node.id === params.parentNodeId ? params.beforeTurnId : undefined)) : [];
   const stableContextLines: string[] = [
     ...bookContext(book, chapter),
+    ...diagnosticContext(book, trail),
+    ...prerequisiteGaps(book, unfinished),
     '',
     en ? 'From the chapter to this discussion:' : '从本章主讲到当前节点的思考路径：',
   ];
@@ -1718,6 +1791,13 @@ export function buildFollowupPrompt(params: {
   trail.forEach((node, idx) => {
     const isImmediate = idx === trail.length - 1;
     const isRoot = node.parentId === null;
+    if (unfinished.includes(node)) {
+      // A question on an interrupted draft may still refer to its last visible line.
+      if (isImmediate && !anchor?.quote && node.content.trim()) {
+        stableContextLines.push(studyText(book, '残稿片段：', 'Draft excerpt: ') + condenseMarkdownContext(node.content, 3600, 'tail-priority', book));
+      }
+      return;
+    }
     const charBudget = isImmediate ? 3600 : isRoot ? 1100 : 600;
     const label = en ? `[${isRoot ? 'Lesson' : 'Follow-up ' + idx}] ${node.title}`
       : isRoot ? `[主讲正文] ${node.title}` : `[追问层级 ${idx}] ${node.title}`;

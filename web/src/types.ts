@@ -189,6 +189,7 @@ export interface ReviewCardItem {
     question: string;
     options?: string[];
     correctIndex?: number;
+    guide?: import('../../server/src/shared/quiz-guide').QuizGuide;
     answer?: string;
     explanation?: string;
   };

@@ -6,7 +6,7 @@ LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sen
 
 [**Start**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
 
-**LeafBook 0.6.1** supports English and Simplified Chinese, including the built-in offline sample. [Choose your languages](docs/guide.en.md#choose-your-languages).
+**LeafBook 0.6.2** supports English and Simplified Chinese, including the built-in offline sample. [Choose your languages](docs/guide.en.md#choose-your-languages).
 
 ![A reader asks why the lesson skips both 4s, then selects 9 in the answer to ask a follow-up. Both questions stay in the tree when the reader returns to the same line.](docs/media/side-question.en.gif)
 
@@ -36,6 +36,8 @@ Change “greater than” to “at least” and the first 4 counts. The answer b
 The original exercise has just two 4s, so the answer is index 4. The sample quiz deliberately pairs a wrong key with the correct explanation. LeafBook pauses grading. Open `S2 · p.2` to check the exercise, confirm your answer and revisit the previous version. LeafBook also solves new quiz questions independently to check them. It can still miss mistakes.
 
 ![The sample quiz shows the conflicting key and explanation and pauses grading](docs/media/quiz-conflict.en.png)
+
+In chapter 2 of the new offline sample, choose **Read in steps**. Select `half-open interval` to check which endpoint counts. Then decide which positions to rule out. The reading steps are ungraded and you can skip straight to the question. [How guided practice works](docs/guide.en.md#read-in-steps)
 
 [View the source beside the lesson](docs/media/folio.en.png) · [Try it offline](docs/guide.en.md#follow-the-sample)
 

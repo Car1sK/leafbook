@@ -35,6 +35,8 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 
 ![示例题暂停判分，展开后可对照答案和原解析](docs/media/quiz-conflict.png)
 
+想练英文读题，可以打开新版离线示例的第二章。点题干里的 `half-open interval`，先选出它对右端点的限制，再判断哪些位置能排除。读题步骤不计分，随时可以直接作答。[了解分步读题](docs/guide.md#分步读题)
+
 [查看原页对照](docs/media/folio.png) · [观看完整示例](docs/media/study-book.gif)
 
 ## 按自己的思路学

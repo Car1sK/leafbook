@@ -2,7 +2,6 @@ import { t, useLanguage } from '../lib/language';
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -11,10 +10,11 @@ import {
   Lightbulb,
   RotateCcw,
   Workflow,
-  XCircle,
 } from 'lucide-react';
 import { parseQuizPayload, quizIdentity } from '../../../server/src/shared/quiz';
+import type { QuizGuide } from '../../../server/src/shared/quiz-guide';
 import { quizConflict } from '../../../server/src/shared/quality-rules';
+import { ChoiceExercise, useChoiceWork } from './ChoiceExercise';
 import { QuizConflictPanel } from './AnswerChecks';
 import { api, ApiError } from '../lib/api';
 import { renderInlineCardText } from '../lib/cardMath';
@@ -252,6 +252,41 @@ export const QuizCard = memo(function QuizCard(props: QuizCardProps) {
   );
 });
 
+function RequestReading({context, hash, onReady}: {
+  context: QuizPersistenceContext; hash: string; onReady: (guide: QuizGuide) => void;
+}) {
+  const controller = React.useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => () => controller.current?.abort(), []);
+
+  async function request() {
+    if (controller.current || context.requireModel?.(t('分步读题', 'Read in steps')) === false) return;
+    const ctrl = new AbortController();
+    controller.current = ctrl;
+    setError('');
+    setLoading(true);
+    try {
+      const {guide} = await api.readQuiz(context.bookId, context.chapterId, context.nodeId,
+        {from:context.version ?? 1, turnId:context.turnId, questionHash:hash},ctrl.signal);
+      if (!ctrl.signal.aborted) onReady(guide);
+    } catch (e) {
+      if (!ctrl.signal.aborted) setError(e instanceof ApiError ? e.message : t('读题引导加载失败，仍可直接作答。','Could not load the reading guide. You can still answer.'));
+    } finally {
+      controller.current = null;
+      setLoading(false);
+    }
+  }
+  return <>
+    <button type="button" className="link-btn request-reading"
+      title={t('将本题题干和选项发给当前模型，只在这次阅读中使用。','Send the question and options to your model for this reading session.')}
+      onClick={() => loading ? controller.current?.abort() : void request()}>
+      {loading ? t('正在拆题 · 取消','Preparing steps · Cancel') : t('用 AI 分步读题','Read in steps with AI')}
+    </button>
+    {error && <div role="alert" className="study-quiz__hint">{error}</div>}
+  </>;
+}
+
 function QuizQuestions({
   rawJson,
   deferRender,
@@ -311,6 +346,11 @@ function QuizQuestions({
     quizContext?.onSaved?.(current.hash, selected, selected === current.answerIndex, current.answerIndex);
   }
 
+  const safeIdx = Math.min(activeIdx, items.length - 1);
+  const [extra, setExtra] = useState<Record<number, QuizGuide>>({});
+  const guide = items[safeIdx]?.guide ?? extra[safeIdx];
+  const work = useChoiceWork(safeIdx, guide);
+
   if (deferRender) {
     return (
       <div className="study-card study-card--skeleton" aria-label={t('正在生成随堂小测', 'Creating quiz')}>
@@ -335,7 +375,6 @@ function QuizQuestions({
     );
   }
 
-  const safeIdx = Math.min(activeIdx, items.length - 1);
   const current = items[safeIdx]!;
   const answer = answers[safeIdx];
   const saving = answer?.status === 'saving';
@@ -372,7 +411,7 @@ function QuizQuestions({
             <button
               type="button"
               className="study-card__tool-btn"
-              onClick={() => setAnswers(prev => ({ ...prev, [safeIdx]: null }))}
+              onClick={() => { work.reset(); setHintOpenByIdx(prev => ({ ...prev, [safeIdx]: false })); setAnswers(prev => ({ ...prev, [safeIdx]: null })); }}
             >
               <RotateCcw size={12} />
               <span>{t('重做', 'Try again')}</span>
@@ -381,44 +420,26 @@ function QuizQuestions({
         </div>
       </div>
 
-      <div className="study-quiz__question">{renderInlineCardText(current.question)}</div>
+      <ChoiceExercise question={current.question} options={current.options} work={work}
+        guide={conflict || corrected ? undefined : guide}
+        selected={chosen} correct={correctIndex}
+        disabled={saving || !!conflict || !!quizContext?.busy || quizContext?.ready === false}
+        onChoose={handleSelectOption}>
+        {!guide && !answered && !conflict && !saving && quizContext?.ready && !quizContext.busy && (
+          <RequestReading key={safeIdx} context={quizContext} hash={current.hash} onReady={reading => {
+            setExtra(prev => ({...prev,[safeIdx]:reading}));
+            work.update({reading:true,step:0});
+          }}/>
+        )}
+        {current.hint && hintOpenByIdx[safeIdx] && !answered && (
+          <div className="study-quiz__hint">{t('提示：', 'Hint · ')}{renderInlineCardText(current.hint)}</div>
+        )}
 
-      {current.hint && hintOpenByIdx[safeIdx] && !answered && (
-        <div className="study-quiz__hint">{t('提示：', 'Hint · ')}{renderInlineCardText(current.hint)}</div>
-      )}
-
-      {conflict && <QuizConflictPanel key={current.hash} reason={quizCheckMessage(conflict)} item={current} context={quizContext} />}
-      {!conflict && current.check?.status === 'unverified' && <div className="quiz-check-state" role="status" title={current.check.reason && quizCheckMessage(current.check.reason)}>{t('未完成核验，仍可作答', 'Unverified · You can still answer')}</div>}
-      {!conflict && current.check?.status === 'confirmed' && <div className="quiz-check-state">{t('答案由你确认', 'Answer key confirmed')}</div>}
-      {quizContext?.ready === false && <div role="status" className="quiz-check-state">{t('讲解尚未完成，暂不判分', 'Grading starts when the lesson is complete.')}</div>}
-      <div className="study-quiz__options">
-        {current.options.map((opt, idx) => {
-          const letter = String.fromCharCode(65 + idx);
-          const isPicked = chosen === idx;
-          const isRightOption = idx === correctIndex;
-          const stateClass = !answered
-            ? ''
-            : isRightOption
-              ? ' is-correct'
-              : isPicked
-                ? ' is-wrong'
-                : ' is-dim';
-          return (
-            <button
-              key={idx}
-              type="button"
-              className={`study-quiz__option${stateClass}`}
-              disabled={answered || saving || !!conflict || !!quizContext?.busy || quizContext?.ready === false}
-              onClick={() => void handleSelectOption(idx)}
-            >
-              <span className="study-quiz__letter">{letter}</span>
-              <span className="study-quiz__opt-text">{renderInlineCardText(opt)}</span>
-              {answered && isRightOption && <CheckCircle2 size={15} className="study-quiz__mark is-correct" />}
-              {answered && isPicked && !isRightOption && <XCircle size={15} className="study-quiz__mark is-wrong" />}
-            </button>
-          );
-        })}
-      </div>
+        {conflict && <QuizConflictPanel key={current.hash} reason={quizCheckMessage(conflict)} item={current} context={quizContext} />}
+        {!conflict && current.check?.status === 'unverified' && <div className="quiz-check-state" role="status" title={current.check.reason && quizCheckMessage(current.check.reason)}>{t('未完成核验，仍可作答', 'Unverified · You can still answer')}</div>}
+        {!conflict && current.check?.status === 'confirmed' && <div className="quiz-check-state">{t('答案由你确认', 'Answer key confirmed')}</div>}
+        {quizContext?.ready === false && <div role="status" className="quiz-check-state">{t('讲解尚未完成，暂不判分', 'Grading starts when the lesson is complete.')}</div>}
+      </ChoiceExercise>
 
       {saving && <div className="study-quiz__hint" role="status">{t('正在保存作答…', 'Saving answer…')}</div>}
       {answer?.status === 'failed' && (

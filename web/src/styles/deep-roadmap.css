@@ -1,0 +1,52 @@
+.chapter-roadmap.deep-roadmap {
+  margin: 0 0 18px;
+  container-type: inline-size;
+}
+
+.deep-roadmap .chapter-roadmap__summary,
+.deep-roadmap .chapter-roadmap__item,
+.deep-roadmap .chapter-roadmap__title {
+  flex-wrap: wrap;
+}
+
+.deep-roadmap .chapter-roadmap__list {
+  max-height: min(48vh, 27rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.deep-roadmap .chapter-roadmap__item {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.deep-roadmap .chapter-roadmap__item-info {
+  flex-basis: min(16rem, 100%);
+  overflow-wrap: anywhere;
+}
+
+.deep-roadmap .chapter-roadmap__title {
+  display: flex;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.deep-roadmap__status {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.is-interrupted .deep-roadmap__status { color: var(--warn); }
+.deep-roadmap__status.is-live { color: var(--accent); }
+
+@container (max-width: 430px) {
+  .deep-roadmap .chapter-roadmap__item-info { flex-basis: 10rem; }
+  .deep-roadmap .is-interrupted .chapter-roadmap__item-info { flex-basis: 100%; }
+  .deep-roadmap .chapter-roadmap__btn { min-height: 32px; }
+}
+
+@container (max-width: 355px) {
+  .deep-roadmap .chapter-roadmap__pill { display: none; }
+  .deep-roadmap .chapter-roadmap__bar { gap: 6px; }
+}

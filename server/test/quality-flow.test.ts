@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { hashQuizQuestion, parseQuizPayload } from '../src/shared/quiz.js';
+import { hashQuizQuestion, parseQuizPayload, quizKey } from '../src/shared/quiz.js';
 import { checkReviewLesson } from '../src/ai/review-lesson.js';
 import { qualitySession } from '../src/ai/quality.js';
 import { quizzesIn, replaceOneQuiz } from '../src/ai/quiz-blocks.js';
@@ -9,6 +9,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BookStore, exportBookMarkdown } from '../src/storage/book-store.js';
+import { condenseMarkdownContext } from '../src/ai/prompts.js';
 import { createApp, type CreateAppOptions } from '../src/app.js';
 import type { StreamTextParams } from '../src/ai/provider.js';
 
@@ -140,6 +141,77 @@ function choices(p: StreamTextParams, indexes: number[]) {
 }
 const triple = { ...basic, question: '1+1+2 等于几？', explanation: '原始解析保密文本。' };
 const other = { ...basic, question: '1+3 等于多少？' };
+const reading = {
+  foreign: true,
+  steps: [
+    {quote:'at least',prompt:'是否包括界限本身？',options:['包括','不包括'],answerLetter:'A',answerText:'包括',why:'at least 表示至少，可以取等号。'},
+    {quote:'fewest',prompt:'取哪一端？',options:['最大','最小'],answerLetter:'B',answerText:'最小',why:'fewest 问满足条件的最小数量。'},
+  ],
+  feedback:['正好符合','也符合，但还可以更少。'],
+};
+const guided = { ...basic, question:'If you need at least four seats, what is the fewest you can use?',guide:reading,explanation:'正好四个就够用。' };
+
+it('读题辅助独立校验，缺失原文、重复歧义或泄题的步骤不影响主问题、题号和核验', () => {
+  const parse = (guide: unknown) => parseQuizPayload(JSON.stringify({...guided,guide}))[0]!.item!;
+  const original = parse(undefined);
+  expect(quizKey(parse(reading))).toBe(quizKey(original));
+  expect(parse(reading).guide).toEqual(reading);
+  const [first,second] = reading.steps;
+  for(const change of [{quote:'at most'},{quote:'you'},{quote:'fewest'},{answerText:'不包括'},
+    {options:['同一','同一']},{prompt:'正确答案是 A'},{why:'The correct answer is A.'},{options:['4','5'],answerText:'4'},
+    {why:'正确答案是 4。'},{why:'The correct answer is 4.'},{why:'Correct answer: B'},{why:'答案是 **B**'}]) {
+    const item=parse({steps:[second,{...first,...change}], feedback:['没有对齐']});
+    expect(item.guide?.steps).toEqual([second]);
+    expect(item.guide?.feedback).toBeUndefined();
+    expect(item.conflict).toBeUndefined();
+  }
+  expect(parse({steps:[first,second,first,second]}).guide).toBeUndefined();
+  expect(parse({steps:[{...first,prompt:'Choose a direction for this inequality.'}]}).guide?.steps).toHaveLength(1);
+  for (const prompt of ['选 $a$ 还是 $b$？', '选择 $f(x)$ 的定义域。']) {
+    expect(parse({steps:[{...first,prompt}]}).guide?.steps).toHaveLength(1);
+  }
+});
+
+it('独立盲解完全隔离阅读引导，错题快照和单书恢复保留经解析的引导', async () => {
+  await scenario((p,i)=>i===0 ? block(guided) : choices(p,[0]), async ({post,calls,store,path,bookId,chapterId})=>{
+    const result=(await post(path+'/generate')).at(-1);
+    expect(result.type).toBe('done');
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(calls[1]!.messages[0]!.content).items).toEqual([{id:'q1',question:guided.question,options:guided.options}]);
+    expect(calls[1]!.messages[0]!.content).not.toMatch(/包括界限|正好符合|feedback|steps/);
+    const [hit] = await store.searchNodes('fewest');
+    for (const preview of [hit?.snippet,condenseMarkdownContext(result.node.content,2000)]) {
+      expect(preview).toContain('fewest');
+      expect(preview).not.toMatch(/answerLetter|answerText|正好符合|feedback|steps|hint|正好四个/);
+    }
+    const id=result.node.quality.quizzes[0].id;
+    await post('/api/books/'+bookId+'/quiz-attempts',{nodeId:result.nodeId,chapterId,questionHash:id,
+      questionText:guided.question,options:guided.options,selectedIndex:1,correctIndex:0});
+    expect(store.reviewEngine.getDueSummary().cards[0]?.prompt.guide).toEqual(reading);
+    const copy=await store.restoreBackup(await store.exportBackup(bookId));
+    expect(store.reviewEngine.getDueSummary({bookId:copy.id}).cards[0]?.prompt.guide).toEqual(reading);
+    expect(exportBookMarkdown(copy)).toContain('是否包括界限本身');
+  });
+});
+
+it('旧题由读者主动补读，不发答案与书本资料，不改题、不记分、不重写版本',async()=>{
+  await scenario((p,i)=>i===0 ? block({...guided,guide:undefined}) : i===1 ? choices(p,[0]) : JSON.stringify(reading),
+    async ({post,raw,calls,path,bookId,store})=>{
+      const done=(await post(path+'/generate')).at(-1);
+      const id=done.node.quality.quizzes[0].id;
+      const url=path+'/nodes/'+done.nodeId+'/quiz';
+      const input={action:'guide',from:1,questionHash:id};
+      const before=await store.exportBackup(bookId);
+      expect((await raw(url,{...input,from:2})).ok).toBe(false);
+      expect((await raw(url,{...input,question:'不能从浏览器任意出题'})).ok).toBe(false);
+      expect(calls).toHaveLength(2);
+      const result=await post(url,input);
+      expect(result.guide).toEqual({foreign:true,steps:reading.steps});
+      expect(JSON.parse(calls[2]!.messages[0]!.content)).toEqual({question:guided.question,options:guided.options});
+      expect((await store.exportBackup(bookId))?.chapters).toEqual(before?.chapters);
+      expect(await store.listQuizAttempts(bookId)).toHaveLength(0);
+    });
+});
 it('模型生成的同轮三个题块仅盲解一次，分歧题复核一次，本地硬冲突不能绕过，旧成绩用原快照', async () => {
   const wrong = { ...other, answerLetter: 'B', answerText: '5', explanation: '先计算，故选 A。' };
   await scenario(

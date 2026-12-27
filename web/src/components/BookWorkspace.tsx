@@ -55,6 +55,7 @@ import type {
   BookSource,
   BranchStyle,
   Chapter,
+  ChapterOutlinePart,
   DiscussionTurn,
   KnowledgeNode,
   LayoutMode,
@@ -78,6 +79,7 @@ import type { QuizPersistenceContext } from './StudyBlocks';
 import type { SavedQuizAnswer } from '../types';
 import { SourceInspectorPane } from './SourceInspectorPane';
 import { SourcesModal } from './SourcesModal';
+import '../styles/deep-roadmap.css';
 
 interface BookWorkspaceProps {
   book: Book;
@@ -156,6 +158,7 @@ export function BookWorkspace({
   onHeaderTitleChange,
 }: BookWorkspaceProps) {
   const language = useLanguage();
+  const deep = (book.learningMode ?? 'deep') === 'deep';
   const [activeChapterId, setActiveChapterId] = useState<string>(() => book.chapters[0]?.id ?? '');
   const [activeTrunkId, setActiveTrunkId] = useState<string | undefined>(() => book.chapters[0]?.rootNodeId);
   const [activeLeafId, setActiveLeafId] = useState<string | undefined>(undefined);
@@ -168,7 +171,6 @@ export function BookWorkspace({
   const [composerLeafStyle, setComposerLeafStyle] = useState<BranchStyle>('child');
   const [selectedBranches, setSelectedBranches] = useState<Record<string, string | undefined>>({});
   const [expandedSeamBranches, setExpandedSeamBranches] = useState<Record<string, boolean>>({});
-  const [roadmapExpanded, setRoadmapExpanded] = useState(false);
   const [forkDraftParentId, setForkDraftParentId] = useState<string | null>(null);
   const [forkDraftMode, setForkDraftMode] = useState<'fork' | 'continue'>('fork');
   const [moveNodeId, setMoveNodeId] = useState<string | null>(null);
@@ -181,7 +183,7 @@ export function BookWorkspace({
   const [quizAnswersByNodeId, setQuizAnswersByNodeId] = useState<Record<string, Record<string, SavedQuizAnswer>>>({});
   const [checks, setChecks] = useState<Record<string, { turnId?: string; kind: 'quiz' | 'lesson' }>>({});
   const [streamingNodeIds, setStreamingNodeIds] = useState<Set<string>>(() => new Set());
-  const [pendingChapters, setPendingChapters] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingChapters, setPendingChapters] = useState<ReadonlyMap<string, string | undefined>>(() => new Map());
   const [mapWidthPx, setMapWidthPx] = useState<number>(() => computeDefaultMapWidth(sidebarOpen));
   const [draggingSplit, setDraggingSplit] = useState(false);
 
@@ -353,7 +355,6 @@ export function BookWorkspace({
     setActiveLeafId(undefined);
     setSelectedBranches(target ? computeBranchesForTargetNode(chapter, target) : {});
     setExpandedSeamBranches({});
-    setRoadmapExpanded(false);
     setMoveNodeId(null);
     setForkDraftParentId(null);
     setAskPopover(null);
@@ -467,7 +468,12 @@ export function BookWorkspace({
 
   const busyNode = (node: KnowledgeNode) =>
     streamingNodeIds.has(node.id) || node.status === 'streaming' || !!node.generationToken;
-  const isAnyTrunkStreaming = pendingChapters.has(activeChapterId) || trunkChain.some(busyNode);
+  const generatingMainline = (chapter: Chapter) =>
+    pendingChapters.has(chapter.id) || Boolean(deep && chapter.outline?.parts.some(part => {
+      const node = part.nodeId && chapter.nodes[part.nodeId];
+      return node && node.status !== 'ready' && busyNode(node);
+    }));
+  const isAnyTrunkStreaming = trunkChain.some(busyNode) || Boolean(activeChapter && generatingMainline(activeChapter));
 
   const flushBufferedDeltas = useCallback(() => {
     deltaRafRef.current = null;
@@ -744,15 +750,19 @@ export function BookWorkspace({
 
   // A new chapter or a continuation has no node ID during source retrieval.
   // Reserve the chapter immediately, without blocking other chapters or side questions.
-  async function generateMainline(chapter: Chapter, send: (channel: StreamChannel) => Promise<void>, nodeId?: string, refresh = false) {
+  async function generateMainline(
+    chapter: Chapter,
+    send: (channel: StreamChannel) => Promise<void>,
+    { nodeId, partId, refresh }: { nodeId?: string; partId?: string; refresh?: boolean },
+  ) {
     if (pendingChapters.has(chapter.id)) return;
-    setPendingChapters(prev => new Set(prev).add(chapter.id));
+    setPendingChapters(prev => new Map(prev).set(chapter.id, partId));
     setActiveLeafId(undefined);
     try {
       await runGeneration(chapter.id, send, { nodeId, started: selectGeneratedTrunk, refresh });
     } finally {
       if (mounted.current) setPendingChapters(prev => {
-        const next = new Set(prev);
+        const next = new Map(prev);
         next.delete(chapter.id);
         return next;
       });
@@ -764,11 +774,17 @@ export function BookWorkspace({
     const current = reading.current;
     if (current.activeChapterId !== activeChapterId || current.activeTrunkId !== activeTrunkId ||
         current.activeLeafId || current.askPopover !== askPopover) return;
-    const parent = node.parentId;
-    if (parent) setSelectedBranches(prev => ({ ...prev, [parent]: node.id }));
-    setActiveTrunkId(node.id);
     const ch = bookRef.current.chapters.find(c => c.id === activeChapter?.id);
     if (!ch || !ch.nodes[node.id]) return;
+    setActiveTrunkId(node.id);
+    // A part chosen from a branch can be several forks away, or earlier in the same group.
+    if (deep && node.outlinePartId) {
+      setSelectedBranches(computeBranchesForTargetNode(ch, node.id));
+      navigate({ nodeId: node.id, align: 'start' });
+      return;
+    }
+    const parent = node.parentId;
+    if (parent) setSelectedBranches(prev => ({ ...prev, [parent]: node.id }));
     const route = getVisibleTrunkPath(ch, { ...selectedBranches, ...computeBranchesForTargetNode(ch, node.id) });
     if (getReadingGroup(route.items, node.id).items[0]?.node.id !== readingNodes[0]?.id) {
       navigate({ nodeId: node.id, align: 'start' });
@@ -776,18 +792,19 @@ export function BookWorkspace({
   }
 
   function handleGenerateChapter(chapter: Chapter) {
-    return generateMainline(chapter, channel => api.streamGenerateChapter(book.id, chapter.id, channel), chapter.rootNodeId);
+    return generateMainline(chapter, channel => api.streamGenerateChapter(book.id, chapter.id, channel),
+      { nodeId: chapter.rootNodeId });
   }
 
-  function handleGenerateChapterPart(chapter: Chapter, partId: string, regenerate = false) {
+  function handleGenerateChapterPart(chapter: Chapter, part: ChapterOutlinePart) {
     return generateMainline(chapter, channel =>
-      api.streamGenerateChapterPart(book.id, chapter.id, partId, { ...channel, regenerate }),
-      chapter.outline?.parts.find(part => part.id === partId)?.nodeId, true);
+      api.streamGenerateChapterPart(book.id, chapter.id, part.id, channel),
+      { nodeId: part.nodeId, partId: part.id, refresh: true });
   }
 
   function handleContinueLegacyMainline(chapter: Chapter, parentNodeId: string) {
     return generateMainline(chapter, channel =>
-      api.streamContinueLegacyMainline(book.id, chapter.id, parentNodeId, channel), undefined, true);
+      api.streamContinueLegacyMainline(book.id, chapter.id, parentNodeId, channel), { refresh: true });
   }
 
   async function handleAskNode(params: {
@@ -1216,13 +1233,32 @@ export function BookWorkspace({
     remember();
   }
 
-  const generatedCount = book.chapters.filter((ch) => ch.status === 'ready').length;
+  const generatedCount = useMemo(() => book.chapters.filter(ch =>
+    deep && ch.outline?.parts.length ? getChapterSyllabusProgress(ch).isComplete : ch.status === 'ready',
+  ).length, [book.chapters, deep]);
   const activeChapterLeaves = activeChapter
     ? Object.values(activeChapter.nodes).filter((n) => getNodeRole(n) === 'leaf')
     : [];
   const activeChapterLeafCount = activeChapterLeaves.length;
   const activeChapterMasteredCount = activeChapterLeaves.filter((n) => n.mastery === 'mastered').length;
   const sourceCount = book.sources?.length ?? 0;
+  const roadmap = activeChapter && syllabusProgress.hasOutline && (deep || syllabusProgress.totalParts > 1) && (
+    <ChapterRoadmap
+      key={JSON.stringify([activeChapter.id, readingNodes[0]?.id])}
+      deep={deep}
+      chapter={activeChapter}
+      progress={syllabusProgress}
+      currentId={activeTrunkId}
+      pendingPartId={pendingChapters.get(activeChapter.id)}
+      busyNode={busyNode}
+      generating={isAnyTrunkStreaming}
+      onJump={id => {
+        if (deep) setSelectedBranches({});
+        jumpToTrunk(id);
+      }}
+      onGenerate={part => void handleGenerateChapterPart(activeChapter, part)}
+    />
+  );
   const supplementButton = activeChapter && (
     <ChapterSupplement key={activeChapter.id} book={book} chapter={activeChapter} notify={onToast}
       onApplied={({ sources, sourceRefs, updatedAt }) => {
@@ -1377,7 +1413,7 @@ export function BookWorkspace({
         <ul className="toc-list">
           {book.chapters.map(chapter => (
             <ChapterItem key={chapter.id} chapter={chapter} isActive={chapter.id === activeChapter?.id}
-              isGenerating={pendingChapters.has(chapter.id) || chapter.status === 'generating' || Boolean(chapter.rootNodeId && streamingNodeIds.has(chapter.rootNodeId))}
+              isGenerating={generatingMainline(chapter) || chapter.status === 'generating' || Boolean(chapter.rootNodeId && streamingNodeIds.has(chapter.rootNodeId))}
               mode={book.learningMode} selectChapter={selectChapter} />
           ))}
           <QuickAddChapterItem
@@ -1487,6 +1523,8 @@ export function BookWorkspace({
             </div>
           ) : (
             <div className="trunk-stream">
+              {/* Keep the expanding outline outside the sections measured by useTrunkPosition. */}
+              {deep && roadmap}
               {readingGroup.previous && (
                 <button type="button" className="link-btn reading-group-prev"
                   onClick={() => jumpToTrunk(readingGroup.previous!.node.id)}>
@@ -1574,80 +1612,7 @@ export function BookWorkspace({
                         </div>
                         <hr className="chapter-hero-rule" />
 
-                        {/* Chapter AI Syllabus Roadmap Strip (click-only toggle, zero hover jitter) */}
-                        {syllabusProgress.hasOutline && syllabusProgress.totalParts > 1 && (
-                          <div className="chapter-roadmap">
-                            <div className="chapter-roadmap__bar">
-                              <div className="chapter-roadmap__summary">
-                                <ListTree size={13} />
-                                <span>
-                                  {language === 'en'
-                                    ? <>Main path · <strong>{syllabusProgress.generatedCount}</strong> / {syllabusProgress.totalParts} sections</>
-                                    : <>本章主线 · <strong>{syllabusProgress.generatedCount}</strong> / {syllabusProgress.totalParts} 节</>}
-                                </span>
-                                <span className={`chapter-roadmap__pill${syllabusProgress.isComplete ? ' is-done' : ''}`}>
-                                  {syllabusProgress.isComplete
-                                    ? t('全部讲完', 'Complete')
-                                    : t(`剩 ${syllabusProgress.remainingCount} 节`, `${syllabusProgress.remainingCount} left`)}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="link-btn chapter-roadmap__toggle"
-                                onClick={() => setRoadmapExpanded((v) => !v)}
-                              >
-                                {roadmapExpanded ? t('收起提纲', 'Hide outline') : t('查看提纲', 'Show outline')}
-                                {roadmapExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                              </button>
-                            </div>
-
-                            {roadmapExpanded && (
-                              <ol className="chapter-roadmap__list">
-                                {syllabusProgress.parts.map((part) => {
-                                  const linkedNode = part.nodeId ? activeChapter.nodes[part.nodeId] : undefined;
-                                  const partReady = linkedNode?.status === 'ready';
-                                  const partStreaming =
-                                    Boolean(linkedNode) &&
-                                    busyNode(linkedNode!);
-                                  const isCurrent = Boolean(linkedNode && activeTrunkId === linkedNode.id);
-                                  return (
-                                    <li key={part.id} className={`chapter-roadmap__item${isCurrent ? ' is-current' : ''}`}>
-                                      <div className="chapter-roadmap__item-info">
-                                        <span className={`chapter-roadmap__num${partReady ? ' is-ready' : ''}`}>
-                                          {partReady ? <Check size={10} /> : part.index}
-                                        </span>
-                                        <div className="chapter-roadmap__text">
-                                          <div className="chapter-roadmap__title">{part.title}</div>
-                                          <div className="chapter-roadmap__goal">{part.goal}</div>
-                                        </div>
-                                      </div>
-                                      {partReady && linkedNode ? (
-                                        <button
-                                          type="button"
-                                          className="secondary-btn chapter-roadmap__btn"
-                                          onClick={() => jumpToTrunk(linkedNode.id)}
-                                        >
-                                          {t('定位', 'Go to')}
-                                        </button>
-                                      ) : partStreaming ? (
-                                        <span className="chapter-roadmap__live">{t('生成中…', 'Generating…')}</span>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          className="secondary-btn chapter-roadmap__btn"
-                                          disabled={isAnyTrunkStreaming}
-                                          onClick={() => void handleGenerateChapterPart(activeChapter, part.id)}
-                                        >
-                                          {linkedNode?.status === 'error' ? t('重试这一节', 'Retry') : t('讲这一节', 'Generate')}
-                                        </button>
-                                      )}
-                                    </li>
-                                  );
-                                })}
-                              </ol>
-                            )}
-                          </div>
-                        )}
+                        {!deep && roadmap}
 
                         {item.isSyllabusPart && syllabusProgress.totalParts > 1 && (
                           <div className="syllabus-part-kicker">
@@ -1852,7 +1817,7 @@ export function BookWorkspace({
                               title={nextPart.title}
                               disabled={isAnyTrunkStreaming}
                               onClick={() =>
-                                void handleGenerateChapterPart(activeChapter, nextPart.id)
+                                void handleGenerateChapterPart(activeChapter, nextPart)
                               }
                             >
                               <ArrowRight size={14} />
@@ -2460,6 +2425,89 @@ export function BookWorkspace({
   );
 }
 
+function ChapterRoadmap({ deep, chapter, progress, currentId, pendingPartId, busyNode, generating, onJump, onGenerate }: {
+  deep: boolean;
+  chapter: Chapter;
+  progress: ReturnType<typeof getChapterSyllabusProgress>;
+  currentId?: string;
+  pendingPartId?: string;
+  busyNode: (node: KnowledgeNode) => boolean;
+  generating: boolean;
+  onJump: (nodeId: string) => void;
+  onGenerate: (part: ChapterOutlinePart) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { generatedCount, totalParts, remainingCount, isComplete } = progress;
+  return (
+    <div className={`chapter-roadmap${deep ? ' deep-roadmap' : ''}`}>
+      <div className="chapter-roadmap__bar">
+        <div className="chapter-roadmap__summary">
+          <ListTree size={13} />
+          <span>
+            {t('本章主线', 'Main path')} · <strong>{generatedCount}</strong> / {totalParts} {t('节', totalParts === 1 ? 'section' : 'sections')}
+          </span>
+          <span className={`chapter-roadmap__pill${isComplete ? ' is-done' : ''}`}>
+            {isComplete ? t('全部讲完', 'Complete') : t(`剩 ${remainingCount} 节`, `${remainingCount} left`)}
+          </span>
+        </div>
+        <button type="button" className="link-btn chapter-roadmap__toggle" aria-expanded={expanded}
+          onClick={() => setExpanded(v => !v)}>
+          {expanded ? t('收起提纲', 'Hide outline') : t('查看提纲', 'Show outline')}
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+      </div>
+      {expanded && (
+        <ol className="chapter-roadmap__list">
+          {progress.parts.map(part => {
+            const node = part.nodeId ? chapter.nodes[part.nodeId] : undefined;
+            const ready = node?.status === 'ready';
+            const live = !ready && (node ? busyNode(node) : deep && part.id === pendingPartId);
+            const interrupted = !live && node?.status === 'error';
+            const current = node && node.id === currentId;
+            return (
+              <li key={part.id} className={`chapter-roadmap__item${current ? ' is-current' : ''}${interrupted ? ' is-interrupted' : ''}`}
+                aria-current={current ? 'step' : undefined}>
+                <div className="chapter-roadmap__item-info">
+                  <span className={`chapter-roadmap__num${ready ? ' is-ready' : ''}`}>
+                    {ready && !deep ? <Check size={10} /> : part.index}
+                  </span>
+                  <div className="chapter-roadmap__text">
+                    <div className="chapter-roadmap__title">
+                      {part.title}
+                      {deep && (
+                        <span className={`deep-roadmap__status${live ? ' is-live' : ''}`}>
+                          {ready ? t('已讲', 'Covered') : live ? t('生成中', 'Generating')
+                            : interrupted ? t('已中断', 'Interrupted') : t('未生成', 'Not generated')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="chapter-roadmap__goal">{part.goal}</div>
+                  </div>
+                </div>
+                {node && (ready || deep) && (
+                  <button type="button" className="secondary-btn chapter-roadmap__btn" onClick={() => {
+                    if (deep) setExpanded(false);
+                    onJump(node.id);
+                  }}>
+                    {t('定位', 'Go to')}
+                  </button>
+                )}
+                {!deep && live && <span className="chapter-roadmap__live">{t('生成中…', 'Generating…')}</span>}
+                {!ready && !live && (
+                  <button type="button" className="secondary-btn chapter-roadmap__btn" disabled={generating}
+                    onClick={() => onGenerate(part)}>
+                    {interrupted ? t('重试这一节', 'Retry') : t('讲这一节', 'Generate')}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
 const ChapterItem = memo(function ChapterItem({ chapter, isActive, isGenerating, mode, selectChapter }: {
   chapter: Chapter;
   isActive: boolean;
@@ -2469,6 +2517,8 @@ const ChapterItem = memo(function ChapterItem({ chapter, isActive, isGenerating,
 }) {
   useLanguage();
   const leafCount = Object.values(chapter.nodes).filter((n) => getNodeRole(n) === 'leaf').length;
+  const progress = (mode ?? 'deep') === 'deep' && chapter.outline?.parts.length
+    ? getChapterSyllabusProgress(chapter) : undefined;
 
   return (
     <li>
@@ -2482,6 +2532,15 @@ const ChapterItem = memo(function ChapterItem({ chapter, isActive, isGenerating,
           <div className="toc-title" title={chapter.title}>{chapter.title}</div>
           {chapter.archived ? (
             <div className="toc-sub">{t('已跳过 · 点此仍可打开', 'Skipped · Open anyway')}</div>
+          ) : progress ? (
+            <div className={`toc-sub${isGenerating ? ' is-live' : progress.interruptedPart ? ' is-warn' : ''}`}>
+              {progress.isComplete && <span className="toc-dot is-ready" />}
+              <span>
+                {t(`已讲 ${progress.generatedCount} / ${progress.totalParts} 节`,
+                  `${progress.generatedCount} / ${progress.totalParts} ${progress.totalParts === 1 ? 'section' : 'sections'} covered`)}
+                {isGenerating ? t(' · 生成中', ' · Generating') : progress.interruptedPart ? t(' · 已中断', ' · Interrupted') : ''}
+              </span>
+            </div>
           ) : isGenerating ? (
             <div className="toc-sub is-live">{t('正在生成…', 'Generating…')}</div>
           ) : chapter.status === 'ready' ? (
@@ -2489,7 +2548,7 @@ const ChapterItem = memo(function ChapterItem({ chapter, isActive, isGenerating,
               <span className="toc-dot is-ready" />
               <span>{leafCount > 0
                 ? t(`${leafCount} 片叶`, leafCount === 1 ? '1 side question' : `${leafCount} side questions`)
-                : mode === 'review' ? t('已生成', 'Generated') : t('已读', 'Read')}</span>
+                : mode === 'fast' ? t('已读', 'Read') : t('已生成', 'Generated')}</span>
             </div>
           ) : chapter.status === 'error' ? (
             <div className="toc-sub is-warn">
