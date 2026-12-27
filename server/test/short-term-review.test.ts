@@ -43,18 +43,31 @@ async function makeBook(learningMode: LearningMode, title = '备考', options = 
   };
 }
 
+// Only historical backups may contain attempts made in Exam review.
+function oldAttempt(input: Awaited<ReturnType<typeof makeBook>>) {
+  const {bookId, chapterId, nodeId, questionHash, questionText, selectedIndex, correctIndex} = input;
+  const correct = selectedIndex === correctIndex;
+  store.database.prepare(
+    'INSERT INTO quiz_attempts (id, book_id, chapter_id, node_id, question_hash, question_text, selected_index, correct_index, is_correct, created_at, review_skipped) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+  ).run('qa_' + crypto.randomUUID().replaceAll('-', '').slice(0,12), bookId, chapterId, nodeId, questionHash,
+    questionText, selectedIndex, correctIndex, Number(correct), correct ? '2026-01-02T00:00:00.000Z' : '2026-01-01T00:00:00.000Z', Number(!correct));
+}
+
 const failed = { passed: false, userExplanation: '复述', feedback: '还缺一步', checkedAt: '2026-01-01T00:00:00.000Z' };
 const passed = { ...failed, passed: true, feedback: '通过' };
 
-it('复习档重开保留追问、划词、两种掌握操作、费曼结果和最新作答，不建长期卡', async () => {
+it('复习档拒绝新作答，重开保留追问、划词、掌握、旧复述和旧成绩，不建长期卡', async () => {
   const quiz = await makeBook('review');
   const { bookId, chapterId, nodeId } = quiz;
   await store.updateNode(bookId, chapterId, 'root', { mastery: 'mastered' });
   await store.updateNode(bookId, chapterId, nodeId, { mastery: 'mastered', branchStyle: 'child' });
-  expect((await store.saveFeynmanCheck(bookId, chapterId, nodeId, failed)).node.mastery).toBe('digesting');
-  await store.saveFeynmanCheck(bookId, chapterId, nodeId, passed);
-  expect(await store.saveQuizAttempt(quiz)).toMatchObject({ isCorrect: false, reviewSkipped: true });
-  expect(await store.saveQuizAttempt({ ...quiz, selectedIndex: 1 })).not.toHaveProperty('reviewSkipped');
+  await store.mutateBook(bookId, b => { b.chapters[0]!.nodes[nodeId]!.feynman = passed; });
+  await expect(store.saveFeynmanCheck(bookId, chapterId, nodeId, failed)).rejects.toThrow(/复习档/);
+  await expect(store.saveQuizAttempt(quiz)).rejects.toThrow(/复习档/);
+  await expect(store.saveQuizAttempt({ ...quiz, selectedIndex: 1 })).rejects.toThrow(/复习档/);
+  expect(await store.listQuizAttempts(bookId)).toHaveLength(0);
+  oldAttempt(quiz);
+  oldAttempt({ ...quiz, selectedIndex: 1 });
   store.close();
   store = new BookStore(dir);
   const backup = (await store.exportBackup(bookId))!;
@@ -85,8 +98,9 @@ it('切到复习档后冻结旧卡，释放当日名额，隔离评分、导出�
   const original = (await store.exportBackup(bookId))!.reviewCards;
   expect(engine.getDueSummary({ now, dailyCap: 1 })).toMatchObject({ completedToday: 1, cards: [] });
   await store.setBookLearningMode(bookId, 'review');
-  await store.saveFeynmanCheck(bookId, chapterId, nodeId, passed);
-  await store.saveQuizAttempt({ ...quiz, ...questionFixture('备考变式', ['甲', '乙'], 0), selectedIndex: 1 });
+  await expect(store.saveFeynmanCheck(bookId, chapterId, nodeId, passed)).rejects.toThrow(/复习档/);
+  await expect(store.saveQuizAttempt(quiz)).rejects.toThrow(/复习档/);
+  oldAttempt({ ...quiz, ...questionFixture('备考变式', ['甲', '乙'], 0), selectedIndex: 1 });
   expect(engine.getDueSummary({ bookId, now })).toMatchObject({
     totalCards: 0, completedToday: 0, totalDue: 0, deferredCount: 0, cards: [],
   });
@@ -114,7 +128,7 @@ it('切到复习档后冻结旧卡，释放当日名额，隔离评分、导出�
 
 it.each(['deep', 'fast'] as const)('切回 %s 后备份和恢复不补卡，再答错才入队，同题短期记录不能替代长期记录', async mode => {
   const quiz = await makeBook('review');
-  await store.saveQuizAttempt(quiz);
+  oldAttempt(quiz);
   await store.setBookLearningMode(quiz.bookId, mode);
   const backup = (await store.exportBackup(quiz.bookId))!;
   expect(backup.reviewCards).toEqual([]);

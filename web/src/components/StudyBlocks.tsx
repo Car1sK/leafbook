@@ -11,9 +11,9 @@ import {
   RotateCcw,
   Workflow,
 } from 'lucide-react';
-import { parseQuizPayload, quizIdentity } from '../../../server/src/shared/quiz';
+import { parseQuizPayload, quizIdentity, workedTitle, type ParsedQuizItem } from '../../../server/src/shared/quiz';
 import { quizConflict } from '../../../server/src/shared/quality-rules';
-import { ChoiceExercise, useChoiceWork } from './ChoiceExercise';
+import { ChoiceExercise, KeyInformation, RequestReading, useChoiceWork } from './ChoiceExercise';
 import { QuizConflictPanel } from './AnswerChecks';
 import { api, ApiError } from '../lib/api';
 import { renderInlineCardText } from '../lib/cardMath';
@@ -35,7 +35,7 @@ export interface QuizPersistenceContext {
   allowCheck?: boolean;
   requireModel?: (action: string) => boolean;
   ready?: boolean;
-  reviewPaused?: boolean;
+  examReview?: boolean;
   onSaved?: (questionHash: string, selectedIndex: number, isCorrect: boolean, correctIndex: number) => void;
   onEdit?: (edit: QuizEdit) => Promise<void>;
 }
@@ -236,14 +236,60 @@ function quizCheckMessage(reason: string) {
   return review ? t(reason, `The second check chose ${review[1]}. ${review[2]}`) : reason;
 }
 
+function WorkedExamples({rawJson, deferRender, quizContext: context}: QuizCardProps) {
+  const entries = useMemo(() => deferRender ? [] : parseQuizPayload(rawJson), [rawJson, deferRender]);
+  if (deferRender) return null;
+  if (!entries.length) return <pre className="study-diagram__source">{rawJson}</pre>;
+  return <>{entries.map(({item,raw}, i) => {
+    if (!item) {
+      const question = raw && typeof raw === 'object' && 'question' in raw && raw.question;
+      return typeof question === 'string' && question.trim() ? <p key={i}>{renderInlineCardText(question)}</p>
+        : <pre key={i} className="study-diagram__source">{JSON.stringify(raw, null, 2)}</pre>;
+    }
+    const {check, hash} = quizIdentity(item, context?.quality?.quizzes);
+    const conflict = !!(item.conflict || quizConflict(item) || check?.status === 'conflict');
+    return <WorkedExample key={hash + '/' + i} item={item} conflict={conflict}
+      context={context} hash={hash} unverified={!check || check.status === 'unverified'}/>;
+  })}</>;
+}
+
+function WorkedExample({item, conflict, unverified, context, hash}: {
+  item: ParsedQuizItem; conflict: boolean; unverified: boolean;
+  context?: QuizPersistenceContext; hash: string;
+}) {
+  const work = useChoiceWork(hash, item.guide);
+  const points = work.guide?.points;
+  return <section className="study-card worked-example" aria-label={t('例题讲解','Worked example')}>
+    <div className="study-card__head"><span className="study-card__label">{t('题目','Question')}</span></div>
+    <div className="study-quiz__question" data-long>{renderInlineCardText(item.question)}</div>
+    <div className="worked-example__options">{item.options.map((option, i) =>
+      <span key={i}>{String.fromCharCode(65 + i)}. {renderInlineCardText(option)}</span>)}</div>
+    {conflict
+      ? <div className="study-quiz__hint">{t('答案与解析有分歧，请核对原题。','The answer and explanation disagree. Check the original problem.')}</div>
+      : <>
+        {points?.length ? <KeyInformation work={work} points={points} expanded/>
+          : context?.ready && !context.busy && <RequestReading guide={work.guide} load={signal => {
+              if (context.requireModel?.(t('读题要点','Key information')) === false) return;
+              return api.readQuiz(context.bookId, context.chapterId, context.nodeId,
+                {from:context.version ?? 1, turnId:context.turnId, questionHash:hash}, signal);
+            }} onReady={extra => work.update({extra})}/>}
+        {item.explanation && <div className="worked-example__reason">{renderRevealParagraphs(item.explanation)}</div>}
+        <strong>{unverified ? t('参考答案（未核验）','Suggested answer (unverified)') : t('参考答案','Suggested answer')}
+          {' · '}{String.fromCharCode(65 + item.answerIndex)}. {renderInlineCardText(item.options[item.answerIndex]!)}</strong>
+      </>}
+  </section>;
+}
+
 export const QuizCard = memo(function QuizCard(props: QuizCardProps) {
   useLanguage();
   // Keep the current question in view when just its answer or text changes.
   const [activeIdx, setActiveIdx] = useState(0);
-  const { bookId, chapterId, nodeId, turnId, version } = props.quizContext ?? {};
+  const { bookId, chapterId, nodeId, turnId, version, examReview } = props.quizContext ?? {};
+  const key = `${bookId}/${chapterId}/${nodeId}/${turnId}/${version}/${props.rawJson}`;
+  if (examReview) return <WorkedExamples key={key} {...props}/>;
   return (
     <QuizQuestions
-      key={`${bookId}/${chapterId}/${nodeId}/${turnId}/${version}/${props.rawJson}`}
+      key={key}
       {...props}
       activeIdx={activeIdx}
       setActiveIdx={setActiveIdx}
@@ -420,7 +466,7 @@ function QuizQuestions({
             {corrected || (history && conflict)
               ? isCorrect ? t('当时答对了', 'Correct at the time') : t(`当时记录的答案是 ${correctLetter}`, `The answer key was ${correctLetter} at the time`)
               : isCorrect ? t('答对了', 'Correct') : t(`正确答案是 ${correctLetter}`, `The correct answer is ${correctLetter}`)}
-            {!isCorrect && quizContext && !quizContext.reviewPaused && answer?.status === 'saved' && !answer.reviewSkipped && (
+            {!isCorrect && quizContext && answer?.status === 'saved' && !answer.reviewSkipped && (
               <span className="study-quiz__fsrs-tag"> · {t('已加入复习', 'Added to review')}</span>
             )}
           </strong>
@@ -507,13 +553,27 @@ function parseRevealPayload(raw: string): ParsedRevealPayload | null {
 export const RevealCard = memo(function RevealCard({
   rawText,
   deferRender,
+  examReview,
 }: {
   rawText: string;
+  examReview?: boolean;
   deferRender?: boolean;
 }) {
   const language = useLanguage();
   const payload = useMemo(() => (deferRender ? null : parseRevealPayload(rawText)), [rawText, deferRender, language]);
   const [revealed, setRevealed] = useState(false);
+
+  if (examReview) {
+    if (deferRender) return null;
+    if (!payload) return <pre className="study-diagram__source">{rawText}</pre>;
+    const title = workedTitle(payload.title);
+    return <section className="study-card worked-example">
+      <div className="study-card__head"><span className="study-card__label">{t('例题讲解','Worked example')}</span></div>
+      {title && renderRevealParagraphs(title)}
+      {payload.prompt && renderRevealParagraphs(payload.prompt)}
+      <div className="worked-example__reason">{renderRevealParagraphs(payload.answer)}</div>
+    </section>;
+  }
 
   if (deferRender) {
     return (

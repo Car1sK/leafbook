@@ -34,7 +34,9 @@ The demo below shows two new questions about the same exercise. We’ve trimmed 
 
 ### Check a disputed answer
 
-The quiz deliberately labels option A as correct while its explanation says B. When grading pauses, expand **See the conflict and original explanation**.
+The sample opens in **Exam review**. This mode shows the question, key information, original options and worked solution without asking for an answer. Earlier attempts are preserved and spaced review is paused.
+
+The sample deliberately labels option A as correct while its explanation says B. Switch to **Deep study**. When grading pauses, expand **See the conflict and original explanation**.
 
 - The PDF asks for an **index**, starting at zero. Both 4s fail the strict comparison. The first larger number is 9 at index 4.
 - Choose **Set correct answer**, select **B** and click **Confirm B**. You can answer the corrected quiz and use the version arrows to inspect the previous one.
@@ -46,7 +48,7 @@ Existing sample books keep your work. If chapter 2 has no quiz, download the [up
 
 Open chapter 2 of the new offline sample. **Key information** summarizes the goal, given facts and limits in the teaching language. It opens automatically for long or foreign-language questions. Select a point to check the exact wording in the question.
 
-For optional practice, select **Read in steps**. Identify what the question asks, decide whether the right endpoint counts in a `half-open interval`, then choose which positions to rule out. Select an underlined phrase to jump to that step. Each step offers a single choice with feedback. You can change your mind, go back or skip to the final question.
+For optional practice, switch to **Deep study** and select **Read in steps**. **Quick lookup** generates practice only when requested. Identify what the question asks, decide whether the right endpoint counts in a `half-open interval`, then choose which positions to rule out. Select an underlined phrase to jump to that step. Each step offers a single choice with feedback. You can change your mind, go back or skip to the final question.
 
 Use the control beside a choice to cross it out or restore it. Selecting the choice itself submits your answer. Only final answers count toward your score. Reading checks and exclusions never create review cards. Trying again clears the practice selections.
 

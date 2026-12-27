@@ -735,7 +735,7 @@ export function BookshelfView({
                 type="button"
                 className={!companion && learningMode === 'review' ? 'is-active' : ''}
                 onClick={() => handleSelectLearningMode('review')}
-                title={t('复习：紧扣上传的考纲、讲义与样卷备考，不加入长期复习', 'Exam review uses your syllabus, notes and practice exams. Questions stay out of long-term review.')}
+                title={t('复习档根据考纲、讲义与样卷讲原题和解法，无需作答，不加入长期复习', 'Exam review explains problems from your materials without quizzes or spaced review.')}
               >
                 {t('复习', 'Exam review')}
               </button>

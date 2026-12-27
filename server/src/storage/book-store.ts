@@ -24,6 +24,7 @@ export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
 import { getNodeRole } from '../ai/prompts.js';
 import { exportLessonPlots } from '../ai/lesson-diagrams.js';
+import { workedTitle } from '../shared/quiz.js';
 import { currentQuiz, changedQuiz, exportQuizzes, quizPreview, type QuizEdit } from '../ai/quiz-blocks.js';
 import { adaptationSnapshot, outlineSnapshot, verifiedDeletion, type DeleteConfirmation } from '../outline-snapshot.js';
 import type {
@@ -168,16 +169,17 @@ function recoverInterruptedBookInPlace(book: Book): boolean {
   return changed;
 }
 
-function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality, study?: StudyLanguages): string {
-  const quizzes = exportQuizzes(markdown, quality?.quizzes, study);
-  return exportLessonPlots(quizzes, study).replace(/```(reveal|think)\s*\n([\s\S]*?)```/gi, (full, _kind: string, rawBody: string) => {
+function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality, study?: StudyLanguages & {learningMode?: LearningMode}): string {
+  const exam = study?.learningMode === 'review';
+  const quizzes = exportQuizzes(markdown, quality?.quizzes, study, exam);
+  return exportLessonPlots(quizzes, study).replace(/(```|~~~)(?:reveal|think)\s*\n([\s\S]*?)\1/gi, (full, _fence: string, rawBody: string) => {
     try {
       const parsed = JSON.parse(rawBody.trim()) as Record<string, unknown>;
       const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
       const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
       const answer = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
       if (title && answer) {
-        const out = [studyText(study, '> **思考与揭晓**：', '> **Think it through**: ') + title];
+        const out = [(exam ? studyText(study, '> **例题** ', '> **Example** ') : studyText(study, '> **思考与揭晓**：', '> **Think it through**: ')) + (exam ? workedTitle(title) : title)];
         if (prompt) out.push(`> ${prompt.replace(/\n/g, '\n> ')}`);
         out.push('>');
         out.push(studyText(study, '> **解析**：', '> **Explanation**: ') + answer.replace(/\n/g, '\n> '));
@@ -190,7 +192,7 @@ function formatStudyBlocksForExport(markdown: string, quality?: AnswerQuality, s
   });
 }
 
-export function stripTermMarkers(markdown: string, quality?: AnswerQuality, study?: StudyLanguages): string {
+export function stripTermMarkers(markdown: string, quality?: AnswerQuality, study?: StudyLanguages & {learningMode?: LearningMode}): string {
   // Match quiz checks before stripping term markers from the displayed text.
   const segments = formatStudyBlocksForExport(markdown, quality, study).split(/(```[\s\S]*?```|`[^`\n]+`)/g);
   const cleaned = segments
@@ -1543,9 +1545,17 @@ export class BookStore {
     );
   }
 
+  // Recheck inside the book's write queue, including edits started before a mode change.
+  #requirePractice(bookId: string) {
+    const book = this.#db.prepare('SELECT learning_mode FROM books WHERE id = ?').get(bookId);
+    if (book?.learning_mode === 'review') throw new Error(uiText(
+      '本书已切到复习档，未记录作答。请刷新后查看讲解。', 'This book is now in Exam review. No answer was recorded. Refresh to see the explanation.'));
+  }
+
   async changeQuiz(bookId: string, chapterId: string, nodeId: string, edit: QuizEdit, signal: AbortSignal) {
     return this.#editAnswer(bookId, chapterId, nodeId, node => {
       signal.throwIfAborted();
+      this.#requirePractice(bookId);
       const answer = getAnswer(node, edit.turnId);
       const change = changedQuiz(answer, edit);
       archiveAnswer(this.#db, bookId, chapterId, node, edit.turnId);
@@ -1986,6 +1996,7 @@ export class BookStore {
       const node = Object.hasOwn(chapter.nodes, nodeId) ? chapter.nodes[nodeId] : undefined;
       if (!node) throw new MissingItemError('找不到对应的知识节点。', 'Node not found.');
 
+      this.#requirePractice(bookId);
       if (expectedContent !== undefined && node.content !== expectedContent) {
         throw new Error(uiText('讲解已更新，请对照新内容重新复述。', 'The explanation has changed. Read the new version and explain it again in your own words.'));
       }
@@ -2356,6 +2367,7 @@ export class BookStore {
       throw new Error(uiText('所选答案或正确答案超出选项范围。', 'The selected or correct answer is outside the available choices.'));
     }
     return this.#enqueue(input.bookId, async () => this.#runInTx(() => {
+      this.#requirePractice(input.bookId);
       const node = this.#readChapters(input.bookId, input.chapterId, input.nodeId)[0]?.nodes[input.nodeId];
       if (!node || node.id !== input.nodeId) throw new MissingItemError('找不到对应的知识节点，请刷新后再试。', 'Node not found. Refresh and try again.');
       const answer = getAnswer(node, input.turnId);

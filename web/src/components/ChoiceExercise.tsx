@@ -82,7 +82,7 @@ function markedQuestion(question: string, steps: ReadingStep[], current: number,
 
 type LoadGuide = (signal: AbortSignal) => Promise<{ guide: QuizGuide }> | undefined;
 
-function RequestReading({load, guide, onReady}: {
+export function RequestReading({load, guide, onReady}: {
   load: LoadGuide; guide?: QuizGuide; onReady: (guide: QuizGuide) => void;
 }) {
   const controller = useRef<AbortController | null>(null);
@@ -101,9 +101,9 @@ function RequestReading({load, guide, onReady}: {
       if (!result || ctrl.signal.aborted) return;
       const combined = extendQuizGuide(guide, result.guide);
       if (combined) onReady(combined);
-      else setError(t('未能补全读题引导，仍可直接作答。', 'Could not complete the reading guide. You can still answer directly.'));
+      else setError(t('这次没能补全读题引导，原题已保留。', 'Could not complete the reading guide. The original question is unchanged.'));
     } catch (e) {
-      if (!ctrl.signal.aborted) setError(e instanceof ApiError ? e.message : t('读题引导加载失败，仍可直接作答。','Could not load the reading guide. You can still answer.'));
+      if (!ctrl.signal.aborted) setError(e instanceof ApiError ? e.message : t('暂时无法加载读题引导，原题已保留。','Could not load the reading guide. The original question is unchanged.'));
     } finally {
       controller.current = null;
       setLoading(false);
@@ -120,7 +120,7 @@ function RequestReading({load, guide, onReady}: {
   </>;
 }
 
-function KeyInformation({work, points, expanded}: {
+export function KeyInformation({work, points, expanded}: {
   work: Props['work']; points: ReadingPoint[]; expanded: boolean;
 }) {
   const {state, update} = work;
@@ -147,6 +147,11 @@ function KeyInformation({work, points, expanded}: {
       </div>;
     })}
   </div>;
+}
+
+export function WorkedReading({ points }: {points: ReadingPoint[]}) {
+  const work = useChoiceWork(0);
+  return <KeyInformation work={work} points={points} expanded/>;
 }
 
 export function ChoiceExercise({ work, question, options, guide, loadGuide, selected, correct, disabled, review, onChoose, children }: Props) {

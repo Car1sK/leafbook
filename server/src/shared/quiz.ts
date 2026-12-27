@@ -7,6 +7,11 @@ export type QuizCheck = {
   reason?: string;
 };
 
+// Older reveal cards sometimes put the actual question after a generic lead-in.
+export function workedTitle(title: string) {
+  return title.replace(/^(?:先(?:自己)?想(?:一想|想|\s*\d+\s*秒)?|think(?: it through| for \d+ seconds)?)(?:\s*[：:]\s*|$)/i,'').trim();
+}
+
 export interface ParsedQuizItem {
   conflict?: string;
   question: string;

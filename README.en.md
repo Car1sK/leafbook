@@ -33,11 +33,11 @@ Change “greater than” to “at least” and the first 4 counts. The answer b
 
 ### When the answer key disagrees
 
-The original exercise has just two 4s, so the answer is index 4. The sample quiz deliberately pairs a wrong key with the correct explanation. LeafBook pauses grading. Open `S2 · p.2` to check the exercise, confirm your answer and revisit the previous version. LeafBook also solves new quiz questions independently to check them. It can still miss mistakes.
+The original exercise has just two 4s, so the answer is index 4. The sample quiz deliberately pairs a wrong key with the correct explanation. Exam review flags the conflict. Open `S2 · p.2` to check the exercise. Switch to **Deep study** to confirm the answer and revisit the previous version. LeafBook also solves new quiz questions independently to check them. It can still miss mistakes.
 
 ![The sample quiz shows the conflicting key and explanation and pauses grading](docs/media/quiz-conflict.en.png)
 
-In chapter 2 of the new offline sample, check the goal and constraints under **Key information**, then choose **Read in steps**. Select `half-open interval` to check which endpoint counts. Then decide which positions to rule out. The reading steps are ungraded and you can skip straight to the question. [How guided practice works](docs/guide.en.md#read-in-steps)
+In chapter 2 of the new offline sample, check the goal and constraints under **Key information**. Exam review shows the solution immediately. For guided practice, switch to **Deep study** and choose **Read in steps**. Select `half-open interval` to check which endpoint counts. Then decide which positions to rule out. The reading steps are ungraded and you can skip straight to the question. [How guided practice works](docs/guide.en.md#read-in-steps)
 
 [View the source beside the lesson](docs/media/folio.en.png) · [Try it offline](docs/guide.en.md#follow-the-sample)
 

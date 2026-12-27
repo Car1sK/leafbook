@@ -1,14 +1,69 @@
-import { expect } from 'vitest';
+import { expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import type { Page } from 'playwright-core';
 import { browserTest } from './browser-fixture.js';
 import { quizzesIn } from '../src/ai/quiz-blocks.js';
+import { workedReadingBlocks } from '../../web/src/lib/worked-reading';
 
 function sample(language: string) {
   const file = new URL('../../examples/bounds/study-book' + language + '.json', import.meta.url);
   const book = JSON.parse(readFileSync(file, 'utf8'));
   return quizzesIn(book.chapters[1].nodes.half.content)[0]!.raw;
 }
+
+it('原题和要点可以跨段落，未匹配题干、跨题和普通列表保留原文',()=>{
+  const q = ['**Question**', 'Each crate holds at most 12 kg.', 'What is the limit?'];
+  const key = ['**Key information**', '- **Goal** Find the limit. — “What is the limit?”\n- **Limits** Up to 12 kg. — “at most 12 kg”'];
+  expect(workedReadingBlocks([...q,...key])).toEqual([...q,[
+    {role:'goal',text:'Find the limit.',quote:'What is the limit?'},
+    {role:'constraint',text:'Up to 12 kg.',quote:'at most 12 kg'},
+  ]]);
+  for (const blocks of [[...q, '**Reasoning**', ...key], [...q,'**Question** New problem', ...key],
+    [...q,'**Key information**\n- **Given** A fact without a quote.'], [...q,'### Next',...key]]) {
+    expect(workedReadingBlocks(blocks)).toEqual(blocks);
+  }
+});
+
+browserTest('切换复习档只读题干与解析，原句可查，冲突不泄题，切回恢复练习', `
+  import {createRoot} from 'react-dom/client';
+  import {MarkdownArticle} from './components/MarkdownArticle';
+  import {api} from './lib/api';
+  const root=createRoot(document.getElementById('root'));
+  const item=${JSON.stringify(sample(''))};
+  const text=[
+    '**题目**', 'Each bin holds at most 12 kg. Which bin fits?',
+    '**读题要点**\\n- **问什么** 找出合适的箱子。 — “Which bin fits?”\\n- **限制** 每箱最多 12 kg。 — “Each bin holds at most 12 kg.”',
+    '**怎么想** 上限本身也符合条件。', '**卷面答案** 正好装满的箱子也可以。',
+    '~~~quiz\\n'+JSON.stringify(item)+'\\n~~~',
+    '~~~think\\n'+JSON.stringify({title:'先自己想想：为什么包含左端？',prompt:'区间左侧为方括号。',answer:'左方括号表示包含。'})+'\\n~~~',
+    '~~~quiz\\n'+JSON.stringify({...item,question:'旧冲突题',answerLetter:'A',explanation:'不能信的解析'})+'\\n~~~',
+  ].join('\\n\\n');
+  window.calls=0;
+  api.readQuiz=api.saveQuizAttempt=()=>{calls++;throw Error('unexpected request')};
+  window.display=examReview=>root.render(<MarkdownArticle markdown={text} childNodes={[]}
+    quizContext={{bookId:'b',chapterId:'c',nodeId:'n',ready:true,examReview}}/>);
+  display(false);
+`,async(page:Page)=>{
+  const practice=page.locator('.study-quiz__option, .read-guide, .study-reveal__toggle, .choice-row, .study-quiz__pager, .request-reading');
+  await page.locator('.read-guide').waitFor();
+  await page.evaluate('display(true)');
+  await page.getByText('左方括号表示包含。').waitFor();
+  expect(await practice.count()).toBe(0);
+  expect(await page.locator('.worked-example__options').count()).toBe(2);
+  expect(await page.locator('.read-points').count()).toBe(2);
+  await page.locator('.read-points__row').nth(1).click();
+  expect(await page.locator('.read-points__source').innerText()).toBe('Each bin holds at most 12 kg.');
+  const body = await page.locator('body').innerText();
+  expect(body).toContain('参考答案');
+  expect(body).toContain('为什么包含左端？');
+  expect(body).toContain('区间左侧为方括号。');
+  expect(body).toContain('答案与解析有分歧');
+  expect(body).not.toMatch(/不能信的解析|排除选项|先自己想想|点击揭晓|分步读题|重做|确认答案/);
+  await page.evaluate('display(false)');
+  await page.locator('.read-guide').waitFor();
+  expect(await page.locator('.study-reveal__toggle').count()).toBe(1);
+  expect(await page.evaluate('calls')).toBe(0);
+});
 const card = `
   import {createRoot} from 'react-dom/client';
   import {QuizCard} from './components/StudyBlocks';

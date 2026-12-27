@@ -30,6 +30,8 @@ it('随源码提供的虚构书能独立恢复、关联两份 PDF、核对页码
     expect(row.conflict).toBeTruthy();
     expect(row.item.options[1]).toBe('4');
     expect(chapter.nodes[root.childrenIds[0]!]!.turns).toHaveLength(2);
+    expect(book.learningMode).toBe('review');
+    await store.setBookLearningMode(book.id, 'deep');
     await expect(
       store.saveQuizAttempt({
         bookId: book.id,

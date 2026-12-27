@@ -15,6 +15,8 @@ import {
 } from '../lib/remark-study';
 import { getCachedHighlight, highlightCodeToHtml } from '../lib/shiki';
 import { codeFence, containerPrefix, type CodeFence } from '../lib/markdown-math';
+import { workedReadingBlocks } from '../lib/worked-reading';
+import { WorkedReading } from './ChoiceExercise';
 import { mathOptions } from '../lib/cardMath';
 import type { AnchorQuote, KnowledgeNode, NodeCitation } from '../types';
 import { LessonChecks } from './AnswerChecks';
@@ -152,13 +154,18 @@ function useAnswerContext(quiz: QuizPersistenceContext | undefined, isStreaming:
     },
   }), [
     latest, isStreaming, quiz?.nodeTitle, quiz?.savedAnswers, quiz?.quality, quiz?.checking,
-    quiz?.busy, quiz?.allowCheck, quiz?.ready, quiz?.reviewPaused, !!quiz?.onEdit,
+    quiz?.busy, quiz?.allowCheck, quiz?.ready, quiz?.examReview, !!quiz?.onEdit,
   ]);
 }
 
 function ArticleQuiz({ rawJson, defer }: { rawJson: string; defer: boolean }) {
   const { quizContext, isStreaming } = React.useContext(AnswerContext);
   return <QuizCard rawJson={rawJson} deferRender={defer || isStreaming} quizContext={quizContext} />;
+}
+
+function ArticleReveal({rawText, defer}: {rawText: string; defer: boolean}) {
+  const {quizContext} = React.useContext(AnswerContext);
+  return <RevealCard rawText={rawText} deferRender={defer} examReview={quizContext?.examReview}/>;
 }
 
 function ArticleImage({ src, alt = '' }: React.ImgHTMLAttributes<HTMLImageElement>) {
@@ -342,7 +349,7 @@ const MarkdownChunk = memo(function MarkdownChunk({
             return <ArticleQuiz rawJson={rawCode} defer={defer} />;
           }
           if (lang === 'reveal' || lang === 'think') {
-            return <RevealCard rawText={rawCode} deferRender={defer} />;
+            return <ArticleReveal rawText={rawCode} defer={defer} />;
           }
           return <CodeBlock language={lang} codeText={rawCode} deferHighlight={defer} />;
         }
@@ -465,7 +472,7 @@ const ArticleBody = memo(
         for (const line of markdown.split('\n')) fence = codeFence(line, containerPrefix(line), fence);
       }
       const cleaned = sanitizeStreamingMarkdown(markdown, isStreaming);
-      return { blocks: splitMarkdownIntoBlocks(cleaned), tailHasOpenFence: Boolean(fence) };
+      return { blocks: workedReadingBlocks(splitMarkdownIntoBlocks(cleaned)), tailHasOpenFence: Boolean(fence) };
     }, [markdown, isStreaming]);
 
     useEffect(() => {
@@ -521,7 +528,8 @@ const ArticleBody = memo(
         onKeyUp={event => { if (event.key === 'Shift') askSelection(); }}
       >
         <AnswerContext.Provider value={answer}>
-          {blocks.map((block, idx) => (
+          {blocks.map((block, idx) => typeof block !== 'string'
+            ? <WorkedReading key={JSON.stringify([idx,block])} points={block}/> : (
             <MarkdownChunk
               key={idx}
               content={block}

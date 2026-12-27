@@ -252,6 +252,29 @@ it('独立盲解完全隔离阅读引导，错题快照和单书恢复保留经�
   });
 });
 
+it('复习档仅补题意，不出步骤、不允许改题，导出直接展示题目和解析，切回后恢复练习',async()=>{
+  await scenario((p,i)=>i===0 ? block({...guided,guide:{...reading,points:undefined}}) : i===1 ? choices(p,[0]) : JSON.stringify(reading),
+    async ({post,raw,calls,store,path,bookId})=>{
+      const done=(await post(path+'/generate')).at(-1);
+      const target={from:1,questionHash:done.node.quality.quizzes[0].id};
+      const url=path+'/nodes/'+done.nodeId+'/quiz';
+      const book=await store.setBookLearningMode(bookId,'review');
+      const text=exportBookMarkdown(book);
+      expect(text).toContain(guided.question);
+      expect(text).toContain(guided.explanation);
+      expect(text).not.toMatch(/分步读题|是否包括界限|随堂小测/);
+      expect((await raw(url,{...target,action:'replace'})).ok).toBe(false);
+      expect((await raw(url,{...target,action:'confirm',index:0})).ok).toBe(false);
+      const result=await post(url,{...target,action:'guide'});
+      expect(result.guide).toEqual({foreign:true,steps:[],points:reading.points});
+      expect(calls).toHaveLength(3);
+      expect(calls[2]!.instructions).not.toContain('answerLetter');
+      expect(await store.listQuizAttempts(bookId)).toHaveLength(0);
+      const deep=await store.setBookLearningMode(bookId,'deep');
+      expect(exportBookMarkdown(deep)).toContain('是否包括界限本身');
+    });
+});
+
 it('旧题由读者主动补读，不发答案与书本资料，不改题、不记分、不重写版本',async()=>{
   await scenario((p,i)=>i===0 ? block({...guided,guide:undefined}) : i===1 ? choices(p,[0]) : JSON.stringify(reading),
     async ({post,raw,calls,path,bookId,store})=>{
@@ -617,7 +640,7 @@ it('核对服务异常时显示未核验但可以作答，本地明确冲突仍�
     },
   );
 });
-it('合成混合输出同时含复习正文和小测时，额外请求总计最多两次，保留未完成核验的标记', async () => {
+it('复习讲解校正后即使夹带旧式题卡，也不触发额外小测判分', async () => {
   const draft = lesson + '\n\n' + block(basic);
   await scenario(
     (p, i) => {
@@ -629,7 +652,8 @@ it('合成混合输出同时含复习正文和小测时，额外请求总计最�
     async ({ post, path, calls }) => {
       const events = await post(path + '/generate');
       expect(calls).toHaveLength(3);
-      expect(events.at(-1).node.quality.quizzes?.[0]?.status).toBe('unverified');
+      expect(events.at(-1).node.quality?.quizzes).toBeUndefined();
+      expect(events.some((e: {kind?:string})=>e.kind==='quiz')).toBe(false);
     },
     'review',
   );

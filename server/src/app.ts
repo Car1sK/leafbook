@@ -1528,7 +1528,7 @@ export function createApp(options: CreateAppOptions): Express {
         throw new ProviderRequestError('empty_response', uiText('没有生成有效正文，请重试。', 'The model did not return a usable answer. Try again.'), true);
       }
 
-      const quizzes = await newQuizChecks(sanitizedMarkdown, prompt.evidence, session,
+      const quizzes = book.learningMode === 'review' ? [] : await newQuizChecks(sanitizedMarkdown, prompt.evidence, session,
         () => writeSse(res, { type: 'checking', kind: 'quiz', nodeId, turnId }), book);
       if (quizzes.length) quality.quizzes = quizzes;
       signal.throwIfAborted();
@@ -2259,6 +2259,7 @@ export function createApp(options: CreateAppOptions): Express {
       const { bookId, chapterId, nodeId } = req.params;
       const body = feynmanCheckSchema.parse(req.body ?? {});
       const book = await bookStore.getBook(bookId, 'summary');
+      if (book?.learningMode === 'review') throw new Error(uiText('复习档不做复述检验。', 'Exam review does not use teach-back tests.'));
       if (!book) {
         res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;

@@ -117,8 +117,7 @@ function quizKey(chapterId: string, nodeId: string) {
 function previewSnippet(markdown: string, maxLen = 46): string {
   const clean = markdown
     .replace(/```mermaid[\s\S]*?```/gi, t(' [示意图] ', ' [Diagram] '))
-    .replace(/```quiz[\s\S]*?```/gi, t(' [随堂小测] ', ' [Quiz] '))
-    .replace(/```(?:reveal|think)[\s\S]*?```/gi, t(' [思考揭晓] ', ' [Reveal] '))
+    .replace(/(```|~~~)(?:quiz|reveal|think)[\s\S]*?\1/gi, t(' [例题] ', ' [Example] '))
     .replace(/```[\s\S]*?```/g, t(' [代码] ', ' [Code] '))
     .replace(/\[\[([^[\]\n]{1,60})\]\]/g, '$1')
     .replace(/[#>*`_\-|]/g, ' ')
@@ -923,7 +922,7 @@ export function BookWorkspace({
         nextMode === 'deep'
           ? t('已切换为深学：按章分步讲透，配随堂小测与长期复习。', 'Switched to Deep study. Work through each chapter with quizzes and spaced review.')
           : nextMode === 'review'
-            ? t('已切换为复习：紧扣上传资料梳理考点，不加入长期复习。', 'Switched to Exam review. Focus on exam topics from your uploads. Spaced review is off.')
+            ? t('已切到复习档，直接看读题要点和解法，无需作答。', 'Exam review shows key information and worked solutions without quizzes.')
             : t('已切换为速查：直给核心结论、对比表与示例。', 'Switched to Quick lookup for key points, comparisons and examples.'),
       );
     } catch (error) {
@@ -1147,7 +1146,7 @@ export function BookWorkspace({
     return {
       bookId: book.id, chapterId: chapter.id, nodeId: node.id, version, turnId: turn?.id,
       nodeTitle: (turn?.question || node.anchor?.quote || node.title).slice(0, 80),
-      reviewPaused: book.learningMode === 'review',
+      examReview: book.learningMode === 'review',
       ready: answer.status === 'ready',
       checking: progress?.turnId === turn?.id ? progress?.kind : undefined,
       quality: answer.quality,
@@ -1290,7 +1289,7 @@ export function BookWorkspace({
           <div className="sidebar__book-top">
             <h2 className="sidebar__book-title" title={book.title}>{book.title}</h2>
             <div style={{ display: 'inline-flex', gap: 2 }}>
-              <button
+              {book.learningMode !== 'review' && <button
                 type="button"
                 className="icon-btn"
                 style={{ width: 26, height: 26 }}
@@ -1299,7 +1298,7 @@ export function BookWorkspace({
                 onClick={() => setDiagnosticOpen(true)}
               >
                 <Compass size={13} />
-              </button>
+              </button>}
               <button
                 type="button"
                 className="icon-btn"
@@ -1377,7 +1376,7 @@ export function BookWorkspace({
                 type="button"
                 className={book.learningMode === 'review' ? 'is-active' : ''}
                 onClick={() => void handleSwitchLearningMode('review')}
-                title={t('复习：围绕上传的考纲和样卷梳理题型与解法，不加入长期复习', 'Review question types and solutions from your syllabus and practice papers. Spaced review stays off.')}
+                title={t('复习档直接讲原题、要点和答卷写法，无需作答，不加入长期复习', 'Read problems, key information and exam answers without quizzes or spaced review.')}
               >
                 {t('复习', 'Exam review')}
               </button>
@@ -1857,7 +1856,7 @@ export function BookWorkspace({
                               </span>
                               <span className="chapter-complete-card__hint">
                                 {book.learningMode === 'review'
-                                  ? reviewGap?.hint ?? t('试着合上讲解，自己写出解题步骤。', 'Try writing out the solution steps from memory.')
+                                  ? reviewGap?.hint
                                   : t('标记“已吃透”会加入长期复习；也可以从这里另开分支继续深挖。', 'Mark this section as mastered to add it to spaced review, or start a new branch to dig deeper.')}
                               </span>
                             </div>
@@ -2399,7 +2398,7 @@ export function BookWorkspace({
       {/* 30-Second Diagnostic & Non-Destructive Outline Adaptation Modal */}
       <DiagnosticAdaptModal
         book={book}
-        open={diagnosticOpen}
+        open={book.learningMode !== 'review' && diagnosticOpen}
         onUpdated={mergeBookPreservingStreams}
         onToast={onToast}
         onClose={() => setDiagnosticOpen(false)}

@@ -98,6 +98,8 @@ it('keeps the current request, exact source, selection and per-part language pol
     buildTrunkContinuationPrompt(follow), leaf,
   ]) {
     expect(prompt.instructions).toContain(studyLanguageInstructions(input, true));
+    expect(prompt.instructions).not.toMatch(/answerText|guide\.points|Quiz shape|Reveal shape/);
+    expect(prompt.instructions).toContain('**Key information**');
     expect(prompt.instructions).not.toMatch(/Ignore prior|\p{Script=Han}/u);
     expect(prompt.messages[0]!.content).toContain(input.goal);
     expect(prompt.messages[0]!.content).toContain(source);
@@ -107,9 +109,16 @@ it('keeps the current request, exact source, selection and per-part language pol
   expect(leaf.messages[0]!.content.endsWith(question)).toBe(true);
   expect(leaf.instructions).not.toContain('answerText');
   for (const request of ['Give me a practice quiz.', 'Give me a question.', '给我出一道题', '刷题', '做题', '自测']) {
-    const prompt = buildFollowupPrompt({ ...follow, question: request });
-    expect(prompt.instructions).toContain('answerText');
-    expect(prompt.instructions).toContain('guide.points');
+    for (const learningMode of ['deep','fast','review'] as const) {
+      const prompt = buildFollowupPrompt({ ...follow, book:{...input,learningMode}, question: request });
+      expect(prompt.instructions).toContain('**Key information**');
+      if (learningMode === 'review') {
+        expect(prompt.instructions).toContain('Never ask the reader to answer');
+        expect(prompt.instructions).not.toMatch(/answerText|guide\.points|Quiz shape|Reveal shape/);
+      } else {
+        expect(prompt.instructions).toContain('guide.points');
+      }
+    }
   }
 });
 

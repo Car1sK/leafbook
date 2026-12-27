@@ -11,7 +11,7 @@ import { questionLanguage, studyLanguageInstructions } from './language.js';
 import { uiText } from '../languages.js';
 import { diagnoseAttemptFor, keyStepFor, visualGuide, visualHint } from './teaching.js';
 import { focusDirectiveInstructions } from './instructions.js';
-import { reviewGuidance, reviewSteps } from './review-teaching.js';
+import { reviewGuidance, reviewSteps, workedReading } from './review-teaching.js';
 import { reviewLesson, type ReviewLesson } from './review-lesson.js';
 import { paperOutlineRule, paperOutlineRuleEn, paperRequest, requestsQuestionsOnly } from './review-paper.js';
 import { reviewInventory, type ReviewInventory } from './review-materials.js';
@@ -108,23 +108,25 @@ function learningInstructions(book: Book, target: string, question = ''): string
       'Focus on one problem the reader can solve in this section. When continuing, use one sentence to connect an established result to the problem or supply a missing prerequisite. Carry one concrete example through the steps, reusing the earlier example when it fits. Build each step on the last and introduce terms as needed. Explain the key decision or use a counterexample to show what changes under different conditions. Close briefly with what the reader can now do and where to apply it next. Keep the prose natural and concise without a fixed template.',
     ));
   }
-  if ((!question && (book.learningMode ?? 'deep') === 'deep') || practiceRequest.test(direction)) {
-    lines.push(guidedChoiceRule(book));
+  if (book.learningMode !== 'review') {
+    lines.push(workedReading(book));
+    if ((!question && (book.learningMode ?? 'deep') === 'deep') || practiceRequest.test(direction))
+      lines.push(guidedChoiceRule(book));
+    return lines;
   }
-  if (book.learningMode !== 'review') return lines;
   const { readQuestion, explainReasoning, examAnswer } = reviewSteps(book);
   if (languageOf(book) === 'en') return [
     ...lines,
     'Use the following sequence for a worked problem. When asked about one step, address just that step. Compare research papers by question, evidence and method.',
     readQuestion, explainReasoning, examAnswer,
     'Put necessary outside knowledge in a separate blockquote headed > **Background beyond the sources** without citation tags. Mark key concepts as [[term]].',
-    'For numbered tasks, check the original problem, subparts, original pages and requested range. Choose representative problems from lectures or sample papers only if none were specified. Give the full solution. Label your solution as a suggested solution if the original solution is unavailable. Clearly label newly written examples. A translation or paraphrase of a source question is still sourced. Add a practice card only on request.',
+    'For numbered tasks, check the original problem, subparts, original pages and requested range. Choose representative problems from lectures or sample papers only if none were specified. Give the full solution. Label your solution as a suggested solution if the original solution is unavailable. Clearly label newly written examples. A translation or paraphrase of a source question is still sourced.',
   ];
   lines.push(
     '讲题时按以下顺序展开。只问其中一步时只讲这一步。读者要求论文对比时横向对比研究问题、证据和方法。',
     readQuestion, explainReasoning, examAnswer,
     '推导所需的课外前置知识单独放入引用块「> **背景补充（非材料内容）**」，块中不贴引用标签。核心概念用 [[术语]] 标记。',
-    '按题号精讲时核对原题、子题、原始页码和指定范围，逐题讲解。未指定题目才从讲义或样卷选代表题。给出完整解题步骤，未见原解时注明参考解法。自拟示范标明自拟，原题译述不标自拟。只有读者主动要求练习时才另出检测卡。',
+    '按题号精讲时核对原题、子题、原始页码和指定范围，逐题讲解。未指定题目才从讲义或样卷选代表题。给出完整解题步骤，未见原解时注明参考解法。自拟示范标明自拟，原题译述不标自拟。',
   );
   return lines;
 }
@@ -742,8 +744,6 @@ const LEARNING_CARDS_SYNTAX = [
   '  b) 点击揭晓思考卡：用 ```reveal 代码块输出严格 JSON：{"title":"先自己想 10 秒：...","prompt":"可选补充情境或短句","answer":"简洁揭晓与原因"}，适合“猜输出/找错/先想再看”环节。',
 ].join('\n');
 
-const REVIEW_CARD_SYNTAX = CARD_MATH_RULE + '互动卡使用 JSON。quiz 含 question、options、guide（按读题要求含 points）、answerLetter（正确选项字母 A 开始）、answerText（对应选项原文）、explanation（完整解题步骤且结论一致），仅一个正确选项，不使用数字下标；reveal 含 title、prompt、answer（完整解题步骤）。';
-
 const LEARNING_CARDS_GUIDANCE_DEEP = [
   '深学每节只嵌入一张带 guide 的 ```quiz 单选卡，不用 ```reveal 代替。先讲懂原理，再让读者运用到改变一个条件的例子。开篇练辨认所问，中间练判断下一步，收尾练区分相似情形。优先用本节选入的外语题，出处放在卡片前。不要在正文提前报出答案。读者要求不出题或不提供答案时不出卡。',
   LEARNING_CARDS_SYNTAX,
@@ -801,7 +801,7 @@ function lessonRulesEn(mode: LearningMode, requireCard = false) {
   return [
     styleEn(mode),
     'Use Markdown with language-tagged code fences and $...$ or $$...$$ for math. Choose two or three key terms per section. ' + termsEn,
-    cardGuideEn(mode, requireCard),
+    ...(mode === 'review' ? [] : [cardGuideEn(mode, requireCard)]),
     citationRuleEn, correctionRuleEn,
     'Start directly. Omit greetings and chapter or section titles already displayed by the reader.',
   ];
@@ -905,7 +905,7 @@ export function buildChapterLecturePrompt(
     '3. 可点击核心术语标记：在正文中挑出 3 到 6 个最值得读者继续追问深挖的关键术语，仅在每个术语**第一次出现**时用双中括号包裹，例如 [[香农熵]]、[[马尔可夫性质]]。要求：',
     '   - 每个小节最多标注 2-3 个真正关键的术语，不要把普通词标满屏幕；',
     '   - 切勿在代码块、学习卡片或数学公式内部使用 [[...]]。',
-    `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP}`,
+    ...(mode === 'review' ? [] : [mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP]),
     `5. ${CITATION_RULE}`,
     `6. ${ANTI_SYCOPHANCY_RULE}`,
     '7. 不要在开头写客套话或“好的，下面为你生成……”；也不要重复输出章大标题或节大标题（界面已展示标题与进度）。',
@@ -1214,7 +1214,7 @@ export function buildLegacyContinueMainlinePrompt(params: {
     '写作规范：',
     '1. 自然承接前面已讲过的主干内容，绝不重讲前文，不要写寒暄套话，也不要重复输出大标题。',
     '2. 挑出 2 到 5 个新引入的关键术语，首次出现时用 [[术语名]] 标注（不要在代码、学习卡片或公式内标注）。',
-    `3. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP}`,
+    ...(mode === 'review' ? [] : [mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP]),
     `4. ${CITATION_RULE}`,
     `5. ${ANTI_SYCOPHANCY_RULE}`,
   ];
@@ -1331,7 +1331,7 @@ export function buildChapterPartPrompt(params: {
       ? '2. 速查档节奏：高信息密度，直给核心结论、对比表与可运行代码。'
       : mode === 'review' ? '共用条件只讲一次，卷面答案不重复教学过程。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，篇幅通常控制在 700-1300 字），用 ### 小标题、贴切例子、对比表或规范代码块（标明语言，公式用 $...$ 或 $$...$$）把这一个核心目标真正讲透。',
     '3. 可点击核心术语标记：挑出 3 到 6 个本节最值得深挖的关键术语，仅在首次出现时用 [[术语名]] 标注（不要在代码块、学习卡片或数学公式内标注）。',
-    `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP}`,
+    ...(mode === 'review' ? [] : [mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_DEEP]),
     `5. ${CITATION_RULE}`,
     `6. ${ANTI_SYCOPHANCY_RULE}`,
     '7. 不要写客套开场白，也不要重复输出节标题（界面已展示小节标题与进度）。',
@@ -1578,9 +1578,7 @@ export function buildTrunkContinuationPrompt(params: {
       ? '2. 速查档节奏：直接给核心答案、表格或可运行代码，精炼高效。'
       : mode === 'review' ? '延续本章推导与材料对比。' : '2. 保持短段清爽节奏（每段 2-4 句），合理使用 ### 小标题、简洁代码块（标明语言）和例子。',
     '3. 挑出 2 到 5 个新引入的关键术语，首次出现时用 [[术语名]] 标注（不要在代码、学习卡片或公式内标注），方便读者随时点开概念叶深挖。',
-    mode === 'fast'
-      ? `4. ${LEARNING_CARDS_GUIDANCE_FAST}`
-      : `4. ${mode === 'review' ? REVIEW_CARD_SYNTAX : LEARNING_CARDS_GUIDANCE_ON_DEMAND}`,
+    ...(mode === 'review' ? [] : [mode === 'fast' ? LEARNING_CARDS_GUIDANCE_FAST : LEARNING_CARDS_GUIDANCE_ON_DEMAND]),
     `5. ${CITATION_RULE}`,
     `6. ${ANTI_SYCOPHANCY_RULE}`,
     '7. 不要输出重复的大标题（界面已用小节衔接条展示读者的提问）。',
@@ -1678,7 +1676,7 @@ export function buildFollowupPrompt(params: {
   const en = languageOf(book) === 'en';
   const mode: LearningMode = book.learningMode ?? 'deep';
   const isDivergent = params.branchStyle === 'divergent';
-  const practice = practiceRequest.test(params.question);
+  const practice = mode !== 'review' && practiceRequest.test(params.question);
   const trail = buildAncestorTrail(params.chapter, params.parentNodeId);
   const immediateParent = trail.at(-1);
   const profileLines = formatLearnerProfileLines(params.book, params.parentNodeId, params.learnerProfile);
@@ -1709,7 +1707,7 @@ export function buildFollowupPrompt(params: {
     const instructions = only ?? [
       studyLanguageInstructions(book),
       ...focusDirectiveInstructions(params.book),
-      diagnoseAttemptFor(book), visualGuide(direction, book),
+      diagnoseAttemptFor(book), workedReading(book), visualGuide(direction, book),
       ...(practice ? [guidedChoiceRule(book)] : []),
       ...task,
     ].join('\n');
@@ -1748,7 +1746,7 @@ export function buildFollowupPrompt(params: {
       mode === 'fast' ? 'Keep it brief, usually 100–250 words. Give a definition, comparison or minimal code sample.'
         : 'Aim for 150–450 words unless a derivation needs more. Avoid rewriting the chapter.',
     ]),
-    ...(mode !== 'review' || practice ? [cardGuideEn(mode)] : []),
+    ...(mode !== 'review' ? [cardGuideEn(mode)] : []),
     citationRuleEn, correctionRuleEn,
   ] : [
     mode === 'review'
@@ -1760,17 +1758,16 @@ export function buildFollowupPrompt(params: {
       '1. 直接切入读者划选的知识点和具体疑问，先给出一针见血的核心回答，再展开原理解释、直觉例子或与前文的联系。',
     mode === 'fast'
       ? '2. 速查档：极度凝练（200-450 字），直接给定义、对比或最小代码片段。'
-      : mode === 'review' ? '只解决这次追问，先答这一处为什么、下一步怎么写。没有要求时不扩讲整章、另出练习或补充无关背景。' : '2. 篇幅克制精炼（通常 300-800 字，复杂推导可适当展开），避免把整章重写一遍。',
+      : mode === 'review' ? '只解决这次追问，先答这一处为什么、下一步怎么写。不要扩讲整章、另出练习或补充无关背景。' : '2. 篇幅克制精炼（通常 300-800 字，复杂推导可适当展开），避免把整章重写一遍。',
     mode === 'review' ? '如需标记术语，只标当前问题的关键概念。' : '3. 在你的回答里也可以挑出 2 到 4 个值得继续深挖的新术语，在首次出现时用 [[术语名]] 标注（不要在代码或公式内标注），方便读者继续向下分叉追问。',
-    ...(mode !== 'review' ? [`4. ${LEARNING_CARDS_GUIDANCE_ON_DEMAND}`] :
-      practice ? [REVIEW_CARD_SYNTAX] : []),
+    ...(mode !== 'review' ? [LEARNING_CARDS_GUIDANCE_ON_DEMAND] : []),
     `5. ${CITATION_RULE}`,
     `6. ${ANTI_SYCOPHANCY_RULE}`,
     '7. 数学公式使用 $...$ 或 $$...$$；不要写寒暄套话。',
   ];
   const instructions = only ?? [
     ...teachingLanguage(book), ...focusDirectiveInstructions(book),
-    ...(mode === 'review' ? [reviewSteps(book).preserveTerms] : []),
+    mode === 'review' ? reviewSteps(book).preserveTerms : workedReading(book),
     ...(practice ? [guidedChoiceRule(book)] : []),
     diagnoseAttemptFor(book),
     visualGuide(direction, book),

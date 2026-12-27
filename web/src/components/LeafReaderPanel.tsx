@@ -446,7 +446,7 @@ export function LeafReaderPanel({
           {discussion}
 
           {/* Quiet Feynman Self-Check Block (Digesting -> Mastered Loop) */}
-          {!isStreaming && leafNode.content && (
+          {!quizContext?.examReview && !isStreaming && leafNode.content && (
             <section className="feynman-box" aria-label={t('费曼复述检验', 'Feynman self-check')}>
               {leafNode.feynman && !feynmanOpen ? (
                 <div className={`feynman-result${leafNode.feynman.passed ? ' is-pass' : ' is-revise'}`}>

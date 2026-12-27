@@ -277,6 +277,7 @@ describe('Study Book Server API & concurrency invariants', () => {
     });
     try {
       const book = (await env.bookStore.openExample('requested'))!;
+      await env.bookStore.setBookLearningMode(book.id,'deep');
       const chapter = book.chapters[0]!;
       const node = chapter.nodes[chapter.rootNodeId!]!;
       const res = await fetch(env.baseUrl + '/api/books/' + book.id + '/chapters/' + chapter.id + '/nodes/' + node.id + '/quiz', {
@@ -2865,13 +2866,13 @@ describe('Study Book Server API & concurrency invariants', () => {
       });
       expect(switched.status).toBe(200);
       const stale = { ...body, learningMode: 'deep', reviewSkipped: false };
-      expect((await submit(stale)).status).toBe(201);
+      expect((await submit(stale)).ok).toBe(false);
       const rating = await fetch(`${env.baseUrl}/api/review/${cards[0]!.id}/rate`, {
         method: 'POST', headers, body: JSON.stringify({ rating: 3 }),
       });
       expect(rating.status).toBe(404);
       expect(await (await fetch(`${env.baseUrl}/api/books/${book.id}/export.json`)).json()).toMatchObject({
-        quizAttempts: [{ isCorrect: false }, { isCorrect: false, reviewSkipped: true }],
+        quizAttempts: [{ isCorrect: false }],
         reviewCards: [{ id: cards[0]!.id, lapses: 1, lastRatedAt: null }],
       });
     } finally {
