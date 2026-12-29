@@ -1303,7 +1303,7 @@ export function buildChapterPartPrompt(params: {
   const profileLines = formatLearnerProfileLines(book, undefined, params.learnerProfile);
   const covered = outline.parts.map(p => Boolean(p.nodeId && (mode !== 'deep' || isCompleteSection(chapter.nodes[p.nodeId]))));
   const earlier = outline.parts.slice(0, partIndex);
-  const priorPartNodes = mode === 'deep'
+  const priorPartNodes = mode === 'review' && part.exercise ? [] : mode === 'deep'
     ? params.priorPartNodes.filter(node => isCompleteSection(node) && earlier.some((p, i) => covered[i] && p.nodeId === node.id))
     : params.priorPartNodes;
   const roadmapLines = outline.parts.map((p, idx) => {
@@ -1340,6 +1340,9 @@ export function buildChapterPartPrompt(params: {
   ];
   const instructions = questionsOnlyInstructions(book, chapter, 'part') ?? [
     ...learningInstructions(book, part.title + ' ' + part.goal),
+    ...(mode === 'review' && part.exercise ? [studyText(book,
+      '本节只讲当前作业的指定题号。以题号为小标题，逐题完整讲清题目和各小问、怎么想、卷面答案。先核对原题和解答的题意是否相符。同号题不能跨作业混用。只有解答没有完整题干时明确指出，不能把推测当作原题。不要规划新提纲、回顾其他作业或提前回答下一组。',
+      'Cover only the selected question numbers from the current assignment. Use each number as a heading. Explain all subparts, reasoning and exam answers. Match solutions to the actual prompt, never to another assignment with the same numbering. Identify incomplete problem statements. Do not write a new outline or cover other groups.')] : []),
     ...task,
   ].join('\n');
 

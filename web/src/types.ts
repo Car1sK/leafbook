@@ -213,6 +213,7 @@ export interface AnchorQuote {
 }
 
 export interface ChapterOutlinePart {
+  exercise?: { sourceIds: string[]; numbers: number[] };
   id: string;
   index: number;
   title: string;

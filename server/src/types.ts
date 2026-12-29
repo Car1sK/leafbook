@@ -224,6 +224,8 @@ export interface AnchorQuote {
 }
 
 export interface ChapterOutlinePart {
+  /** Stable sheet IDs, never a position in the current source list. */
+  exercise?: { sourceIds: string[]; numbers: number[] };
   id: string;
   index: number;
   title: string;

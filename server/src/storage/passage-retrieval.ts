@@ -1,8 +1,9 @@
 import { expandBilingualQuery, type ExternalSourceChunkHit as Hit } from '../ai/source-context.js';
 import { preservesQuestion, type SearchRewrite, type SearchVariant } from '../ai/search-rewrite.js';
 import type { ReviewIndex } from '../ai/review-evidence.js';
-import { normalized, sourceLabels } from '../ai/review-materials.js';
-import type { BookSource, ReviewGuide } from '../types.js';
+import { examStages } from '../ai/review-boundary.js';
+import { normalized, readerSelection, sourceLabels } from '../ai/review-materials.js';
+import type { BookSource, Chapter, ReviewGuide } from '../types.js';
 import { hybridHits, type SemanticIndex } from './semantic-index.js';
 import { cosine } from './semantic-cache.js';
 import type { SourceLanguages } from './source-languages.js';
@@ -124,6 +125,112 @@ export function relevantMethods(guide: ReviewGuide, question: string) {
       return false;
     }),
   );
+}
+
+// A short "explain this" can refer to a paper explicitly named in a
+// selected phrase. Never parse source commands from the generated chapter
+// title, surrounding prose, translated query or citation tags.
+const pointer = /^(?:请|帮我|给我|再|直接|详细|具体|通俗|就|能不能|please\s+)*(?:讲(?:解|讲)?|解释|说说|分析|展开|看看|解读|做|解|explain|show|solve|walk me through)?\s*(?:一下|下)?\s*(?:这个|这道题?|这题|这段|这一题|这部分|这里|这个问题|this(?: one| question| part| problem)?|it|that)(?:怎么[做算解]|是什么意思|吧|呢|呀)?[\s。.!?？]*$/i;
+const recent = /新增|新加|刚(?:刚)?(?:加|传|上传|导入)|新(?:上传|导入)|最新(?:的)?(?:材料|资料|文件|试卷)|\b(?:newly|recently|just) (?:added|uploaded|imported)|\bnew (?:file|paper|upload)\b/i;
+const paper = /试卷|原题|考卷|真题|考试题|试题|答案|解答|\b(?:exam|paper|test|solution|answer)s?\b/i;
+const handout = /讲义|讲稿|复习手册|复习资料|考纲|课件|lecture|discussion|slides?|review|syllabus|topics?|guide/i;
+
+// A negative reference is not permission to add that file. Be conservative
+// with inferred titles; explicit source numbers are handled separately.
+const keepScope = /不(?:要|必|需(?:要)?|用|许|看|读|查|讲|引|参考|结合|使用)|别(?:查|看|用)|无需|排除|忽略|跳过|不含|除外|改为|只(?:按|根据|基于|从|限)|仅(?:按|根据|基于|从)|\b(?:no|not|never|skip|omit|except|ignore|without|exclude|excluding|instead|avoid|don['’]t)\b/i;
+
+function documentKeys(text: string) {
+  const raw = text.normalize('NFKC').replace(/[_-]+/g,' ').replace(/mid\s*term\s+exam\s*(?=\d)/gi,'midterm ');
+  const keys = examStages(raw).filter(s=>s!=='mid' && (s!=='final'||/\bfinals?\s*(?:exam|paper|test|review)|期末/i.test(raw)));
+  for (const m of raw.matchAll(/(?<![a-z])(?:hw|homework|assignment|worksheet|lecture|chapter|week|quiz|problem set|lab|作业|讲义|课件)\s*#?\s*\d+(?!\d)/gi)) {
+    keys.push(m[0].toLowerCase().replace(/[\s#]/g,'').replace(/^(?:homework|作业)/,'hw').replace(/^(?:讲义|课件)/,'lecture'));
+  }
+  return [...new Set(keys)];
+}
+
+function isUpload(s: BookSource) {
+  return (!s.provenance || s.provenance === 'user') && (s.kind === 'file' || s.kind === 'text');
+}
+
+export function requestedUpload(docs: BookSource[], question: string, quote?: string, chapter?: Chapter) {
+  const selected = readerSelection(docs,question);
+  if (selected.requested.size || selected.omitted.size || selected.only || keepScope.test(question)) return;
+  const viaSelection = !!quote && pointer.test(question.trim());
+  const text = viaSelection ? quote : question;
+  if (viaSelection && (sourceLabels(text).length || keepScope.test(text))) return;
+  const keys = documentKeys(text);
+  const asksNew = recent.test(text);
+  if (/[之以][前后]|\b(?:before|after|since|prior to)\b/i.test(text)) return;
+  if (keys.length>1 || (!keys.length && !asksNew)) return;
+  if (viaSelection && !asksNew && !paper.test(text) && !handout.test(text) && !/作业|worksheet|homework/i.test(text)) return;
+  const wantsPaper = paper.test(text) && !handout.test(text);
+  const matches = docs.filter(s=>{
+    if (!isUpload(s)) return false;
+    if (keys.length && !documentKeys(s.title).includes(keys[0]!)) return false;
+    if (wantsPaper && (handout.test(s.title) || (!keys.length &&
+      !/试卷|真题|样卷|考卷|试题|期中|期末|mid[\s_-]*term|final|exam|quiz|paper/i.test(s.title)))) return false;
+    if (handout.test(text) && !handout.test(s.title)) return false;
+    return true;
+  });
+  // A title alone cannot decide between different years or versions.
+  const newer = asksNew && chapter?.outline
+    ? matches.filter(s => s.addedAt > chapter.outline!.createdAt && !chapter.sourceRefs?.includes(s.id))
+    : [];
+  const candidates = newer.length ? newer : matches;
+  if (candidates.length!==1 || (!keys.length && !newer.length)) return;
+  if (chapter?.outline?.review?.restricted &&
+      !chapter.sourceRefs?.includes(candidates[0]!.id)) return;
+  return {source:candidates[0]!,text};
+}
+
+// Search the selected upload itself with original-language vocabulary
+// from the same book. The aliases are search hints, never evidence.
+export function localTopicTerms(guide: ReviewGuide, text: string) {
+  const terms = new Set<string>();
+  const direct = relevantMethods(guide,text);
+  const phrases = normalized(text).match(/\p{Script=Han}{2,}/gu) ?? [];
+  const matches = direct.length ? direct : guide.methods.filter(m=>phrases.some(phrase=>{
+    for (let i=0;i+2<=phrase.length;i++) if (m.name.includes(phrase.slice(i,i+2))) return true;
+    return false;
+  }));
+  if (matches.length!==1) return [];
+  const counts = new Map<string,number>();
+  for (const query of matches[0]!.queries) {
+    const words = normalized(query).match(/[\p{L}]{4,}/gu) ?? [];
+    for (const word of new Set(words)) {
+      const n=(counts.get(word)??0)+1;
+      counts.set(word,n);
+      if (n>=2 || words.length===1) terms.add(word);
+    }
+  }
+  return [...terms].slice(0,8);
+}
+
+// A generated outline is a snapshot. For an unrestricted follow-up, check
+// newer uploads locally for the topic and pass only literal hits, never a
+// whole new file. Explicit source choices and document IDs take precedence.
+export async function recentPassages(
+  docs: BookSource[], chapter: Chapter, question: string, quote: string | undefined,
+  lexical: LexicalSearch,
+) {
+  const outline = chapter.outline;
+  if (!outline?.review || outline.review.restricted || !chapter.sourceRefs?.length) return [];
+  const added = docs.filter(s=>isUpload(s) && s.addedAt>outline.createdAt && !chapter.sourceRefs!.includes(s.id));
+  if (!added.length) return [];
+  const selected = readerSelection(docs,question);
+  if (selected.only || selected.omitted.size || selected.requested.size) return [];
+  const focus = quote && pointer.test(question.trim()) ? quote : question;
+  if (sourceLabels(focus).length || documentKeys(focus).length || keepScope.test(focus)) return [];
+  const aliases = localTopicTerms(outline.review,focus);
+  if (!aliases.length && !recent.test(focus) && !relevantMethods(outline.review,focus).length) return [];
+  const literal = normalized(focus).match(/[\p{Script=Han}]{2,}|[a-z]{5,}/gu) ?? [];
+  const terms = [...aliases,...literal].filter(t=>!/^(?:which|there|where|would|should|could|about|please|explain|paper|exam|question|answer|solution|problem|review|lecture|these|those|讲这个|这个|讲解|原题|这道题|资料|试卷)$/i.test(t));
+  if (!terms.length) return [];
+  const matches = await lexical(terms.slice(0,12).join(' '),added.map(s=>s.id));
+  return matches.filter(hit=>{
+    const tokens = new Set(normalized(hit.text).match(/[\p{L}\p{M}\p{N}]+/gu));
+    return terms.some(term=>/\p{Script=Han}/u.test(term) ? hasTerm(hit,term) : tokens.has(term));
+  }).slice(0,3);
 }
 
 interface Route {

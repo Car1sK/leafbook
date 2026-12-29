@@ -50,10 +50,10 @@ import { checkReviewLesson, localReviewGaps, markPendingSources, ReviewDraftErro
 import { improvesCoverage, rememberQuestions, reviewNeeds, supplementReview, supplementRoom, type MissingEvidence } from './ai/review-coverage.js';
 import { requestsQuestionsOnly } from './ai/review-paper.js';
 import { coverProblems, partQuery } from './ai/numbered-recall.js';
-import { needsReviewLookup, recoverReviewGuide } from './ai/review-recovery.js';
+import { recoverReviewGuide } from './ai/review-recovery.js';
 import { reviewInventory } from './ai/review-materials.js';
 import { generateReviewOutline } from './ai/outline-coverage.js';
-import { compactReviewOutline, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
+import { compactReviewOutline, needsReviewLookup, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
 import { streamTextWithContinuation } from './ai/continuation.js';
 import {
   cleanExtractedText,
@@ -437,6 +437,9 @@ function formatStreamError(error: unknown): { code: string; message: string; ret
   if (error instanceof ProviderRequestError) {
     return { code: error.code, message: error.message, retryable: error.retryable };
   }
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return { code: 'timeout', message: uiText('等待模型响应超时，请重试当前小节。', 'The model timed out. Retry this section.'), retryable: true };
+  }
   if (error instanceof Error) {
     return { code: 'stream_error', message: error.message, retryable: true };
   }
@@ -459,7 +462,7 @@ export function createApp(options: CreateAppOptions): Express {
     book: Book,
     queryText: string,
     chapter?: Chapter,
-    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string } = {},
+    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string; part?: ChapterOutlinePart; selectedText?: string } = {},
   ): Promise<{ book: Book; grounded: GroundedSourceContext }> {
     let activeBook = book;
     if (book.sources?.some(s => s.kind === 'local-file' && s.origin)) {
@@ -468,6 +471,10 @@ export function createApp(options: CreateAppOptions): Express {
       activeBook = { ...book, sources: refreshed.book.sources };
     }
     const budget = usage.maxChars ?? chapterSourceBudget(activeBook);
+    if (activeBook.learningMode === 'review' && chapter && usage.part?.exercise &&
+        !requestsQuestionsOnly(activeBook,chapter)) {
+      return { book:activeBook, grounded:bookStore.exerciseSources(activeBook,chapter,usage.part.exercise,budget) };
+    }
     const grounded = await bookStore.groundSources(
       activeBook,
       queryText,
@@ -478,7 +485,7 @@ export function createApp(options: CreateAppOptions): Express {
       usage.question,
       chapter,
       usage.lesson && chapter && needsReviewLookup(chapter) ? undefined : usage.rewrite,
-      usage.topic,
+      usage.topic, usage.selectedText,
     );
     return { book: activeBook, grounded };
   }
@@ -1167,7 +1174,7 @@ export function createApp(options: CreateAppOptions): Express {
       book,
       first ? plannedPartQuery(book, chapter, first) : partQuery(chapter),
       chapter,
-      { lesson: keep, rewrite, topic: keep ? chapter.outline?.parts[0]?.title : chapter.title },
+      { lesson: keep, rewrite, part:first, topic: keep ? chapter.outline?.parts[0]?.title : chapter.title },
     );
     const learnerProfile = bookStore.reviewEngine.getBookProfile(book.id);
     const prompt =
@@ -1277,8 +1284,11 @@ export function createApp(options: CreateAppOptions): Express {
     res.on('close', onClientDisconnect);
 
     // 资料准备和模型等待都可能没有回包。即使上游忽略取消，也要及时释放本次请求。
+    let locating = false;
     const timeout = setTimeout(() => controller.abort(
-      new ProviderRequestError('timeout', uiText('等待生成超时，请重试。', 'Generation timed out. Try again.'), true),
+      new ProviderRequestError('timeout', locating
+        ? uiText('定位原题时长时间没有收到响应，请重试本节。', 'Looking up the questions timed out. Retry this section.')
+        : uiText('等待生成超时，请重试。', 'Generation timed out. Try again.'), true),
     ), 180_000);
     timeout.unref();
     const cancelled = new Promise<never>((_, reject) => {
@@ -1328,10 +1338,12 @@ export function createApp(options: CreateAppOptions): Express {
       );
       const provider = forGeneration(aiProvider, bookStore.reviewEngine, bookId, concepts);
       const translation = createSearchRewrite(provider, signal, () => timeout.refresh());
-      const lookup = qualitySession(provider, signal, () => timeout.refresh(), 1);
+      const lookup = qualitySession(provider, signal, () => timeout.refresh(), 1, 'generation');
       let rechecked = false;
       const locateMaterials = async (needs?: MissingEvidence[]) => {
         rechecked = true;
+        locating = true;
+        timeout.refresh();
         const planning = await bookStore.getBookForPlanning(bookId);
         if (!planning) throw new Error(uiText('书本已移除。', 'The book has been removed.'));
         return recoverReviewGuide({ ...book, sources: planning.sources }, initialChapter, lookup.send, {
@@ -1339,7 +1351,7 @@ export function createApp(options: CreateAppOptions): Express {
           preview: (id, budget) => bookStore.reviewPreview(bookId, id, budget),
           related: (queries, ids) => bookStore.semanticHits(book, queries, ids),
           pageContains: (source, page, label) => bookStore.hasReviewPassage(bookId, source, page, label),
-        });
+        }).finally(() => { locating = false; });
       };
       // An existing gap can be the starting point of a branch. Resolve the
       // missing anchors for this request only, leaving the parent intact.
@@ -1374,6 +1386,10 @@ export function createApp(options: CreateAppOptions): Express {
       delete pending.errorMessage;
       if (!seed) delete pending.citations;
       writeSse(res, { type:'started', nodeId, chapterId, turnId, node:preview });
+      if (isRootLecture && initialChapter.outline?.parts[0]?.exercise) {
+        writeSse(res, { type:'outline', chapterId, outline:initialChapter.outline, rootNodeId:nodeId,
+          rootNodeTitle:preview.title, outlinePartId:preview.outlinePartId });
+      }
 
       const emitBody = (delta: string) => {
         partialContent += delta;
@@ -1661,6 +1677,26 @@ export function createApp(options: CreateAppOptions): Express {
     return node;
   }
 
+  function prepareFirstSection(book: Book, chapter: Chapter) {
+    const root = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
+    if (root?.content.trim()) return;
+    if (book.learningMode === 'review' && !requestsQuestionsOnly(book,chapter) &&
+        (!chapter.outline || needsReviewLookup(chapter)) && !hasLaterParts(chapter)) {
+      const plan = bookStore.planExercises(book,chapter,chapterSourceBudget(book));
+      if (plan) {
+        chapter.outline = plan;
+        if (root) {
+          const first = plan.parts[0]!;
+          root.outlinePartId = first.id;
+          first.nodeId = root.id;
+          if (root.title === chapter.title) root.title = first.title;
+        }
+        return;
+      }
+    }
+    prepareReviewChapter(book, chapter);
+  }
+
   // --- Chapter Lecture Generation (SSE) ---
   app.post('/api/books/:bookId/chapters/:chapterId/generate', async (req, res) => {
     try {
@@ -1668,8 +1704,8 @@ export function createApp(options: CreateAppOptions): Express {
       const regenerate = Boolean((req.body as { regenerate?: boolean } | undefined)?.regenerate);
       await runNodeStream(res, bookId, chapterId, (chapter, book) => {
         const existingRoot = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
-        if (!existingRoot?.content.trim()) prepareReviewChapter(book, chapter);
-        const keepExistingOutline = Boolean(chapter.outline?.parts.length && (chapter.outline.review || !regenerate || hasLaterParts(chapter)));
+        prepareFirstSection(book, chapter);
+        const keepExistingOutline = Boolean(chapter.outline?.parts.length && (chapter.outline.review || chapter.outline.parts[0]?.exercise || !regenerate || hasLaterParts(chapter)));
         const node = existingRoot ?? createRoot(chapter, keepExistingOutline);
         return { alreadyReady: isReady(node, regenerate), regenerate, keepExistingOutline, node, chapter };
       }, (book,result,rewrite)=>chapterPrompt(book,result.chapter,result.keepExistingOutline,undefined,rewrite));
@@ -1684,7 +1720,9 @@ export function createApp(options: CreateAppOptions): Express {
     try {
       const { bookId, chapterId, partId } = req.params;
       const regenerate = Boolean((req.body as { regenerate?: boolean } | undefined)?.regenerate);
-      await runNodeStream(res, bookId, chapterId, chapter => {
+      await runNodeStream(res, bookId, chapterId, (chapter, book) => {
+        if (chapter.outline?.parts[0]?.id === partId && needsReviewLookup(chapter))
+          prepareFirstSection(book, chapter);
         const outline = chapter.outline;
         if (!outline || outline.parts.length === 0) {
           throw new Error(uiText('本章没有分段提纲，请先生成本章内容。', 'Generate the chapter before adding sections.'));
@@ -1760,7 +1798,7 @@ export function createApp(options: CreateAppOptions): Express {
         const { book: groundedBook, grounded } = await prepareGroundedSourcesForBook(
           book,
           plannedPartQuery(book, result.chapter, targetPart),
-          result.chapter, {lesson:true,rewrite,topic:targetPart.title},
+          result.chapter, {lesson:true,rewrite,part:targetPart,topic:targetPart.title},
         );
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
         const prompt = buildChapterPartPrompt({
@@ -1895,7 +1933,7 @@ export function createApp(options: CreateAppOptions): Express {
         const { book: groundedBook, grounded } =
           body.branchStyle === 'divergent' && book.learningMode !== 'review'
             ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
-            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter,{question:body.question,rewrite});
+            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter,{question:body.question,rewrite,selectedText:body.anchor?.quote});
 
         const prompt =
           effectiveRole === 'trunk'
@@ -1975,7 +2013,7 @@ export function createApp(options: CreateAppOptions): Express {
         const { book: active, grounded } = await prepareGroundedSourcesForBook(
           book,
           [job.question, job.node.anchor?.quote, job.node.title, job.chapter.title].filter(Boolean).join(' '),
-          job.chapter,{question:job.question,rewrite},
+          job.chapter,{question:job.question,rewrite,selectedText:job.node.anchor?.quote},
         );
         return buildFollowupPrompt({
           book: active,
@@ -2033,7 +2071,7 @@ export function createApp(options: CreateAppOptions): Express {
       await runNodeStream(res, bookId, chapterId, (chapter, book) => {
         const node = chapter.nodes[nodeId];
         if (!node) throw new MissingItemError('找不到对应的知识节点。', 'This part of the lesson is no longer available.');
-        if (chapter.rootNodeId===nodeId && !node.content.trim()) prepareReviewChapter(book, chapter);
+        if (chapter.rootNodeId===nodeId) prepareFirstSection(book, chapter);
         return { isRoot: chapter.rootNodeId === nodeId || node.parentId === null, node, chapter, ...retryOptions.parse(req.body) };
       }, async (book, result, rewrite) => {
         const nodeRole = getNodeRole(result.node);
@@ -2051,7 +2089,7 @@ export function createApp(options: CreateAppOptions): Express {
           result.node.branchStyle === 'divergent' && book.learningMode !== 'review'
             ? { book, grounded: { promptText: '', citations: [], usedFts: false } as GroundedSourceContext }
             : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
-              result.isRoot || retryPart ? {lesson:true,rewrite,topic:retryPart?.title} : {question:result.node.question,rewrite});
+              result.isRoot || retryPart ? {lesson:true,rewrite,part:retryPart,topic:retryPart?.title} : {question:result.node.question,rewrite,selectedText:result.node.anchor?.quote});
 
         const prompt =
           retryPartIdx >= 0 && retryOutline

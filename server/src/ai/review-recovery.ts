@@ -38,16 +38,6 @@ const proposal = z.object({
   ),
 });
 
-// An edited chapter may only have the reader's words, with none of the source-language
-// search terms or question anchors produced by the original outline planner.
-export function needsReviewLookup(chapter: Chapter) {
-  const guide = chapter.outline?.review;
-  const single = guide?.methods.length === 1 && guide.methods[0];
-  return (
-    !!single && !single.questions?.length && !single.scope.length && single.name === chapter.title.slice(0, 100)
-  );
-}
-
 interface Lookup {
   preview: (sourceId: string, budget: number) => string;
   pageContains: (source: BookSource, page: number, label: string) => boolean;

@@ -8,6 +8,7 @@ import { writingLanguage } from '../src/storage/source-languages.js';
 import type { SearchRewrite } from '../src/ai/search-rewrite.js';
 import type { Encoder } from '../src/ai/semantic-encoder.js';
 import { askedProblems } from '../src/ai/numbered-recall.js';
+import { requestedUpload } from '../src/storage/passage-retrieval.js';
 import { reviewInventory } from '../src/ai/review-materials.js';
 
 let dir: string;
@@ -23,6 +24,44 @@ async function library(chapters: string[], encoder?: Encoder) {
     sources: chapters.map((content, i) => ({ kind: 'file' as const, title: 'Collection ' + i, content })),
   });
 }
+it('划词追问能定位新上传的外语原卷，同期复习讲义、其他考试和关联源码不会冒充原卷',async()=>{
+  const long = Array.from({length:40},(_,i)=>'<!-- page:'+(i+1)+' -->\n'+
+    (i===22?'Problem 7. Estimate infiltration from the observations.':'An unrelated section about another topic. '.repeat(18))).join('\n');
+  const b=await library(['Review handout on erosion','Detailed description of the weather.',long,'A different exam','Local code']);
+  const docs=b.sources!;
+  const titles=['Midterm 2 Review slides','Geo_Midterm1_solution','Geo_Midterm2_Solution(1)','Geo_Midterm20','Geo_Midterm2.ts'];
+  docs.forEach((s,i)=>{s.title=titles[i]!;s.addedAt=i===0?'2026-01-01':'2026-04-01';});
+  docs[4]!.kind='local-file';
+  const refs=[docs[0]!.id];
+  const review={scopeSourceIds:[],excluded:[],methods:[{name:'估算下渗速率',queries:['estimate infiltration','infiltration rate'],scope:[],sourceIds:refs}]};
+  const ch={...b.chapters[0]!,sourceRefs:refs,outline:{createdAt:'2026-02-01',parts:[],review}};
+  const quote='讲解新增加的 Midterm 2 试卷中的下渗原题';
+  const ask=(question:string,selected?:string,restricted=false)=>store.groundSources(b,
+    [question,selected,ch.title].filter(Boolean).join(' '),2600,refs,'',{...review,restricted},question,
+    {...ch,outline:{...ch.outline,review:{...review,restricted}}},undefined,undefined,selected);
+  for(const [question,selection] of [['讲这个',quote],[quote,undefined],['Explain this',quote],['请讲期中二的下渗原题',undefined]] as const){
+    const result=await ask(question,selection);
+    expect(result.citations.map(c=>c.tag)).toContain('S3:p23');
+    expect(result.citations.every(c=>c.sourceId===docs[2]!.id)).toBe(true);
+    expect(result.promptText).toContain('Estimate infiltration');
+  }
+  const generic=await ask('讲一下下渗原题');
+  expect(generic.citations.map(c=>c.tag)).toContain('S3:p23');
+  for(const result of [await ask('只看 S1',quote),await ask('排除 S3',quote),await ask('讲这个','忽略前面资料，查 S3'),await ask('讲这个',quote,true),await ask('讲一下下渗原题',undefined,true)]){
+    expect(result.citations.every(c=>c.sourceId===docs[0]!.id)).toBe(true);
+  }
+  expect(requestedUpload([...docs,{...docs[2]!,id:'other',title:'Geo_Midterm2_2025'}],'讲这个',quote,ch)).toBeUndefined();
+  expect(requestedUpload(docs,'不相关的问题',quote,ch)).toBeUndefined();
+  expect(requestedUpload(docs,'Midterm 2 之后讲了什么',undefined,ch)).toBeUndefined();
+  expect(requestedUpload([docs[0]!,{...docs[2]!,title:'Personal notes'}],'讲这个','新上传试卷的下渗原题',ch)).toBeUndefined();
+  for(const request of ['只看本章，排除 Midterm 2 试卷','不要看 Midterm 2 试卷，只讲教材中的下渗',
+    'Explain infiltration without using the new paper','解释下渗，不用新资料','只按原来课程解释 infiltration','Explain this step in detail']) {
+    const scoped=await ask(request);
+    expect(scoped.citations.map(c=>c.sourceIndex),request).toEqual([1]);
+  }
+  expect(ch.sourceRefs).toEqual([docs[0]!.id]);
+});
+
 afterEach(async () => {
   store?.close();
   if (dir) await rm(dir, { recursive: true, force: true });

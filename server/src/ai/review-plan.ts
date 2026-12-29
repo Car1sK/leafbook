@@ -405,9 +405,21 @@ function detailedEnglishReview(field: string) {
     /\b(?:compare|contrast|closely read|close reading of|comparison of)\b[^.,;!?]*\b(?:papers?|articles?|studies)\b|\b(?:paper comparison|literature review)\b/.test(english);
 }
 
+// An edited chapter may only have the reader's words, with none of the source-language
+// search terms or question anchors produced by the original outline planner.
+export function needsReviewLookup(chapter: Chapter) {
+  const guide = chapter.outline?.review;
+  const single = guide?.methods.length === 1 && guide.methods[0];
+  return (
+    !!single && !single.questions?.length && !single.pages?.length && !single.scope.length && single.name === chapter.title.slice(0, 100)
+  );
+}
+
 export function requestsCompactReview(book: Book, chapter: Chapter) {
   if (requestsQuestionsOnly(book, chapter)) return true;
-  const fields = [book.focusDirective, book.goal, book.title, chapter.title].filter((s): s is string => !!s);
+  if (chapter.outline?.parts.some(p=>p.exercise)) return false;
+  const manual = !chapter.outline?.review || needsReviewLookup(chapter);
+  const fields = [book.focusDirective, book.goal, book.title, chapter.title, manual && chapter.summary].filter((s): s is string => !!s);
   const intent = fields.join(' ').replace(
     /(?:不要|不需要|不用|无需|避免|拒绝|不必|别)[^，。；,.!\n]{0,12}(?:逐题|逐页|逐章|逐段|逐小问|展开推导|逐步详解|论文精读|论文对比)/g,
     '',

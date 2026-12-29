@@ -1,12 +1,14 @@
 # 版本记录 · Changelog
 
-## 0.6.4 · 2026-12-29
+## 0.6.4 · 尚未发布 / Unreleased
 
+- 复习追问可按试卷名优先查找新上传的资料。选中带资料名的句子问「讲这个」时会参考选中的内容。
+- 逐题串讲多份作业时，能识别的原题按作业分小节讲解。持续返回内容的资料定位不再被固定的 90 秒时限中断。
 - 知识树的节点菜单点开后保持展开。可以放心移动鼠标，点外侧或按 Esc 收起。
 - 简略复习减少背景和重复演算，保留关键推导。外语答卷的关键步骤用本书的讲解语言解释。
 - 相线等单轴示意图可以直接显示，适用于已保存的图解。
 
-The knowledge tree keeps node actions open as you move the pointer. Click outside or press Esc to dismiss them. Brief exam reviews keep the essential steps in the teaching language, even when the written answer uses another language. Single-axis diagrams such as phase lines now display in existing lessons.
+Exam review can look up newly uploaded papers by name, including when you select a reference and ask “Explain this”. Long assignment walkthroughs now use the printed question numbers to plan smaller sections. Active lookups no longer stop at a fixed 90-second deadline. The knowledge tree keeps node actions open as you move the pointer. Click outside or press Esc to dismiss them. Brief exam reviews keep the essential steps in the teaching language, even when the written answer uses another language. Single-axis diagrams such as phase lines now display in existing lessons.
 
 ## 0.6.3 · 2026-12-29
 

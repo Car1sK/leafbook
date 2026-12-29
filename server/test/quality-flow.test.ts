@@ -128,6 +128,94 @@ async function scenario(
     await rm(dir, { recursive: true, force: true });
   }
 }
+it('旧章摘要要求按作业逐题串讲，空白超时后直接按原题开讲，后续同号题来自正确的作业',async()=>{
+  await scenario(()=> '章节正文',async({store,post,calls})=>{
+    const sheet=(prefix:string,n:number)=>Array.from({length:n},(_,i)=>
+      '## Problem '+(i+1)+'\n'+prefix+' question number '+(i+1)+' about acceleration and gravity.').join('\n');
+    const book=await store.createBook({
+      title:'物理复习', learningMode:'review', overview:'',
+      sources:[
+        {title:'HW1',kind:'text',content:sheet('FIRST',5)},
+        {title:'Science_HW2',kind:'text',content:sheet('SECOND',4)},
+        {title:'HW1_solution',kind:'text',content:sheet('EXPLANATION',5)},
+        {title:'Lecture 2',kind:'text',content:sheet('LECTURE',5)},
+      ],
+      chapters:[{title:'作业串讲',summary:'按照 HW1、HW2 的顺序逐题解析，HW2 第 1–4 题要给出推导。',keyConcepts:[],
+        sourceRefs:['S1','S2','S3','S4']}],
+    });
+    const ch=book.chapters[0]!, path='/api/books/'+book.id+'/chapters/'+ch.id;
+    await store.mutateBook(book.id,b=>{
+      const c=b.chapters[0]!;
+      c.status='error';
+      c.rootNodeId='old';
+      c.nodes.old={id:'old',kind:'lecture',title:c.title,content:'',parentId:null,childrenIds:[],
+        status:'error',errorMessage:'The operation was aborted due to timeout',
+        outlinePartId:'part_1',createdAt:b.createdAt,updatedAt:b.updatedAt};
+      c.outline={createdAt:b.createdAt,parts:[{id:'part_1',nodeId:'old',index:1,title:c.title,goal:c.summary}],
+        review:{restricted:true,methods:[{name:c.title,queries:[],scope:[],sourceIds:c.sourceRefs!}],scopeSourceIds:[],excluded:[]}};
+    });
+    const events=await post(path+'/nodes/old/retry');
+    const done=events.at(-1);
+    expect(done).toMatchObject({type:'done',node:{id:'old',status:'ready',content:'章节正文'}});
+    expect(calls).toHaveLength(1);
+    expect(events.findIndex((e:any)=>e.type==='outline')).toBeGreaterThan(0);
+    expect(events.findIndex((e:any)=>e.type==='outline')).toBeLessThan(events.findIndex((e:any)=>e.type==='delta'));
+    const parts=done.outline.parts;
+    expect(parts.map((p:any)=>p.exercise.numbers)).toEqual([[1,2,3],[4,5],[1,2,3],[4]]);
+    const evidence=(i:number)=>calls[i]!.messages[0]!.content.split('与本节相关的参考资料').at(-1)!;
+    expect(evidence(0)).toContain('FIRST question number 1');
+    expect(evidence(0)).toContain('EXPLANATION question number 2');
+    expect(evidence(0)).not.toMatch(/SECOND question|LECTURE question|FIRST question number 4/);
+    const third=(await post(path+'/parts/'+parts[2].id+'/generate')).at(-1);
+    expect(third.type).toBe('done');
+    expect(evidence(1)).toContain('SECOND question number 1');
+    expect(evidence(1)).not.toMatch(/EXPLANATION question|LECTURE question|FIRST question|SECOND question number 4/);
+    const tail=(await post(path+'/parts/'+parts[3].id+'/generate')).at(-1);
+    expect(tail.type).toBe('done');
+    expect(evidence(2)).toContain('SECOND question number 4');
+    const saved=(await store.exportBackup(book.id))!;
+    const copy=await store.restoreBackup(saved);
+    expect(copy.chapters[0]?.outline?.parts[2]?.exercise).toEqual(parts[2].exercise);
+    await store.deleteBookSource(book.id,book.sources![1]!.id);
+    const after=(await store.exportBackup(book.id))!;
+    expect(after.chapters[0]!.outline!.parts[2]!.exercise?.sourceIds).toEqual([]);
+    const refusal=await post(path+'/nodes/'+third.node.id+'/retry',{regenerate:true}).catch(()=>null);
+    expect(refusal?.at(-1)?.type).not.toBe('done');
+    expect(calls).toHaveLength(3);
+  },'review');
+});
+
+it('指定一份作业的范围不追加同章其他作业，课程不同的同号文件不自动配对',async()=>{
+  await scenario(()=>'',async({store})=>{
+    const content=Array.from({length:6},(_,i)=>'## Problem '+(i+1)+'\nQuestion body').join('\n');
+    const book=await store.createBook({title:'通用复习',learningMode:'review',overview:'',
+      sources:['HW1','HW2','HW3','2026_Physics_HW1','2025_History_HW1_solution'].map(title=>({title,kind:'text',content})),
+      chapters:[{title:'逐题讲解 HW2 第 2–5 题',summary:'',keyConcepts:[],sourceRefs:['S1','S2','S3']}]});
+    const chapter=book.chapters[0]!;
+    const plan=store.planExercises(book,chapter,18000);
+    expect(plan?.parts.map(p=>p.exercise)).toEqual([[2,3,4],[5]].map(numbers=>({sourceIds:[book.sources![1]!.id],numbers})));
+    const other={...chapter,title:'逐题讲解全部作业',sourceRefs:book.sources!.slice(3).map(s=>s.id)};
+    expect(store.planExercises(book,other,18000)).toBeUndefined();
+    expect(store.planExercises(book,{...chapter,title:'不用逐题讲解，仅比较几种思路'},18000)).toBeUndefined();
+  });
+});
+
+it('定位原题随正文等待保护，真实进度可刷新，上游不响应时读者仍可停止',async()=>{
+  const parent=new AbortController();
+  let updates=0;
+  const session=qualitySession({streamText:async p=>{
+    expect(p.signal).toBe(parent.signal);
+    p.onDelta?.('first');
+    p.onDelta?.('');
+    p.onDelta?.('next');
+    return new Promise<never>(()=>{});
+  }},parent.signal,()=>updates++,1,'generation');
+  const pending=session.send({instructions:'查找',messages:[]});
+  expect(updates).toBe(3);
+  parent.abort(new Error('stop'));
+  await expect(pending).rejects.toThrow('stop');
+});
+
 function choices(p: StreamTextParams, indexes: number[]) {
   const { items } = JSON.parse(p.messages[0]!.content);
   return JSON.stringify({

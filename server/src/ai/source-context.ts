@@ -625,7 +625,7 @@ function chapterRetrieval(
   };
 }
 
-function combineExcerpts(first: GroundedSourceContext, second: GroundedSourceContext): GroundedSourceContext {
+export function combineExcerpts(first: GroundedSourceContext, second: GroundedSourceContext): GroundedSourceContext {
   const locationNotes = [...(first.locationNotes ?? []), ...(second.locationNotes ?? [])];
   return { ...first, promptText: [first.promptText, second.promptText].filter(Boolean).join('\n\n'),
     ...(locationNotes.length ? { locationNotes } : {}),

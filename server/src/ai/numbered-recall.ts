@@ -1,8 +1,8 @@
-import { answerBook, exerciseWord, ordinalDigits } from './exercise-markers.js';
+import { answerBook, answerFile, exerciseWord, ordinalDigits } from './exercise-markers.js';
 import { languageOf, studyText, type StudyLanguages } from '../shared/language.js';
 import type { BookSource, Chapter, ChapterOutline, ChapterOutlinePart } from '../types.js';
 import { renderExcerpts, type ExternalSourceChunkHit, type GroundedSourceContext } from './source-context.js';
-import { isSolutionBook, readerSelection } from './review-materials.js';
+import { isSolutionBook, materialRole, readerSelection } from './review-materials.js';
 
 export interface ChunkRow {
   chunkIndex: number;
@@ -226,7 +226,7 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
 // the surviving numbered plan and the actual bound problem statements.
 export function repairTruncatedPlan(sources: BookSource[], chapter: Chapter, reader: ChunkReader, study?: StudyLanguages) {
   const outline = chapter.outline;
-  if (!outline || outline.review || outline.parts.length !== 6 || !chapter.sourceRefs?.length) return false;
+  if (!outline || outline.review || outline.parts.some(p => p.exercise) || outline.parts.length !== 6 || !chapter.sourceRefs?.length) return false;
   const intent = chapter.title + ' ' + chapter.summary;
   if (
     !/逐题|每道(?:原)?题|全部题|所有题|\b(?:(?:each|every) (?:problem|question)|all (?:problems|questions))\b/i.test(intent) ||
@@ -277,6 +277,103 @@ function readSpan(reader: ChunkReader, source: BookSource, sourceIndex: number, 
 export function numberedSpans(doc: BookSource, numbers: Set<number>, reader: ChunkReader) {
   if (!numbers.size || doc.kind === 'local-file') return [];
   return locate(doc, numbers, 'problem', reader).map((anchor) => readSpan(reader, doc, 0, anchor));
+}
+
+// A complete worksheet walkthrough can be planned from the printed numbers.
+// Keep the paper in the key: question 1 in two assignments is not the same task.
+const assignment = /(?:^|[^a-z0-9])((?:hw|homework|assignment|worksheet|problem[\s_-]*set|quiz|paper|作业|习题集|试卷)[\s_#-]*\d+)(?!\d)/i;
+
+function sheetName(title: string) {
+  const stem = title.normalize('NFKC').replace(/\.(?:pdf|txt|md|pptx?|docx?)$/i,'').trim();
+  return stem.replace(answerFile,'').toLowerCase().replace(/[\s_#-]/g,'').replace(/homework(?=\d)/,'hw');
+}
+
+export function exerciseSections(sources: BookSource[], chapter: Chapter, reader: ChunkReader,
+  budget: number, study: StudyLanguages) {
+  const direction = [chapter.title,chapter.summary].join(' ').normalize('NFKC');
+  if (!chapter.sourceRefs?.length ||
+      !/逐题|每(?:一)?道(?:原)?题|每题|全部(?:原)?题|所有(?:原)?题|原题串讲|按.{0,12}题号顺序|\b(?:each|every|all)\s+(?:original\s+)?(?:question|problem|exercise)s?\b|(?:question|problem)[ -]by[ -](?:question|problem)/i.test(direction) ||
+      /(?:不必|不要|不需要|无需|不用|避免|跳过|不讲|除外|排除|略过|忽略|只讲|只看|仅限|仅讲)|\b(?:except|not|skip|omit|only|exclude)\b/i.test(direction)) return;
+  const sheets = chapter.sourceRefs.flatMap(id => {
+    const doc = sources.find(s => s.id===id);
+    if (!doc || doc.kind==='local-file' || (doc.provenance && doc.provenance!=='user') ||
+        (materialRole(doc.title)!=='题目' && !assignment.test(doc.title))) return [];
+    const numbers = new Set<number>();
+    for (const chunk of reader.scan(id)) for (const n of printedProblemNumbers(chunk.text)) if (n>0) numbers.add(n);
+    if (!numbers.size) return [];
+    const key = sheetName(assignment.exec(doc.title)?.[1] ?? doc.title);
+    return [{doc,numbers,key,base:sheetName(doc.title),solution:isSolutionBook('',doc.title)}];
+  });
+  const grouped = new Map<string, typeof sheets>();
+  for (const sheet of sheets) {
+    const group = grouped.get(sheet.key) ?? [];
+    group.push(sheet);
+    grouped.set(sheet.key,group);
+  }
+  const selection = explicitSelection(direction);
+  if (selection?.kind==='page') return;
+  const mentions = [...direction.matchAll(new RegExp(assignment.source,'ig'))];
+  const named = new Set(mentions.map(m => sheetName(m[1]!)));
+  if (mentions.length && [...named].some(key=>!grouped.has(key))) return;
+  const groups = [...grouped.entries()].filter(([key])=>!named.size || named.has(key)).map(([key,group])=>{
+    const original = group.filter(s=>!s.solution);
+    const primary = original[0] ?? group[0]!;
+    const position = mentions.findIndex(m=>sheetName(m[1]!)===key);
+    const listed = mentions.flatMap((m,i) => {
+      if (sheetName(m[1]!) !== key) return [];
+      const segment = direction.slice(m.index + m[0].length, mentions[i+1]?.index);
+      return explicitSelection(segment)?.numbers ?? [];
+    });
+    const wanted = grouped.size===1 ? selection?.numbers : listed.length ? [...new Set(listed)] : undefined;
+    // A bare HW1 can pair with Course_HW1_Solution. Two different explicit
+    // course or year prefixes must never be collapsed just because both say HW1.
+    const qualified = new Set(group.filter(s=>s.base!==key).map(s=>s.base));
+    const ambiguous = original.length>1 || qualified.size>1 || (!original.length && group.length>1);
+    return {group,primary,ambiguous,position,wanted};
+  });
+  // An ambiguous range must not be applied to every sheet. Let the normal
+  // planner interpret it instead. Never silently truncate the tail.
+  if (groups.some(g=>g.ambiguous) || (selection && !groups.some(g=>g.wanted?.length))) return;
+  if (selection && groups.length>1 && groups.some(g=>!g.wanted) &&
+      !/题号顺序|顺序逐题|分别|全部|所有|原题串讲|\ball\b|\bin order\b/i.test(direction)) return;
+  if (mentions.length) groups.sort((a,b)=>(a.position<0?Infinity:a.position)-(b.position<0?Infinity:b.position));
+  const parts: ChapterOutlinePart[] = [];
+  for (const {group,primary,wanted} of groups) {
+    const numbers = wanted ?? [...primary.numbers];
+    if (numbers.some(n=>!primary.numbers.has(n))) return;
+    const sizes = new Map<number, number>();
+    for (const sheet of group) {
+      for (const anchor of locate(sheet.doc,new Set(numbers),'problem',reader)) {
+        const size = readSpan(reader,sheet.doc,0,anchor).reduce((n,h)=>n+h.text.length+sheet.doc.title.length+50,0);
+        sizes.set(anchor.n,(sizes.get(anchor.n)??0)+size);
+      }
+    }
+    let batch: number[] = [];
+    let chars = 0;
+    const flush = () => {
+      const label = batch.join(studyText(study,'、',', '));
+      const title = primary.doc.title.slice(0,64)+' · '+studyText(study,'第 '+label+' 题',
+        (batch.length===1?'Question ':'Questions ')+label);
+      const index=parts.length+1;
+      parts.push({id:'part_'+index,index,title,
+        goal:studyText(study,'按原题顺序讲解本组各小问，解释关键步骤并核对答案。',
+          'Explain the steps for each subquestion in this group and check the answers in order.'),
+        exercise:{sourceIds:group.map(s=>s.doc.id),numbers:batch}});
+      batch=[];
+      chars=0;
+    };
+    for (const n of numbers) {
+      if (!sizes.has(n)) return;
+      const size=sizes.get(n)!;
+      if (batch.length && (batch.length>=3 || chars+size>budget/2)) flush();
+      batch.push(n);
+      chars+=size;
+    }
+    if (batch.length) flush();
+    if (parts.length>100) return;
+  }
+  if (parts.length>1 || (parts.length && mentions.length && selection))
+    return {createdAt:new Date().toISOString(),parts};
 }
 
 // With multiple sources the requested pairs must not become a cross product.

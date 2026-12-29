@@ -120,6 +120,7 @@ const chapter = z.object({
     }).strict().optional(),
     parts: z.array(z.object({
       id, index: positive, title: text(512), goal: text(4000), nodeId: id.optional(),
+      exercise: z.object({ sourceIds: z.array(id).max(MAX_SOURCE_REFS), numbers: z.array(positive).min(1).max(3) }).strict().optional(),
     }).strict()).max(100), createdAt: date,
   }).strict().optional(),
 }).strict();
@@ -257,6 +258,9 @@ function checkBook(value: BookBackup, legacy: boolean): void {
         return ref;
       });
     }
+    if (ch.outline?.parts.some(p => p.exercise && (ch.outline?.review ||
+      p.exercise.sourceIds.some(ref => !ch.sourceRefs?.includes(ref)))))
+      throw new Error(uiText('逐题小节所用资料不属于本章。', 'The exercise sources are not linked to this chapter.'));
     const guide=ch.outline?.review;
     if (guide && (ch.outline!.parts.length!==1 ||
         guide.methods.some(m=>[...(m.questions ?? []), ...(m.pages ?? [])].some(q=>!m.sourceIds.includes(q.sourceId))) ||

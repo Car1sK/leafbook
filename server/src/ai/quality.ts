@@ -15,7 +15,7 @@ export function qualitySession(
   signal: AbortSignal,
   onProgress?: () => void,
   maxRequests = 2,
-  timeoutMs = 90_000,
+  timeoutMs: number | 'generation' = 90_000,
 ) {
   const consumed: TokenUsage = {};
   let requests = 0;
@@ -25,8 +25,9 @@ export function qualitySession(
     // second review pipeline. A single-question rewrite also pays for its new draft.
     if (requests >= maxRequests) throw new Error('本轮核对次数已用完。');
     requests++;
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const limit = AbortSignal.any([signal, timeout]);
+    // Retrieval shares the generation watchdog. Unlike post-answer checks,
+    // a long, actively streaming lookup should not expire at a fixed deadline.
+    const limit = timeoutMs === 'generation' ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     let rejectAbort: (e: unknown) => void;
     const cancelled = new Promise<never>((_, reject) => {
       rejectAbort = reject;
@@ -39,8 +40,8 @@ export function qualitySession(
         provider.streamText({
           ...prompt,
           signal: limit,
-          onDelta: () => {
-            if (!limit.aborted) onProgress?.();
+          onDelta: delta => {
+            if (delta && !limit.aborted) onProgress?.();
           },
         }),
         cancelled,

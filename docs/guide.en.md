@@ -73,6 +73,10 @@ A brief review trims repetition while keeping the steps needed to understand a s
 
 For a course with multiple exams, specify the order and depth you want. For example, ask for a brief review before the first midterm and detailed coverage after it. A note in one exam guide applies to that period. If the plan misses many lectures or exercises, LeafBook asks the same model to revise it once. This may use extra credits. If substantial gaps remain, LeafBook identifies them before saving a new book.
 
+For a question-by-question walkthrough, LeafBook first looks for printed question numbers locally. When the assignments and ranges are clear, it splits a long set into sections of up to three questions. Continue in order or pick a section in the outline. If an earlier request timed out before any text appeared, retry the empty chapter after upgrading.
+
+In Exam review, you can name an uploaded paper or select a sentence that names it and ask “Explain this”. LeafBook prioritizes an unambiguous match for that turn. Unless you or the chapter have restricted the sources, it can also look for matching passages in later uploads to this book. The original outline stays intact. If multiple files share a name, specify a source ID.
+
 ### Try one handout
 
 1. On the bookshelf, choose **Exam review**, enter a course title and use **Upload exam materials** to select a PDF. Try the [public practice sheet](../examples/bounds/practice.pdf) first if you want to avoid sharing personal material.

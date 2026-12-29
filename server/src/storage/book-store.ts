@@ -10,14 +10,14 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkLocalFileChanged } from '../ai/local-files.js';
 import { classifyAuthorityUrl, urlKey } from '../ai/source-discovery.js';
-import { assertSourceCapacity, groundChapterSources, reviewSourceHints, MAX_AUTO_SOURCES_PER_BOOK, SOURCE_PRIORITY, sourceLabel, verifyAndSanitizeNodeCitations } from '../ai/source-context.js';
+import { assertSourceCapacity, combineExcerpts, renderExcerpts, groundChapterSources, reviewSourceHints, MAX_AUTO_SOURCES_PER_BOOK, SOURCE_PRIORITY, sourceLabel, verifyAndSanitizeNodeCitations } from '../ai/source-context.js';
 import { filterReferences } from '../ai/source-text.js';
 import { buildChunksForSource } from '../ai/source-chunks.js';
 import { withFigureContext } from '../ai/figure-context.js';
 import { languageOf, studyText, type Language, type StudyLanguages } from '../shared/language.js';
 import { MissingItemError, studyLanguagesSchema, uiText } from '../languages.js';
 import { SourceLanguages } from './source-languages.js';
-import { relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
+import { localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
 import { questionContext, requestsQuestionsOnly } from '../ai/review-paper.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
@@ -55,7 +55,7 @@ import type {
   TokenUsage,
 } from '../types.js';
 import { readJsonFile } from './atomic-fs.js';
-import { explicitDocumentRequest, explicitSelection, numberedRecall, repairTruncatedPlan } from '../ai/numbered-recall.js';
+import { exerciseSections, explicitDocumentRequest, explicitSelection, numberedRecall, repairTruncatedPlan } from '../ai/numbered-recall.js';
 import { SemanticIndex } from './semantic-index.js';
 import type { Encoder } from '../ai/semantic-encoder.js';
 import { ReviewEngine } from './review-engine.js';
@@ -113,6 +113,12 @@ function refreshReviewOutline(book: Book, chapter: Chapter) {
     chapter.outline = { ...draft.outline, parts: chapter.outline.parts.map(part => ({
       ...part, title: chapter.title, goal: chapter.summary,
     })) };
+  }
+}
+
+function retainExerciseSources(chapter: Chapter, ids: string[]) {
+  for (const part of chapter.outline?.parts ?? []) {
+    if (part.exercise) part.exercise.sourceIds = part.exercise.sourceIds.filter(id=>ids.includes(id));
   }
 }
 
@@ -1128,6 +1134,20 @@ export class BookStore {
     return results;
   }
 
+  planExercises(book: Book, chapter: Chapter, budget: number) {
+    return exerciseSections(book.sources ?? [], chapter, this.#library.chunks(book.id), budget, book);
+  }
+
+  exerciseSources(book: Book, chapter: Chapter, batch: NonNullable<ChapterOutline['parts'][number]['exercise']>, budget: number) {
+    const ids = batch.sourceIds.filter(id => chapter.sourceRefs?.includes(id));
+    const context = ids.length && numberedRecall(searchSources(this.#db, book.id, book.sources ?? []),
+      ids, { kind:'problem', numbers:batch.numbers }, budget, this.#library.chunks(book.id), false, book);
+    if (!context || context.problemNumbers?.length !== batch.numbers.length)
+      throw new Error(uiText('本节对应的作业或题号已变化，请核对本章资料后重试。',
+        'This section’s assignment or question numbers changed. Check the linked sources and retry.'));
+    return context;
+  }
+
   repairNumberedPlan(book:Book,chapter:Chapter){
     return book.learningMode==='review' && repairTruncatedPlan(book.sources??[],chapter,this.#library.chunks(book.id),book);
   }
@@ -1143,6 +1163,7 @@ export class BookStore {
     chapter?: Chapter,
     rewrite?: SearchRewrite,
     topic?: string,
+    selectedText?: string,
   ) {
     this.#figures.prioritize(book.id,refs);
     const revision = this.#sourceRevisions.get(book.id);
@@ -1171,17 +1192,28 @@ export class BookStore {
       const explicit=explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly,book);
       if(explicit)return checked(explicit);
     }
-    const selection = book.learningMode === 'review' ? explicitSelection(question ?? query) : undefined;
-    return checked(await groundChapterSources(
+    const locked = guide?.restricted || !!book.focusDirective && /只(?:看|用|查|按|根据|限)|仅(?:限|用|看)|排除|忽略|不(?:查|用|要)|\b(?:only|without|skip|exclude|ignore)\b/i.test(book.focusDirective);
+    const upload = !locked && book.learningMode === 'review' && question
+      ? requestedUpload(sources,question,selectedText,chapter) : undefined;
+    const selection = book.learningMode === 'review' ? explicitSelection(upload?.text ?? question ?? query) : undefined;
+    const newer = !locked && !upload && !selection && !paperOnly && review && question && chapter && refs?.length
+      ? await recentPassages(sources,chapter,question,selectedText,(terms,ids)=>this.searchSourceChunks(book.id,terms,18,ids))
+      : [];
+    const extra = newer.length ? renderExcerpts(sources,newer.map(hit=>({
+      ...hit, sourceIndex:sources.findIndex(s=>s.id===hit.sourceId)+1,
+    })),Math.floor(budget / 4),true) : undefined;
+    const main = await groundChapterSources(
       sources,
       query,
-      budget,
-      refs,
+      budget - (extra ? extra.promptText.length + 2 : 0),
+      upload ? [upload.source.id] : refs,
       async (_terms, ids) => {
         const scope = ids ?? sources.map(s => s.id);
-        const focused = review ? relevantMethods(review,question || query) : [];
+        const focused = review && !upload ? relevantMethods(review,question || query) : [];
+        const aliases = upload && review ? localTopicTerms(review,upload.text) : [];
+        const primary = aliases.length ? await this.searchSourceChunks(book.id,aliases.join(' '),12,scope) : [];
         const methods = focused.length ? focused : review?.methods.length === 1 ? review.methods : [];
-        const anchors = review && index && methods.length
+        const anchors = !upload && review && index && methods.length
           ? await selectReviewEvidence(sources, { ...review, methods, restricted: true }, question || query, budget, scope, index)
           : undefined;
         const verified = anchors?.selected.filter(hit => focused.some(m =>
@@ -1194,7 +1226,7 @@ export class BookStore {
           lexical: (text, scope) => this.searchSourceChunks(book.id, text, 30, scope),
           semantic: this.#semantic, languages: this.#languages, rewrite: selection || paperOnly ? undefined : rewrite,
         });
-        const hits = withFigureContext(ranked, (index ?? this.#library.reviewIndex(book.id,async () => [])).neighbor);
+        const hits = withFigureContext([...primary,...ranked], (index ?? this.#library.reviewIndex(book.id,async () => [])).neighbor);
         if (anchors) {
           const { selected, titles } = anchors;
           if (selected.length) {
@@ -1218,7 +1250,8 @@ export class BookStore {
         ?? (question ? {citations:[],usedFts:false,promptText:'本轮未定位到指定的题号或页码，请核对标注。不要用其他题目或页面代替。'} : undefined)
         : undefined,
       paperOnly,
-    ));
+    );
+    return checked(extra?.citations.length ? combineExcerpts(main,extra) : main);
   }
 
   // Manual checks may only consult the stored locations the displayed answer
@@ -1710,6 +1743,7 @@ export class BookStore {
               keyConcepts: item.keyConcepts ? item.keyConcepts.map((k) => k.trim()).filter(Boolean) : prev.keyConcepts,
               updatedAt: now,
             };
+            retainExerciseSources(next,next.sourceRefs??[]);
             if (prev.outline?.review) {
               const changedBinding = !isDeepStrictEqual(prev.sourceRefs,next.sourceRefs);
               const changedContent = prev.title!==next.title || prev.summary!==next.summary ||
@@ -2496,6 +2530,7 @@ export class BookStore {
         this.#db.prepare('DELETE FROM sources WHERE book_id = ? AND id = ?').run(bookId, sourceId);
         for (const chapter of book.chapters) {
           if (chapter.sourceRefs?.includes(sourceId)) {
+            retainExerciseSources(chapter,chapter.sourceRefs.filter(id=>id!==sourceId));
             const guide = chapter.outline?.review;
             if (guide) retainReviewSources(guide,chapter.sourceRefs.filter(id=>id!==sourceId));
             this.#db.prepare('UPDATE chapters SET source_refs_json = ?, outline_json = ? WHERE book_id = ? AND id = ?')
