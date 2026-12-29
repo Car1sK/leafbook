@@ -6,6 +6,7 @@ import { studyText, type StudyLanguages } from '../shared/language.js';
 import { hasBodyLine, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
 import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
 import { buildChunksForSource } from './source-chunks.js';
+import { examStages, planningText, reviewIntent, stageMatches } from './review-boundary.js';
 import { withoutReferences } from './source-text.js';
 
 export type ReviewSource = Pick<BookSource, 'title'> &
@@ -25,6 +26,7 @@ export interface ReviewRequest extends StudyLanguages {
 type Role = '范围' | '题目' | '讲义' | '参考';
 const scopeTitle =
   /考纲|考(?:试|核)(?:说明|复习|重点|范围|大纲)|复习(?:提纲|范围|重点)|命题范围|考试要求|考点(?:清单|汇总)|\b(?:exam|test|midterm|final)[ _-]*(?:scope|coverage|topics|guide|review)\b/i;
+const stageList = /(?:mid(?:[\s_-]*term)?|exam|test|final)[\s_-]*(?:\d+|i{1,3})?[\s_-]*(?:topics?|scope|coverage)(?![a-z])|(?:期中|期末)(?:考试)?(?:范围|考纲|考点清单)/i;
 const exercises =
   /作业|试题|习题|真题|样卷|仿真卷|模拟卷|题集|试卷|例题|练习|评分标准|答案解析|(?:^|[^a-z])(?:hw|homework|exercise|quiz|problem[ _-]*set|worksheet|past[ _-]*paper|practice|mock|rubric|assignment|solutions?)(?![a-z])/i;
 const classes = /课件|讲义|课堂|讲课|笔记|第.{1,5}讲|lecture|slides?|seminar|tutorial|discussion|recitation/i;
@@ -43,7 +45,16 @@ const question = new RegExp(numberedLine.source + '|' + otherExercises.source, '
 export function startsScopeList(line: string) {
   const value = cleanPoint(line);
   const marker = scopeMarker.exec(value);
-  return !question.test(line) && (marker?.index === 0 || /^考纲/.test(value));
+  return !question.test(line) && (isDeclaration(value, marker) || /^考纲/.test(value));
+}
+
+// Only administrative headings can start a course-wide list. Mentions in
+// brackets, problem statements and local method notes remain ordinary text.
+function isDeclaration(line: string, match: RegExpExecArray | null) {
+  if (!match) return false;
+  const prefix = line.slice(0, match.index).trim();
+  return /^(?:本次|本学期|本课程|课程|本次期末|期末|期中|本次期中|本门课|通知[：:]?|the|this|our|course|final|midterm)?$/i.test(prefix)
+    && !/^[）)\]】]/.test(line.slice(match.index + match[0].length).trim());
 }
 
 // Slide decks often give an unnumbered situation followed by a few questions.
@@ -126,7 +137,7 @@ export function caseQuestions<T extends { text: string; chunkIndex: number; sour
 }
 
 export function materialRole(title: string): Role {
-  return scopeTitle.test(title)
+  return scopeTitle.test(title) || stageList.test(title)
     ? '范围'
     : exercises.test(title)
       ? '题目'
@@ -270,8 +281,14 @@ export function scopePoints(raw: string, scopeFile = false, lecture = false) {
     let line = cleanPoint(rawLine);
     if (!line) continue;
     line = line.replace(/^(?:但(?:是)?|而|不过|其中|except that |but )\s*/i, '');
-    const negative = noMarker.exec(line);
-    const positive = scopeMarker.exec(line);
+    const match = scopeMarker.exec(line);
+    const positive = isDeclaration(line, match) ? match : null;
+    const neg = noMarker.exec(line);
+    // "Exclude zero from the denominator" is not an exclusion from an exam.
+    const negative = neg && (/不考(?!虑)|不在考试范围|非考点|不是考点|(?:考|测验).*(?:排除|不要求)|\b(?:not (?:on|tested|examined)|out of scope|will not cover|excluded from (?:the )?(?:exam|test))\b/i.test(line)
+      || /^(?:排除项?|不要求|不讲|略过|无需掌握|exclusions?|excluded|out of scope)\s*[:：]/i.test(rawLine.trim())
+      || scopeFile && !teachingLine(rawLine, line, true)) ? neg : null;
+    if (match && !positive && !negative) { mode = undefined; continue; }
     const bullet = /^\s*(?:[-*•▪●]|[（(]?\d+[.)）、]|[一二三四五六七八九十]+[、.])/.test(rawLine);
     if (logistics.test(line) || question.test(line)) {
       mode = undefined;
@@ -288,7 +305,7 @@ export function scopePoints(raw: string, scopeFile = false, lecture = false) {
       found = true;
       line = cleanPoint(line.slice(positive.index + positive[0].length));
       mode = 'on';
-    } else if (lecture && !(mode && bullet) && teachingLine(rawLine, line, !!mode)) {
+    } else if ((lecture || !!mode) && teachingLine(rawLine, line, !!mode)) {
       teaching.push(line);
       mode = undefined;
       continue;
@@ -303,6 +320,7 @@ export function scopePoints(raw: string, scopeFile = false, lecture = false) {
       continue;
     }
     if ((!mode && !negative) || (!found && !bullet && !/[,，、]/.test(line))) continue;
+    if (/<\/?[a-z][^>]*>|\\(?:d?frac|int|begin)\b|\\[,;!]|[\\{}]$|^[)\]）]/i.test(line)) { mode = undefined; continue; }
     const points = line
       .split(/、|，|,\s+(?=[\p{L}])/u)
       .map(cleanPoint)
@@ -376,7 +394,15 @@ function stems(text: string, n: number, full: boolean, slides: boolean) {
       if (titleOnly && (!next || next.startsWith('<!--') || answerMarker.test(next))) continue;
       if (caseAnswer.test(line)) continue;
     }
-    const extra = next && !question.test(next) && !next.startsWith('<!--') ? ' ' + next : '';
+    // A PDF heading can be followed by a stray formula fragment or wrap onto
+    // the next line. Stop before the next problem, answer or page boundary.
+    let extra = '';
+    for (let j=i+1; j<lines.length && j<=i+5 && line.length+extra.length<180; j++) {
+      const part = lines[j]!.trim();
+      if (!part || question.test(part) || part.startsWith('<!--') || answerMarker.test(part) || /^#+\s/.test(part)) break;
+      extra += ' ' + part;
+      if (slides || !full) break;
+    }
     items.push({
       code: 'S' + n + 'Q' + (items.length + 1),
       label,
@@ -393,10 +419,12 @@ export type ReviewInventory = ReturnType<typeof reviewInventory>;
 export function reviewInventory(input: ReviewRequest) {
   const t = (zh: string, en: string) => studyText(input, zh, en);
   const docs = input.sources ?? [];
-  const named = namedSourceNumbers(
-    docs,
-    [input.title, input.goal, input.focusDirective].filter(Boolean).join(' '),
-  );
+  const intent = reviewIntent(input);
+  const instructions = [input.focusDirective, input.goal, input.title].filter(Boolean).join(' ');
+  const selection = readerSelection(docs, instructions);
+  const permitted = (n: number) => !selection.omitted.has(n)
+    && (!selection.only || !selection.requested.size || selection.requested.has(n));
+  const named = new Set([...namedSourceNumbers(docs, instructions)].filter(permitted));
   const priority = (i: number) =>
     Number(!docs[i]?.provenance || docs[i]?.provenance === 'user') * 2 + Number(named.has(i + 1));
   const hashes = docs.map((s) =>
@@ -404,28 +432,36 @@ export function reviewInventory(input: ReviewRequest) {
   );
   const originals = new Map<string, number>();
   hashes.forEach((hash, i) => {
-    if (!hash) return;
+    if (!hash || !permitted(i + 1)) return;
     const previous = originals.get(hash);
     if (!previous || priority(i) > priority(previous - 1)) originals.set(hash, i + 1);
   });
   const entries = docs.map((source, index) => {
     const n = index + 1;
-    const body = withoutReferences(
-      source.content ?? source.reviewExcerpt ?? source.meta?.skeletonSummary ?? '',
-    );
+    const raw = withoutReferences(source.content ?? source.reviewExcerpt ?? source.meta?.skeletonSummary ?? '');
+    const body = planningText(raw);
     const owner = hashes[index] && originals.get(hashes[index]!);
     const alias = owner && owner !== n ? owner : undefined;
     const role = materialRole(source.title);
     const user = !source.provenance || source.provenance === 'user';
-    const isScope =
-      user &&
-      (role === '范围' ||
-        scopeMarker.test(body) ||
-        /不考(?!虑)|不会考|不计入考试|(?:excluded|not included|not on) (?:in |from )?(?:the )?(?:exam|test)/i.test(
-          body,
-        ));
     const slides = documentFormat(source) === 'pptx' || classes.test(source.title);
-    const scope = scopePoints(body, role === '范围', slides && isScope);
+    const firstLine = body.replace(/<!--\s*page:\d+\s*-->/g, '').trim().split('\n')[0]?.slice(0,120) ?? '';
+    const stages = examStages(source.title);
+    if (!stages.length && /考纲|复习|范围|考点|topics?|scope|coverage|exam|midterm/i.test(firstLine))
+      stages.push(...examStages(firstLine));
+    if (!stages.length) {
+      const titleLine = (source.meta?.skeletonSummary ?? body).slice(0,520).split('\n').find(line =>
+        /(?:期中|期末|mid[\s_-]*term|exam\s*\d|final)[\s\d_-]*(?:复习|范围|review|scope|topics|study guide|exam)/i.test(line));
+      if (titleLine) stages.push(...examStages(titleLine));
+    }
+    const listTitle = stageList.test(source.title) || (stages.length && /^#*\s*topics? (?:for|on)\b/i.test(firstLine));
+    const scopeBody = listTitle && !scopeMarker.test(firstLine)
+      ? 'Exam topics:\n' + (examStages(firstLine).length ? body.slice(body.indexOf(firstLine) + firstLine.length) : body) : body;
+    const scope = scopePoints(scopeBody, role === '范围', slides && (role === '范围' || scopeMarker.test(scopeBody) || noMarker.test(scopeBody)));
+    const declared = role === '范围' || scope.found;
+    const stageOnly = stages.length > 0 && (intent.across || intent.relative || (!named.has(n) &&
+      (intent.stages.length ? !stages.some(s => stageMatches(s, intent.stages)) : docs.length > 1)));
+    const isScope = user && declared && !stageOnly && permitted(n);
     const questions =
       slides ||
       role === '题目' ||
@@ -440,7 +476,8 @@ export function reviewInventory(input: ReviewRequest) {
             slides,
           )
         : [];
-    const skeleton = source.meta?.skeletonSummary ?? '';
+    const skeleton = body !== raw && !source.reviewExcerpt ? body.split('\n').filter(l => /^#+\s/.test(l)).join('\n') || body.slice(0,2000)
+      : planningText(source.meta?.skeletonSummary ?? '');
     // Large documents expose only scope hits in reviewExcerpt. The outline
     // can identify a lecture, but must not contribute additional scope items.
     if (isScope && slides && source.reviewExcerpt && skeleton && !scope.teaching.length) {
@@ -451,12 +488,15 @@ export function reviewInventory(input: ReviewRequest) {
       : questions.length
         ? [
             ...questions.map((q) => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')),
-            ...(slides && skeleton ? [skeleton] : []),
+            ...((slides || body !== raw || stages.length > 0) && skeleton ? [skeleton] : []),
           ].join('\n')
         : skeleton || body.slice(0, 2000);
     return {
       n,
       alias,
+      stages,
+      stageOnly,
+      permitted: permitted(n),
       user,
       named: named.has(n),
       role,
@@ -490,7 +530,7 @@ export function reviewInventory(input: ReviewRequest) {
       : declared;
   const directions = [input.focusDirective, input.goal, input.title]
     .filter((s): s is string => !!s)
-    .map((text) => ({ text, ...scopePoints(text) }));
+    .map((text) => ({ text, ...scopePoints(text.replace(/(?:^|[，,。；;：:\n])\s*(?=(?:只考|仅考|考试范围|考核范围|exam scope|test topics))/gi, '\n')) }));
   const limited = directions.find(
     (d) =>
       /(?:只考|仅考|考试范围[：:为]|考核范围[：:为]|(?:exam|test) (?:scope|topics?)\s*:)/i.test(d.text) &&
@@ -519,20 +559,33 @@ export function reviewInventory(input: ReviewRequest) {
     .filter((t) => !negatives.has(normalized(t.label)))
     .map((t, i) => ({ ...t, id: 'K' + (i + 1) }));
   const digest = buildOutlineCorpusDigest(
-    entries.map((e) => e.digest),
+    entries.map(e => e.permitted ? e.digest : { title: t('不在读者选定范围', 'Outside the requested sources') }),
     { explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(docs.length) },
   );
-  const missedStems = entries
-    .filter((e) => e.user && e.named && !e.alias)
-    .flatMap((e) =>
-      e.questions
-        .filter((q) => !digest.includes(q.excerpt))
-        .map((q) => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')),
-    );
+  // The ordinary digest samples the beginning, middle and end of a long file.
+  // Reserve whole missing question rows across sheets, not just the first one.
+  const sheets = entries.filter(e => e.user && e.permitted && !e.alias && (e.named || e.role === '题目'))
+    .sort((a,b) => Number(b.named)-Number(a.named) || Number(answerFile.test(a.digest.title))-Number(answerFile.test(b.digest.title)));
+  const seen = new Set(digest.split('\n').filter(line=>/^S\d+Q\d+\s/.test(line)));
+  const queues = sheets.map(e => e.questions.map(q => [q.code,q.position,q.excerpt].filter(Boolean).join(' '))
+    .filter(row => !seen.has(row)));
+  const missedStems: string[] = [];
+  let room = 12000;
+  for (let i=0; room>0 && queues.some(rows=>i<rows.length); i++) {
+    for (const rows of queues) {
+      const row = rows[i];
+      if (!row || row.length+1>room) continue;
+      missedStems.push(row);
+      room -= row.length+1;
+    }
+  }
   // References and search phrases stay in their source language. Localize
   // only the annotations shown to the planner.
   const reference = (ref: string) => ref === '读者' ? t('读者', 'Reader') : ref;
   const notes = [
+    ...(intent.across ? [t('本次跨阶段复习。各阶段的范围与不考项都仅对该阶段生效，不得据此遗漏其他阶段。', 'This review spans periods. Apply local scope and exclusions only within their period.')] : []),
+    ...entries.filter(e => e.permitted && e.stageOnly && e.user && !e.alias).map(e =>
+      t('仅限相应阶段，不能限定全书 ', 'Stage-specific, not a course-wide limit ') + 'S' + e.n + ' · ' + e.digest.title),
     ...required.map((item) => item.id + ' · ' + reference(item.ref) + ' · ' + item.label),
     ...excluded.map((item) => t('排除 · ', 'Excluded · ') + reference(item.ref) + ' · ' + item.label),
     ...conflicts.map((item) => t('范围冲突，暂不列入必讲：', 'Conflicting scope, omit for now — ') + item),
@@ -543,6 +596,9 @@ export function reviewInventory(input: ReviewRequest) {
   return {
     ...(input.explanationLanguage ? { explanationLanguage: input.explanationLanguage } : {}),
     entries,
+    intent,
+    selection,
+    limited: !!limited,
     scopeDocs,
     required,
     excluded,

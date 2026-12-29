@@ -1,5 +1,12 @@
 # 版本记录 · Changelog
 
+## 0.6.3 · 尚未发布 / Unreleased
+
+- 复习提纲区分整门课考纲、阶段复习资料和局部提示。讲义里的括号批注不再把整本书限定在一道题上。
+- 按读者要求安排不同阶段的详略。发现大批讲义或题集遗漏时，自动复查一次，仍有明显缺口会提示具体资料。
+
+Exam review distinguishes course-wide instructions from individual exam guides and local notes. It follows the requested depth for each period. If many course materials are missing, LeafBook checks the outline once more and reports unresolved gaps.
+
 ## 0.6.2 · 2026-12-27
 
 - 深学档从一个具体问题讲起，沿用本书的摸底信息。继续或重生成时会考虑本节目标，跳过或中断的内容不再被当作已讲完。

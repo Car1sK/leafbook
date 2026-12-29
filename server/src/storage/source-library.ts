@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { numberedSpans, type ChunkReader } from '../ai/numbered-recall.js';
 import {figurePages, searchText, searchSources} from './source-figures.js';
 import { spreadIndexes } from '../ai/source-chunks.js';
+import { planningText } from '../ai/review-boundary.js';
 import { containsQuestion } from '../ai/review-materials.js';
 import type { ReviewIndex } from '../ai/review-evidence.js';
 import { sourceTitle } from '../ai/source-name.js';
@@ -194,6 +195,13 @@ export class SourceLibrary {
     return sources.map(source => {
       if (source.charCount <= 24_000)
         return { ...source, content: searchText(this.db,bookId,source.id,String(small.get(bookId, source.id)?.content ?? '')) };
+      // HTML exported as text often has CSS rather than course headings in its
+      // cached summary. Rebuild just the headings, never send the full file.
+      if (/<(?:!doctype\s+html|html\b|style\b)/i.test(source.meta?.skeletonSummary ?? '')) {
+        const plain = planningText(String(small.get(bookId,source.id)?.content ?? ''));
+        const headings = plain.split('\n').filter(line => /^#{1,3}\s/.test(line));
+        if (headings.length) source = {...source, meta:{...source.meta, skeletonSummary:headings.join('\n').slice(0,4500)}};
+      }
       const extra = extracts.get(source.id);
       return extra ? { ...source, reviewExcerpt: extra.join('\n') } : source;
     });

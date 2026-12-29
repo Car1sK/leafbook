@@ -52,7 +52,8 @@ import { requestsQuestionsOnly } from './ai/review-paper.js';
 import { coverProblems, partQuery } from './ai/numbered-recall.js';
 import { needsReviewLookup, recoverReviewGuide } from './ai/review-recovery.js';
 import { reviewInventory } from './ai/review-materials.js';
-import { buildReviewOutlinePrompt, compactReviewOutline, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
+import { generateReviewOutline } from './ai/outline-coverage.js';
+import { compactReviewOutline, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
 import { streamTextWithContinuation } from './ai/continuation.js';
 import {
   cleanExtractedText,
@@ -786,25 +787,19 @@ export function createApp(options: CreateAppOptions): Express {
       const languages = forNewBook(body);
       const request = { ...body, ...languages, sources: inputs };
       const inventory = body.learningMode === 'review' ? reviewInventory(request) : undefined;
-      const prompt = inventory ? buildReviewOutlinePrompt(request,inventory) : buildOutlinePrompt({
-        ...languages,
-        referenceAnchors: body.referenceAnchors,
-        preferredReference: body.preferredReference,
-        focusDirective: body.focusDirective,
-        learningMode: body.learningMode,
-        title: body.title,
-        background: body.background,
-        goal: body.goal,
-        diagnosticSummary: body.diagnosticSummary ?? body.diagnostic?.summary,
-        sources: inputs,
-      });
-      const result = await aiProvider.streamText({
-        instructions: prompt.instructions,
-        messages: prompt.messages,
-        signal: controller.signal,
-      });
+      const generateStandard = async () => {
+        const prompt = buildOutlinePrompt({
+          ...request,
+          diagnosticSummary: body.diagnosticSummary ?? body.diagnostic?.summary,
+        });
+        const result = await aiProvider.streamText({ ...prompt, signal: controller.signal });
+        return { result, parsed: parseOutlineResponse(result.text, undefined, languages) };
+      };
+      const { result, parsed } = inventory
+        ? await generateReviewOutline(request, inventory,
+            forGeneration(aiProvider, bookStore.reviewEngine, body.sourceDraft?.id ?? ''), controller.signal)
+        : await generateStandard();
       if (controller.signal.aborted) return;
-      const parsed = parseOutlineResponse(result.text, inventory, languages);
       const book = await bookStore.createBook({
         ...languages,
         title: body.title,

@@ -615,7 +615,9 @@ export function buildAdaptOutlinePrompt(params: {
     '',
     en ? 'Current chapters. Use these IDs exactly.' : '当前章节列表（请严格引用下列 id）：',
     ...chapterLines,
-    params.book.learningMode === 'review' ? reviewInventory(params.book).digest :
+    params.book.learningMode === 'review' ? reviewInventory({
+      ...params.book, focusDirective:[params.userNote, book.focusDirective].filter(Boolean).join('\n'),
+    }).digest :
       buildOutlineCorpusDigest(params.book.sources, { explanationLanguage: params.book.explanationLanguage, totalBudgetChars: outlineBudget(params.book.sources?.length) }),
     ...(unassigned.length ? [(en ? 'Unassigned reader sources: ' : '尚未分配到章节的用户资料编号：') + unassigned.join(en ? ', ' : '，')] : []),
   ];

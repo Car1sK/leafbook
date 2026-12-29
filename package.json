@@ -1,6 +1,6 @@
 {
   "name": "study-book",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "chatgptComponentVersion": "0.3.4",
   "private": true,
   "type": "module",
