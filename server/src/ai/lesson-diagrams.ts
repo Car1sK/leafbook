@@ -59,7 +59,8 @@ export function exportLessonPlots(body: string, study?: StudyLanguages) {
     if (!data) continue;
     const rows = [
       '**' + plain(data.title) + (data.schematic ? studyText(study, '（示意图）', ' (schematic)') : '') + '**',
-      studyText(study, '横轴为' + plain(data.xLabel) + '，纵轴为' + plain(data.yLabel) + '。',
+      !data.xLabel || !data.yLabel ? plain(data.xLabel || data.yLabel)
+        : studyText(study, '横轴为' + plain(data.xLabel) + '，纵轴为' + plain(data.yLabel) + '。',
         'Horizontal axis: ' + plain(data.xLabel) + '. Vertical axis: ' + plain(data.yLabel) + '.'),
     ];
     for (const line of data.series) {
@@ -68,8 +69,7 @@ export function exportLessonPlots(body: string, study?: StudyLanguages) {
     }
     const issue = plotIssue(data, study);
     if (issue) rows.push(issue);
-    else if (!data.schematic)
-      for (const p of data.marks) rows.push('- ' + plain(p.label) + ' · (' + p.x + ', ' + p.y + ')');
+    else for (const p of data.marks) rows.push('- ' + plain(p.label) + (data.schematic ? '' : ' · (' + p.x + ', ' + p.y + ')'));
     const prefix = body
       .slice(body.lastIndexOf('\n', from - 1) + 1, from)
       .replace(/[-+*]|\d+[.)]/g, (m) => ' '.repeat(m.length));

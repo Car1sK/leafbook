@@ -36,7 +36,7 @@ function instructions(mode: 'review' | 'manual', hasEvidence: boolean, study: St
       'Check calculations and derivations, changed assumptions or inequality signs, claims explicitly contradicted by the source and empty advice replacing essential steps. Check each requested action. For graphs, check axes, directions, intersections or equivalent construction steps. Recompute plot coordinates from the problem and equations and compare with the text. For schematic=true check only relative positions and trends.',
       mode === 'manual'
         ? 'Respect the purpose of a short answer or a single step. Do not require a fixed template or a full solution.'
-        : 'Check whether a beginner can understand the problem, reasoning and answer to each part. Use reader only to identify the request and required exam language, never as evidence. A clear violation of a required answer language, missing premise or subquestion, mislabeling a source question as invented, or jargon without the decisive reasoning is a substantive omission. Identify the part and step. A number or letter alone may suffice.',
+        : 'Check whether a beginner can understand the problem, reasoning and answer to each part. Use reader only to identify the request and required exam language, never as evidence. A clear violation of a required answer language, missing premise or subquestion, mislabeling a source question as invented, or jargon without the decisive reasoning is a substantive omission. Identify the part and step. Read the explanation on its own. If the decisive operation or justification appears only in a foreign-language answer, leaving only a list of method names in the explanation, flag the specific missing link even for a brief review. A number or letter alone may suffice on the exam paper only.',
       'Distinguish endorsed claims from errors being corrected. Check variants and invented examples on their own terms. Do not penalize brevity, wording, formatting or alternative methods. Continue checking unaffected parts.',
       'Use conflict only for a demonstrable contradiction or substantive omission. Cite direct evidence for the first decisive problem. Use uncertain for absent evidence, missing conditions, truncated content or unresolved source conflicts. Identify the affected part without claiming the original has missing pages. Silence is not contradiction and a disclosed gap is not an omission. Use clear only when evidence is sufficient and no such defect is found.',
     ] : [
@@ -67,7 +67,7 @@ function instructions(mode: 'review' | 'manual', hasEvidence: boolean, study: St
     '核对计算与推导、偷换的条件或正负号和不等号、被原文明确否定的引文主张、缺少关键步骤的套话。逐问核对题目要求的实际动作。如果要求作图，核对轴、方向、交点或等效作图步骤是否齐全。按题面和方程复算 plot 坐标，检查图表与正文结论是否矛盾。schematic 为 true 时坐标仅用于无刻度布局，只核对相对位置和变化方向。先指出第一处决定结果的错误，引用直接证据。',
     mode === 'manual'
       ? '按正文或简短答疑的实际目的核对，不要求固定模板或完整解题。只解释一个概念、回答一步也可以。'
-      : '按零基础读者检查能否独立读题、理解原理并逐问作答。reader 只用来辨认原问和答卷语言，不作证据。卷面违背明确的语言要求、缺决定性前提、漏答小问、把原题标为自拟、只有术语而没解释条件如何导出结论，均属实质缺项。指出具体哪一问、哪一步。只需填数字或选项时不要强求文字。',
+      : '按零基础读者检查能否独立读题、理解原理并逐问作答。reader 只用来辨认原问和答卷语言，不作证据。卷面违背明确的语言要求、缺决定性前提、漏答小问、把原题标为自拟、只有术语而没解释条件如何导出结论，均属实质缺项。单看讲解语言的“怎么想”，能否从已知条件走到卷面结果？简略复习也要查。若关键变形或理由只在外语答案里出现，中文只剩步骤名，指出具体哪一问、哪一步缺了什么。数字或选项可单独作为卷面答案。',
     '不要因简短、格式、措辞或解法不同判错。区分正文认可的结论与正在纠正的反面例子。对照题、变式和自拟示范按各自条件核对。',
     '有局部缺口仍核对其余小问。只有明确矛盾或可证实的实质缺项才判 conflict。找不到证据、题面残缺、关键内容截短或来源冲突无法消解时只能判 uncertain，说明受影响的小问，不断言原件缺页。原文未提及不等于否定，说明缺口不算漏答。证据充分且未发现上述硬伤才判 clear。',
     studyLanguageInstructions(study, true),

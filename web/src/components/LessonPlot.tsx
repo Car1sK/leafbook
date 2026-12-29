@@ -112,6 +112,15 @@ function markCaption({ label, x, y }: LessonPlotData['marks'][number]) {
   );
 }
 
+// Center the unlabeled direction. Preserve arrowheads on narrow figures
+// without stretching a small decorative offset into a full-height curve.
+function layoutOffset(values: number[], pixels: number, scale: number) {
+  const min = Math.min(...values), max = Math.max(...values);
+  const middle = (min + max) / 2;
+  const unit = Math.min(scale, pixels / Math.max(1, max - min));
+  return (v: number) => pixels / 2 + (v - middle) * unit;
+}
+
 function PlotFigure({ plot }: { plot: LessonPlotData }) {
   const [active, setActive] = useState<number | null>(null);
   const toggle = (i: number) => setActive(active === i ? null : i);
@@ -127,17 +136,26 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
 
   const { series, marks } = plot;
   const points = series.flatMap((line) => line.points);
-  const xAxis = axis([...points.map((p) => p[0]), ...marks.map((m) => m.x)], plot.schematic);
-  const yAxis = axis([...points.map((p) => p[1]), ...marks.map((m) => m.y)], plot.schematic);
+  const xValues = [...points.map(p => p[0]), ...marks.map(m => m.x)];
+  const yValues = [...points.map(p => p[1]), ...marks.map(m => m.y)];
+  const xAxis = axis(xValues, plot.schematic);
+  const yAxis = axis(yValues, plot.schematic);
   const left = Math.max(yAxis.labelWidth + 10, xAxis.labelWidth / 2 + 2);
   const paddingRight = Math.max(14, xAxis.labelWidth / 2 + 2);
   const width = Math.max(available, left + Math.max(110, xAxis.labelWidth + 8) + paddingRight);
-  const height = Math.max(208, Math.min(318, Math.round(width * 0.62)));
+  const singleAxis = !plot.xLabel || !plot.yLabel;
+  // A compact diagram needs at least eight badge columns to leave space
+  // for all six marks. In a narrower panel use the full-height grid.
+  const height = !plot.yLabel && width >= 200 ? 132 : Math.max(208, Math.min(318, Math.round(width * 0.62)));
   const right = width - paddingRight;
   const top = 14;
   const bottom = height - 28;
-  const x = (n: number) => left + xAxis.fraction(n) * (right - left);
-  const y = (n: number) => bottom - yAxis.fraction(n) * (bottom - top);
+  const offsetX = plot.xLabel ? (v: number) => xAxis.fraction(v) * (right - left)
+    : layoutOffset(xValues, right - left, (bottom - top) / 100);
+  const offsetY = plot.yLabel ? (v: number) => yAxis.fraction(v) * (bottom - top)
+    : layoutOffset(yValues, bottom - top, Math.min(3, (right - left) / 100));
+  const x = (n: number) => left + offsetX(n);
+  const y = (n: number) => bottom - offsetY(n);
   const axisX = x(xAxis.baseline),
     axisY = y(yAxis.baseline);
   const intervals = xAxis.ticks.length - 1;
@@ -160,12 +178,12 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
         </div>
       </figcaption>
       {plot.schematic && <div className="lesson-plot__note">{t('示意图 · 只看相对位置和变化方向', 'Schematic · Shows relative positions and trends only')}</div>}
-      <div className="lesson-plot__y">↑ {plot.yLabel}</div>
+      {plot.yLabel && <div className="lesson-plot__y">↑ {plot.yLabel}</div>}
       <svg
         ref={svg}
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={t(`${plot.title}，横轴为${plot.xLabel}，纵轴为${plot.yLabel}`, `${plot.title}, horizontal axis ${plot.xLabel}, vertical axis ${plot.yLabel}`)}
+        aria-label={singleAxis ? [plot.title, plot.xLabel || plot.yLabel].join(' · ') : t(`${plot.title}，横轴为${plot.xLabel}，纵轴为${plot.yLabel}`, `${plot.title}, horizontal axis ${plot.xLabel}, vertical axis ${plot.yLabel}`)}
       >
         <g className="lesson-plot__grid">
           {xAxis.ticks.map((t, i) => (
@@ -187,11 +205,11 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
             </g>
           ))}
         </g>
-        <g className="lesson-plot__axes">
+        {!singleAxis && <g className="lesson-plot__axes">
           <path d={`M${left} ${axisY} H${right + 10} m-5 -3 l5 3 -5 3`} />
           <path d={`M${axisX} ${bottom} V${top - 10} m-3 5 l3 -5 3 5`} />
-        </g>
-        {dots.map((dot, i) => (
+        </g>}
+        {!singleAxis && dots.map((dot, i) => (
           <path
             key={i}
             className="lesson-plot__projection"
@@ -211,7 +229,7 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
             >
               <path d={'M' + vertices} stroke="transparent" strokeWidth={18} fill="none" />
               <polyline points={vertices} fill="none" strokeWidth={active === i ? 3.5 : 2.5} />
-              {coords.map((p, j) => (
+              {!singleAxis && coords.map((p, j) => (
                 <circle key={j} cx={p.x} cy={p.y} r={active === i ? 3 : 2.3} />
               ))}
             </g>
@@ -234,7 +252,7 @@ function PlotFigure({ plot }: { plot: LessonPlotData }) {
           ))}
         </g>
       </svg>
-      <div className="lesson-plot__x">{plot.xLabel} →</div>
+      {plot.xLabel && <div className="lesson-plot__x">{plot.xLabel} →</div>}
       {marks.length > 0 && (
         <div className="lesson-plot__marks">
           {marks.map((m, i) => (

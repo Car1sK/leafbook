@@ -231,6 +231,19 @@ browserTest('三主题窄栏中的正负刻度和密集标记各自可辨，长�
   }
 });
 
+browserTest('窄栏中的单轴图能放下六个编号，不会因空位不足导致正文消失', fixture, async page => {
+  await page.evaluate(() => {
+    (window as any).show({
+      title:'状态变化', xLabel:'阶段', schematic:true,
+      series:[{name:'过程',points:[[0,0],[100,100]]}],
+      marks:[18,52,79].flatMap(x=>[76,27].map(y=>({label:'m',x,y}))),
+    }, 184);
+    document.querySelector('figure svg')!.setAttribute('style','width:154px');
+  });
+  await page.waitForFunction(() => document.querySelector<SVGSVGElement>('figure svg')?.viewBox.baseVal.width === 154);
+  expect(await page.locator('.lesson-plot__badge').count()).toBe(6);
+});
+
 browserTest('非零起点的小幅变化仍可辨，折线保留折返与垂直段', fixture, async (page) => {
   const points = [
     [2020, 305],
@@ -296,6 +309,19 @@ it('定性变化图只展示相对位置与方向，不能把示意图布局数�
   expect(html).not.toContain('(5, 5)');
   const invalid = render(fence(JSON.stringify({ ...plot, schematic: 'true' })));
   expect(invalid).not.toContain('<polyline');
+});
+
+it('旧版相线只有横轴，保留方向和标记，不增加虚假纵轴、投影或数据点', () => {
+  const phase = { title:'State transitions', schematic:true, xLabel:'State', yLabel:'',
+    series:[{name:'Line',points:[[2,45],[97,45]]},{name:'Increasing',points:[[10,45],[18,45],[15,48],[18,45],[15,42]]}],
+    marks:[{label:'Equilibrium',x:40,y:45},{label:'Initial',x:60,y:45}] };
+  const body=render(fence(JSON.stringify(phase)));
+  expect(body).toContain('<polyline');
+  expect(body).toContain('Equilibrium');
+  expect(body).not.toMatch(/格式有误|lesson-plot__y|lesson-plot__projection|纵轴为|<table/);
+  const vertical=render(fence(JSON.stringify({...phase,xLabel:undefined,yLabel:'State'})));
+  expect(vertical).toContain('lesson-plot__y');
+  expect(vertical).not.toMatch(/lesson-plot__x|横轴为/);
 });
 
 it('一条曲线与纵轴的交点不要求同时落在另一条曲线上', () => {

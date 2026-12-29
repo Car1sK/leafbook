@@ -1,5 +1,13 @@
 # 版本记录 · Changelog
 
+## 0.6.4 · 尚未发布 / Unreleased
+
+- 知识树的节点菜单点开后保持展开。可以放心移动鼠标，点外侧或按 Esc 收起。
+- 简略复习减少背景和重复演算，保留关键推导。外语答卷的关键步骤用本书的讲解语言解释。
+- 相线等单轴示意图可以直接显示，适用于已保存的图解。
+
+The knowledge tree keeps node actions open as you move the pointer. Click outside or press Esc to dismiss them. Brief exam reviews keep the essential steps in the teaching language, even when the written answer uses another language. Single-axis diagrams such as phase lines now display in existing lessons.
+
 ## 0.6.3 · 2026-12-29
 
 - 复习提纲区分整门课考纲、阶段复习资料和局部提示。讲义里的括号批注不再把整本书限定在一道题上。

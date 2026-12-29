@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom';
+import { useEscapeStack } from '../lib/useEscapeStack';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Handle,
@@ -5,6 +7,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useViewport,
   type Edge,
   type Node,
   type NodeProps,
@@ -71,9 +74,90 @@ type LeafFlowNode = Node<LeafNodeData, 'leaf'>;
 type ExpandFlowNode = Node<ExpandNodeData, 'expand'>;
 type StudyFlowNode = TrunkFlowNode | LeafFlowNode | ExpandFlowNode;
 
+function NodeActions({ label, size, children }: { label: string; size: number; children: React.ReactNode }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  return <>
+    <button type="button" className="tree-node-more nodrag nopan nokey" title=""
+      aria-label={label} aria-expanded={!!anchor}
+      onClick={event => {
+        event.stopPropagation();
+        setAnchor(anchor ? null : event.currentTarget);
+      }}>
+      <MoreHorizontal size={size} />
+    </button>
+    {anchor && createPortal(
+      <NodePopup anchor={anchor} label={label} close={setAnchor}>{children}</NodePopup>,
+      document.body,
+    )}
+  </>;
+}
+
+// Keep actions outside the transformed, clipped graph. Only an open popup
+// observes the viewport, so panning doesn't rerender every node.
+function NodePopup({ anchor, label, close, children }: {
+  anchor: HTMLButtonElement; label: string; close: (value: null) => void; children: React.ReactNode;
+}) {
+  const popup = useRef<HTMLDivElement>(null);
+  const { x, y, zoom } = useViewport();
+  useEscapeStack(true, () => {
+    close(null);
+    anchor.focus({ preventScroll: true });
+  }, 20);
+
+  useLayoutEffect(() => {
+    const panel = popup.current!;
+    const card = anchor.parentElement!;
+    const canvas = anchor.closest('.mindmap-canvas-wrap')!;
+    function place() {
+      const rect = card.getBoundingClientRect();
+      const button = anchor.getBoundingClientRect();
+      const bounds = canvas.getBoundingClientRect();
+      if (button.right <= bounds.left || button.left >= bounds.right ||
+          button.bottom <= bounds.top || button.top >= bounds.bottom) return close(null);
+      const below = window.innerHeight - rect.bottom - 12;
+      const above = rect.top - 12;
+      const up = panel.scrollHeight + 2 > below && above > below;
+      panel.style.maxHeight = Math.max(48, up ? above : below) + 'px';
+      panel.style.left = Math.max(8, Math.min(rect.right, window.innerWidth - 8) - panel.offsetWidth) + 'px';
+      panel.style.top = (up ? rect.top - panel.offsetHeight - 4 : rect.bottom + 4) + 'px';
+    }
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(canvas);
+    observer.observe(card);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('resize', place);
+      observer.disconnect();
+    };
+  }, [anchor, close, x, y, zoom]);
+
+  useLayoutEffect(() => {
+    const panel = popup.current!;
+    function outside(event: Event) {
+      const target = event.target as globalThis.Node;
+      if (!panel.contains(target) && !anchor.contains(target)) close(null);
+    }
+    panel.querySelector('button')?.focus({ preventScroll: true });
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+    };
+  }, [anchor, close]);
+
+  return <div ref={popup} role="group" aria-label={label} className="rf-node-menu nokey"
+    onClick={event => {
+      event.stopPropagation();
+      if ((event.target as Element).closest('button')) close(null);
+    }}>
+    {children}
+  </div>;
+}
+
 const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowNode>) {
   const language = useLanguage();
-  const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.node.title);
 
@@ -110,7 +194,6 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
       className={`tree-trunk-card${isActiveTrunk ? ' is-active' : ''}${!isOnActiveBranch ? ' is-inactive-branch' : ''}${isError ? ' is-interrupted' : ''}`}
       style={{ width, height }}
       data-wrap-title={wrapsTreeTitle(node.title) || undefined}
-      onMouseLeave={() => setMenuOpen(false)}
       title={language === 'en' && node.question && node.question !== node.title
         ? `${node.title}\n${node.question}`
         : node.question || node.title}
@@ -160,48 +243,33 @@ const TrunkNodeCard = memo(function TrunkNodeCard({ data }: NodeProps<TrunkFlowN
         {isError && <span className="tree-trunk-card__warn">{t('中断', 'Interrupted')}</span>}
       </div>
 
-      <button
-        type="button"
-        className="tree-node-more nodrag nopan"
-        aria-label={t('主干节点操作', 'Section actions')}
-        onClick={(e) => {
-          e.stopPropagation();
-          setMenuOpen((v) => !v);
-        }}
-      >
-        <MoreHorizontal size={12} />
-      </button>
-
-      {menuOpen && (
-        <div className="rf-node-menu nodrag nopan" onClick={(e) => e.stopPropagation()}>
-          <button type="button" onClick={() => { setMenuOpen(false); data.onForkFromTrunk(node.id); }}>
-            <GitBranch size={12} /> {t('从此分叉', 'Branch here')}
+      <NodeActions label={t('主干节点操作', 'Section actions')} size={12}>
+        <button type="button" onClick={() => data.onForkFromTrunk(node.id)}>
+          <GitBranch size={12} /> {t('从此分叉', 'Branch here')}
+        </button>
+        <button type="button" onClick={() => setEditing(true)}>
+          <Pencil size={12} /> {t('重命名', 'Rename')}
+        </button>
+        <button type="button" onClick={() => data.onRegenerate(node.id)}>
+          <RotateCcw size={12} /> {t('重新生成', 'Regenerate')}
+        </button>
+        {data.canDemoteToLeaf && data.onDemoteTrunk && (
+          <button type="button" onClick={() => data.onDemoteTrunk!(node.id)}>
+            <ArrowDownLeft size={12} /> {t('转为旁支', 'Convert to side question')}
           </button>
-          <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}>
-            <Pencil size={12} /> {t('重命名', 'Rename')}
+        )}
+        {!isRoot && (
+          <button type="button" className="is-danger" onClick={() => data.onDelete(node.id)}>
+            <Trash2 size={12} /> {t('删除此节及全部下级', 'Delete section and branches')}
           </button>
-          <button type="button" onClick={() => { setMenuOpen(false); data.onRegenerate(node.id); }}>
-            <RotateCcw size={12} /> {t('重新生成', 'Regenerate')}
-          </button>
-          {data.canDemoteToLeaf && data.onDemoteTrunk && (
-            <button type="button" onClick={() => { setMenuOpen(false); data.onDemoteTrunk!(node.id); }}>
-              <ArrowDownLeft size={12} /> {t('转为旁支', 'Convert to side question')}
-            </button>
-          )}
-          {!isRoot && (
-            <button type="button" className="is-danger" onClick={() => { setMenuOpen(false); data.onDelete(node.id); }}>
-              <Trash2 size={12} /> {t('删除此节及全部下级', 'Delete section and branches')}
-            </button>
-          )}
-        </div>
-      )}
+        )}
+      </NodeActions>
     </div>
   );
 });
 
 const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode>) {
   useLanguage();
-  const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(data.node.title);
 
@@ -227,7 +295,6 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
       className={`tree-leaf-pill${isSelectedLeaf ? ' is-selected' : ''}${isOnLeafPath ? ' is-on-path' : ''}${isMastered ? ' is-mastered' : ''}${isDivergent ? ' is-divergent' : ''}${isError ? ' is-interrupted' : ''}`}
       style={{ width, height }}
       data-wrap-title={wrapsTreeTitle(node.title) || undefined}
-      onMouseLeave={() => setMenuOpen(false)}
       title={
         node.anchor?.quote
           ? t(
@@ -267,49 +334,34 @@ const LeafNodeCard = memo(function LeafNodeCard({ data }: NodeProps<LeafFlowNode
 
       {isStreaming && <span className="tree-live-dot" title={t('生成中', 'Generating…')} />}
 
-      <button
-        type="button"
-        className="tree-node-more nodrag nopan"
-        aria-label={t('叶节点操作', 'Side question actions')}
-        onClick={(e) => {
-          e.stopPropagation();
-          setMenuOpen((v) => !v);
-        }}
-      >
-        <MoreHorizontal size={11} />
-      </button>
-
-      {menuOpen && (
-        <div className="rf-node-menu nodrag nopan" onClick={(e) => e.stopPropagation()}>
-          {data.onPromoteLeaf && (
-            <button type="button" onClick={() => { setMenuOpen(false); data.onPromoteLeaf!(node.id); }}>
-              <ArrowUpRight size={12} /> {t('收入主线', 'Add to main path')}
-            </button>
-          )}
-          {data.onMoveLeaf && (
-            <button type="button" onClick={() => { setMenuOpen(false); data.onMoveLeaf!(node.id); }}>
-              <FolderInput size={12} /> {t('移动到…', 'Move to…')}
-            </button>
-          )}
-          {data.onToggleLeafStyle && (
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                data.onToggleLeafStyle!(node.id, isDivergent ? 'child' : 'divergent');
-              }}
-            >
-              <Compass size={12} /> {isDivergent ? t('切回紧扣本节', 'Focus on section') : t('切为开放联想', 'Explore beyond')}
-            </button>
-          )}
-          <button type="button" onClick={() => { setMenuOpen(false); setEditing(true); }}>
-            <Pencil size={12} /> {t('重命名', 'Rename')}
+      <NodeActions label={t('叶节点操作', 'Side question actions')} size={11}>
+        {data.onPromoteLeaf && (
+          <button type="button" onClick={() => data.onPromoteLeaf!(node.id)}>
+            <ArrowUpRight size={12} /> {t('收入主线', 'Add to main path')}
           </button>
-          <button type="button" className="is-danger" onClick={() => { setMenuOpen(false); data.onDelete(node.id); }}>
-            <Trash2 size={12} /> {t('删除此叶及全部下级', 'Delete question and branches')}
+        )}
+        {data.onMoveLeaf && (
+          <button type="button" onClick={() => data.onMoveLeaf!(node.id)}>
+            <FolderInput size={12} /> {t('移动到…', 'Move to…')}
           </button>
-        </div>
-      )}
+        )}
+        {data.onToggleLeafStyle && (
+          <button
+            type="button"
+            onClick={() => {
+              data.onToggleLeafStyle!(node.id, isDivergent ? 'child' : 'divergent');
+            }}
+          >
+            <Compass size={12} /> {isDivergent ? t('切回紧扣本节', 'Focus on section') : t('切为开放联想', 'Explore beyond')}
+          </button>
+        )}
+        <button type="button" onClick={() => setEditing(true)}>
+          <Pencil size={12} /> {t('重命名', 'Rename')}
+        </button>
+        <button type="button" className="is-danger" onClick={() => data.onDelete(node.id)}>
+          <Trash2 size={12} /> {t('删除此叶及全部下级', 'Delete question and branches')}
+        </button>
+      </NodeActions>
     </div>
   );
 });

@@ -19,6 +19,13 @@ function point(value: unknown): value is [number, number] {
   return Array.isArray(value) && value.length === 2 && value.every(coordinate);
 }
 
+// A one-dimensional schematic still uses two layout coordinates, but only
+// one has a meaning to the reader. Missing labels never excuse bad data.
+function axisLabel(value: unknown, schematic: boolean): string | undefined {
+  if (schematic && (value === undefined || (typeof value === 'string' && value.length <= 160 && /^ *$/.test(value)))) return '';
+  return label(value) || undefined;
+}
+
 export function parseLessonPlot(raw: string): LessonPlotData | null {
   let data;
   try {
@@ -27,9 +34,9 @@ export function parseLessonPlot(raw: string): LessonPlotData | null {
     return null;
   }
   const title = label(data?.title);
-  const xLabel = label(data?.xLabel);
-  const yLabel = label(data?.yLabel);
-  if (!title || !xLabel || !yLabel) return null;
+  const xLabel = axisLabel(data?.xLabel, data?.schematic === true);
+  const yLabel = axisLabel(data?.yLabel, data?.schematic === true);
+  if (!title || xLabel === undefined || yLabel === undefined || (!xLabel && !yLabel)) return null;
   if (!Array.isArray(data.series) || data.series.length < 1 || data.series.length > 4) return null;
   const { marks = [] } = data;
   if (!Array.isArray(marks) || marks.length > 6) return null;
@@ -59,7 +66,7 @@ export function parseLessonPlot(raw: string): LessonPlotData | null {
 /** Only test a claim made by the label. A point of interest need not be a crossing.
  * Work in normalized plot coordinates, allowing for rounded display values. */
 export function intersectionError(plot: LessonPlotData): string | undefined {
-  if (plot.series.length < 2) return;
+  if (plot.series.length < 2 || !plot.xLabel || !plot.yLabel) return;
   const points = plot.series.flatMap((line) => line.points);
   function range(index: 0 | 1) {
     const values = points.map((p) => p[index]);

@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { exportLessonPlots, inspectDiagrams } from '../src/ai/lesson-diagrams.js';
 import { parseLessonPlot } from '../src/shared/lesson-plot.js';
 
 const line = {
@@ -62,6 +63,20 @@ it('缺少标题、坐标轴、线名、标记名或结构有误时拒绝整张�
     { marks: [{ ...mark, label: ' ' }] },
   ])
     expect(parse({ ...plot, ...extra })).toBeNull();
+});
+
+it('单轴仅限示意图，不把非法标签或超范围坐标当作空轴', () => {
+  const single = {...plot,schematic:true,yLabel:''};
+  expect(parse(single)?.yLabel).toBe('');
+  const text = ['~~~plot', JSON.stringify({...single,marks:[{label:'状态甲',x:18,y:43}]}), '~~~'].join('\n');
+  expect(inspectDiagrams(text).issues).toEqual([]);
+  const md=exportLessonPlots(text);
+  expect(md).toContain('状态甲');
+  expect(md).not.toMatch(/纵轴|18, 43|~~~plot/);
+  expect(parse({...single,xLabel:'  '})).toBeNull();
+  expect(parse({...single,schematic:false})).toBeNull();
+  for (const yLabel of [false,5,'a'.repeat(161),'a\n']) expect(parse({...single,yLabel})).toBeNull();
+  expect(parse({...single,marks:[{...mark,x:101}]})).toBeNull();
 });
 
 it('坐标只接受成对的有限数值，不转换字符串、不计算表达式', () => {

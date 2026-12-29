@@ -139,7 +139,7 @@ it('混合树中每条连线都有可见父子节点，每片叶在所属主线�
   ));
 });
 
-browserTest('分栏自动展示新层级，点击可定位，拖动后继续追问保留视野，适配恢复全树', `
+const treeFixture = `
   import { useState } from 'react';
   import { createRoot } from 'react-dom/client';
   import '@xyflow/react/dist/style.css';
@@ -164,12 +164,52 @@ browserTest('分栏自动展示新层级，点击可定位，拖动后继续追�
       <div style={{ width: 400, height: 520 }}>
         <MindMapPane chapter={chapter} activeTrunkId="root" activeLeafId={selected === 'root' ? undefined : selected}
           visibleTrunkIds={new Set(['root', 'next'])} streamingNodeIds={new Set()} theme="folio"
-          onSelectLeaf={select} onSelectTrunk={select} />
+          onSelectLeaf={select} onSelectTrunk={select}
+          onMoveNode={id=>select('move-'+id)} onPromoteLeaf={()=>{}} onToggleLeafStyle={()=>{}} onRenameNode={()=>{}} />
       </div>
     </>;
   }
   createRoot(document.getElementById('root')).render(<Demo />);
-`, async page => {
+`;
+
+browserTest('主干和旁支的操作菜单跨过空隙仍然可用，点外侧、再点按钮或 Esc 才收起', treeFixture, async page => {
+  const more = (id:string)=>page.locator('[data-id="'+id+'"] .tree-node-more');
+  const menu = page.locator('.rf-node-menu');
+  const action = more('a');
+  await page.locator('.react-flow__edge-path').first().waitFor();
+  await action.click();
+  await menu.waitFor();
+  const box = await action.boundingBox();
+  const card = await page.locator('[data-id="a"] .tree-leaf-pill').boundingBox();
+  await page.mouse.move(box.x + box.width/2, card.y + card.height + 1, {steps:6});
+  await page.waitForTimeout(320);
+  expect(await menu.isVisible()).toBe(true);
+  const move = menu.getByRole('button',{name:'移动到…'});
+  const dest = await move.boundingBox();
+  await page.mouse.move(dest.x + 8,dest.y + 10, {steps:10});
+  await page.mouse.click(dest.x + 8,dest.y + 10);
+  expect(await page.locator('output').innerText()).toBe('move-a');
+  expect(await menu.count()).toBe(0);
+  await more('root').click();
+  await page.mouse.move(12,12);
+  expect(await menu.isVisible()).toBe(true);
+  await page.keyboard.press('Escape');
+  expect(await menu.count()).toBe(0);
+  expect(await more('root').evaluate((el:HTMLElement)=>el===document.activeElement)).toBe(true);
+  await page.keyboard.press('Enter');
+  await menu.waitFor();
+  await more('root').click();
+  expect(await menu.count()).toBe(0);
+  await action.click();
+  await page.locator('output').click();
+  expect(await menu.count()).toBe(0);
+  await action.click();
+  await menu.getByRole('button',{name:'重命名'}).click();
+  await page.getByRole('textbox',{name:'重命名此概念叶'}).waitFor();
+  expect(await menu.count()).toBe(0);
+});
+
+browserTest('分栏自动展示新层级，点击可定位，拖动后继续追问保留视野，适配恢复全树', treeFixture, async page => {
   const pane = page.locator('.mindmap-canvas-wrap');
   const node = (id: string) => pane.locator(`[data-id="${id}"]`);
   const transform = () => pane.locator('.react-flow__viewport').evaluate((el: HTMLElement) => el.style.transform);
