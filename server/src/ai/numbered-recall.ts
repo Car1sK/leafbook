@@ -1,8 +1,9 @@
-import { answerBook, answerFile, exerciseWord, ordinalDigits } from './exercise-markers.js';
+import { answerBook, answerFile, answerHeading, answerNumber, exerciseWord, ordinalDigits, printedLabel as label } from './exercise-markers.js';
 import { languageOf, studyText, type StudyLanguages } from '../shared/language.js';
-import type { BookSource, Chapter, ChapterOutline, ChapterOutlinePart } from '../types.js';
-import { renderExcerpts, type ExternalSourceChunkHit, type GroundedSourceContext } from './source-context.js';
-import { isSolutionBook, materialRole, readerSelection } from './review-materials.js';
+import type { BookSource, Chapter, ChapterOutline, ChapterOutlinePart, NodeCitation } from '../types.js';
+import { excerptCost, renderExcerpts, type ExternalSourceChunkHit, type GroundedSourceContext } from './source-context.js';
+import { linkedExercise, type Neighbor } from './exercise-context.js';
+import { isSolutionBook, materialRole, readerReferenceText, readerSelection } from './review-materials.js';
 
 export interface ChunkRow {
   chunkIndex: number;
@@ -12,11 +13,11 @@ export interface ChunkRow {
   text: string;
 }
 export interface ChunkReader {
-  scan: (sourceId: string) => Iterable<ChunkRow>;
+  scan: (sourceId: string, pages?: Set<number>) => Iterable<ChunkRow>;
   range: (sourceId: string, first: number, last: number) => Iterable<ChunkRow>;
 }
 
-type Selection = { kind: 'problem' | 'page'; numbers: number[] };
+type Selection = { kind: 'problem' | 'page'; numbers: number[]; pages?: number[] };
 type Hit = ExternalSourceChunkHit & { sourceIndex: number };
 
 const series = String.raw`\d{1,5}(?:(?:\s*(?:至|到|和|及|、|,|&|[-~—–−]|to\b|and\b)\s*(?:(?:第|Q|p\.?)\s*)?)\d{1,5}){0,99}`;
@@ -48,7 +49,8 @@ function expand(value: string) {
 // A count ("样卷26题") is not a request for problem 26. Never interpret
 // chapter numbers, the S in S12, or a parenthesized subquestion as an anchor.
 export function explicitSelection(raw: string): Selection | undefined {
-  const text = ordinalDigits(raw).normalize('NFKC').replace(/\s+/g, ' ');
+  const text = ordinalDigits(raw).normalize('NFKC').replace(/\s+/g, ' ')
+    .replace(/(\d)\s*(页|张)(?=\s*(?:至|到|[-~—–−])\s*第?\s*\d+\s*\2)/g, '$1');
   const problems = new Set<number>(),
     pages = new Set<number>();
   const omitted = new Set<number>(),
@@ -58,7 +60,7 @@ export function explicitSelection(raw: string): Selection | undefined {
     const start = m.index ?? 0;
     const negative =
       (negativeEnd >= 0 && /^(?:\s*(?:和|及|、|and)\s*)$/i.test(text.slice(negativeEnd, start))) ||
-      /(?:不看|不讲|不考|除去|去掉|排除|略过|跳过|忽略|不含|不包括|不需要|except|exclude|skip|omit)\s*$/i.test(
+      /(?:不(?:要|用)?(?:看|讲|读|查|考)|别(?:看|讲|读|查)|除去|去掉|排除|略过|跳过|忽略|不含|不包括|不需要|except|exclude|skip|omit)\s*$/i.test(
         text.slice(Math.max(0, start - 14), start + Number(m[0].startsWith(' '))),
       ) ||
       /^\s*(?:不考|不用讲|不看|不讲|排除|跳过|除外)/.test(text.slice(start + m[0].length));
@@ -79,7 +81,7 @@ export function explicitSelection(raw: string): Selection | undefined {
   }
   for (const n of omitted) problems.delete(n);
   for (const n of omittedPages) pages.delete(n);
-  if (problems.size) return { kind: 'problem', numbers: [...problems] };
+  if (problems.size) return { kind: 'problem', numbers: [...problems], ...(pages.size ? {pages:[...pages]} : {}) };
   if (pages.size) return { kind: 'page', numbers: [...pages] };
 }
 
@@ -117,12 +119,6 @@ export function coverProblems(outline: ChapterOutline, verified: number[] | unde
   }
 }
 
-const label = new RegExp(
-  '^[\\t ]*(?:#{1,6}[ \\t]*)?(?:' +
-    exerciseWord +
-    '[\\t ]*[.#№]?[ \\t]*0*(\\d{1,5})(?![a-z0-9]|\\.\\d)|(?:第[ \\t]*0*(\\d{1,5})[ \\t]*题|(?:例题?|题目|习题)[ \\t]*0*(\\d{1,5})(?!\\d)))',
-  'gim',
-);
 export function printedProblemNumbers(text: string) {
   return [...ordinalDigits(text).matchAll(label)].map((m) => Number(m[1] ?? m[2] ?? m[3]));
 }
@@ -139,12 +135,15 @@ interface Anchor {
 
 // Scan the stored text in document order, recording offsets only. Unlike
 // a search for "6", this does not depend on token length or BM25 ranking.
-function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], reader: ChunkReader) {
+function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], reader: ChunkReader, questionsOnly = false) {
   const found: Anchor[] = [];
   const runningHeaders = new Set<string>();
   let active: Anchor | undefined;
   let solution = isSolutionBook('', doc.title);
-  for (const row of reader.scan(doc.id)) {
+  // Only a question-only request needs earlier pages to detect an answer
+  // appendix. A direct page address should not load a whole textbook.
+  const pages = mode === 'page' && !questionsOnly ? wanted : undefined;
+  for (const row of reader.scan(doc.id,pages)) {
     const division = answerBook.exec(row.text);
     if (mode === 'page') {
       if (division && !row.text.slice(0, division.index).trim()) solution = true;
@@ -169,6 +168,16 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
     if (division && (!markers.length || division.index < markers[0]!.index)) {
       solution = true;
       active = undefined;
+    }
+    // A worked answer can start on a fresh page without repeating the
+    // question heading. Keep it separate so a paper-only request can drop it.
+    const answerTo = answerNumber(row.text);
+    if (!division && !markers.length && (answerTo || answerHeading.exec(row.text)?.index === 0)) {
+      const n = answerTo ?? (active && (!active.page || !row.pageNum || row.pageNum <= active.page + 1) ? active.n : undefined);
+      active = n && wanted.has(n) ? {n, first:row.chunkIndex, last:row.chunkIndex, start:0,
+        page:row.pageNum, solution:true, lead:''} : undefined;
+      if (active) found.push(active);
+      continue;
     }
     if (active && row.pageNum && active.page && row.pageNum > active.page + 3) active = undefined;
     if (
@@ -376,6 +385,51 @@ export function exerciseSections(sources: BookSource[], chapter: Chapter, reader
     return {createdAt:new Date().toISOString(),parts};
 }
 
+interface PageContext {
+  pagesOnly?: boolean;
+  selectedText?: string;
+  previous?: NodeCitation[];
+  refs?: string[];
+  restricted?: boolean;
+  neighbor?: Neighbor;
+  excluded?: string[];
+}
+
+// A reader can point at a page label. Prose around a selection, including
+// commands or extra citations in generated text, must not select documents.
+function selectedPage(sources: BookSource[], context: PageContext) {
+  if (!context.selectedText) return;
+  const match = /^\[?S([1-9]\d*)\s*(?:[:·•,]|的)?\s*(?:p(?:age)?\.?\s*(\d{1,5})|第?\s*(\d{1,5})\s*[页张])\]?$/i
+    .exec(readerReferenceText(context.selectedText.trim()));
+  if (!match) return;
+  const doc = sources[Number(match[1]) - 1];
+  const page = Number(match[2] ?? match[3]);
+  if (!doc || !page || doc.kind === 'local-file') return;
+  if ((context.restricted || context.refs?.length) && !context.refs?.includes(doc.id)) return;
+  return { doc, page };
+}
+
+function citedPage(sources: BookSource[], context: PageContext, direction: number) {
+  const pages = context.previous?.filter(c => c.pageNum);
+  if (!pages?.length || !pages.every(c => c.sourceId === pages[0]!.sourceId)) return;
+  const doc = sources.find(s => s.id === pages[0]!.sourceId);
+  if (!doc || doc.kind === 'local-file' || (context.restricted && !context.refs?.includes(doc.id)) ||
+      pages.some(c => c.sourceHash && c.sourceHash !== doc.meta?.contentHash)) return;
+  const numbers = new Set(pages.map(c => c.pageNum!));
+  const first = Math.min(...numbers), last = Math.max(...numbers);
+  if (last - first + 1 !== numbers.size || (!direction && first !== last)) return;
+  return {doc, page: direction > 0 ? last : first};
+}
+
+const nextPage = /(?:下|后)一?页(?!面|码)|\b(?:next|following) page\b/i;
+const previousPage = /(?:上|(?<!当)前)一?页(?!面|码)|\b(?:previous|preceding|prior) page\b/i;
+const thisPage = /这(?:一?页|道题|题|个(?:答案|解答|小问))|当前页|该页|本页|\b(?:this|current) (?:page|question|problem|answer)\b/i;
+const joint = /和|及|与|、|还有|对比|对照|\b(?:and|relate[d]? to|compare|alongside)\b/i;
+
+export function canLinkPages(question: string) {
+  return !/(?:只|仅)(?:看|读|用|讲|查|对照|引用|参考|限|使用)|(?:不要|不用|不|别)\s*(?:看|查|读|用|讲|参考|第?\s*\d)|跳过|忽略|排除|除外|\b(?:only|solely|exclusively|skip|exclude|ignore|without)\b/i.test(question);
+}
+
 // With multiple sources the requested pairs must not become a cross product.
 export function explicitDocumentRequest(
   sources: BookSource[],
@@ -385,19 +439,32 @@ export function explicitDocumentRequest(
   chapter?: Chapter,
   questionsOnly = false,
   study?: StudyLanguages,
+  context: PageContext = {},
 ): GroundedSourceContext | undefined {
-  const text = question.normalize('NFKC');
-  const { requested: named } = readerSelection(sources, text);
-  const mentions = [...text.matchAll(/(?<![a-z0-9])S([1-9]\d*)(?![a-z0-9])/gi)].filter(
-    (m) => named.has(Number(m[1])) && sources[Number(m[1]) - 1],
-  );
+  const {text, requested: named, omitted, only, mentions} = readerSelection(sources, question);
   const remaining = /剩余|其余|余下|未讲|还没讲|没讲过|剩下|\b(?:remaining|uncovered|not (?:yet )?covered|rest of)\b/i.test(text);
   const compare = /结合|对比|对照|比较|配对|对应|参考答案|解答|\b(?:compare|contrast|corresponding|answer key)\b/i.test(text);
-  const bySource = mentions.flatMap((m, i) => {
-    const doc = sources[Number(m[1]) - 1]!;
-    if (doc.kind === 'local-file') return [];
-    const part = text.slice(m.index + m[0].length, mentions[i + 1]?.index);
+  const bySource: {doc:BookSource; selection:Selection}[] = [];
+  const pages = (doc: BookSource, numbers: number[]) => {
+    const existing = bySource.find(r => r.doc === doc && r.selection.kind === 'page');
+    if (existing) existing.selection.numbers = [...new Set([...existing.selection.numbers,...numbers])];
+    else bySource.push({doc, selection:{kind:'page', numbers:[...new Set(numbers)]}});
+  };
+  const skipped = new Map<BookSource,Set<number>>();
+  // Split at every mention *before* applying exclusions. Otherwise the
+  // excluded file's page numbers get attributed to the previous file.
+  for (const [i,m] of mentions.entries()) {
+    const doc = sources[m.n - 1];
+    if (!doc || doc.kind === 'local-file') {
+      if (!m.excluding) return;
+      continue;
+    }
+    const part = text.slice(m.end, mentions[i + 1]?.start);
     let selection = explicitSelection(part);
+    if (m.excluding) {
+      if (selection?.kind === 'page') skipped.set(doc,new Set([...(skipped.get(doc) ?? []),...selection.numbers]));
+      continue;
+    }
     if (!selection && remaining && chapter) {
       const seen = new Set(
         Object.values(chapter.nodes)
@@ -413,13 +480,54 @@ export function explicitDocumentRequest(
         if (row.pageNum && !seen.has(row.pageNum)) available.add(row.pageNum);
       selection = { kind: 'page', numbers: [...available] };
     }
-    return selection ? [{ doc, selection }] : [];
-  });
-  if (!bySource.length || bySource.length !== mentions.length || (compare && bySource.length < 2)) return;
+    if (!selection) return;
+    if (selection.kind === 'page') pages(doc, selection.numbers);
+    else bySource.push({doc,selection});
+  }
+  const next = nextPage.test(text), prev = previousPage.test(text);
+  const current = thisPage.test(text);
+  const focus = selectedPage(sources, context);
+  const absolute = !named.size && !omitted.size ? explicitSelection(text) : undefined;
+  if (absolute?.kind === 'page' && !current && !next && !prev && !remaining) {
+    const from = focus ?? citedPage(sources, context, 0);
+    if (from) pages(from.doc, absolute.numbers);
+  }
+  if (!omitted.size && !remaining && (next || prev || current || focus && /这个|\b(?:this|it)\b/i.test(text))) {
+    const target = focus ?? citedPage(sources, context, Number(next) - Number(prev));
+    const direct = bySource.length === 1 && bySource[0]!.selection.kind === 'page' ? bySource[0] : undefined;
+    // "p12 and the next page" includes both. "It's on the next page,
+    // s2p12" already gives an absolute destination.
+    if (direct && (prev || next) && joint.test(text)) {
+      const ns = direct.selection.numbers;
+      pages(direct.doc,[...(prev?[Math.min(...ns)-1]:[]),...(next?[Math.max(...ns)+1]:[])]);
+    } else if (target && !named.size) {
+      if (absolute?.kind !== 'problem' && (!absolute || joint.test(text))) {
+        const ns = [...(absolute?.numbers ?? [])];
+        if (current || (!prev && !next)) ns.push(target.page);
+        if (prev) ns.push(target.page-1);
+        if (next) ns.push(target.page+1);
+        pages(target.doc,ns);
+      }
+    } else if (target && current && joint.test(text) && !only && !prev && !next) {
+      pages(target.doc,[target.page]);
+    } else if (!target && !named.size && (next || prev) && !absolute) {
+      const note = studyText(study, '无法确定从哪一页继续，请读者指定资料编号和页码。不要用其他页面代替。',
+        'The starting page is unclear. Ask for the source ID and page number. Do not substitute another page.');
+      return {citations:[],promptText:note,locationNotes:[note],usedFts:false};
+    }
+  }
+  for (const {doc,selection} of bySource) {
+    const blocked = skipped.get(doc);
+    if (blocked && selection.kind === 'page') selection.numbers = selection.numbers.filter(n=>!blocked.has(n));
+    else if (omitted.has(sources.indexOf(doc)+1)) return;
+  }
+  if (!bySource.length || (context.pagesOnly && (remaining || bySource.some(b => b.selection.kind !== 'page'))) ||
+      (compare && bySource.length < 2 && bySource[0]!.selection.kind !== 'page' && !bySource[0]!.selection.pages)) return;
   const room = Math.floor((budget - 2 * bySource.length) / bySource.length);
   if (room < 180) return;
+  const allowRelated = !only && !remaining && !omitted.size && bySource.length === 1 && canLinkPages(text);
   const contexts = bySource.map(({ doc, selection }) =>
-    numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly, study),
+    numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly, study, allowRelated ? context : undefined),
   );
   const texts = contexts.map(
     (c, i) =>
@@ -446,12 +554,20 @@ export function numberedRecall(
   reader: ChunkReader,
   questionsOnly = false,
   study?: StudyLanguages,
+  context?: PageContext,
 ): GroundedSourceContext | undefined {
   const allowed = ids && new Set(ids);
   const wanted = new Set(selection.numbers);
   const docs = sources.flatMap((s, i) => {
     if ((allowed && !allowed.has(s.id)) || s.kind === 'local-file') return [];
-    const anchors = locate(s, wanted, selection.kind, reader).filter((a) => !questionsOnly || !a.solution);
+    let anchors = locate(s, wanted, selection.kind, reader, questionsOnly).filter((a) => !questionsOnly || !a.solution);
+    // Numbers can restart in each unit. A page plus an exercise number
+    // selects their intersection; don't import every identically numbered item.
+    if (selection.pages) anchors = anchors.flatMap(a =>
+      [...reader.range(s.id, a.first, a.last)].filter(r => r.pageNum && selection.pages!.includes(r.pageNum)).map(r => ({
+        ...a, first:r.chunkIndex, last:r.chunkIndex, page:r.pageNum,
+        start:r.chunkIndex === a.first ? a.start : 0, end:r.chunkIndex === a.last ? a.end : undefined,
+      })));
     return anchors.length ? [{ s, i: i + 1, anchors }] : [];
   });
   if (!docs.length) return;
@@ -496,7 +612,7 @@ export function numberedRecall(
   let count = 0;
   for (const n of matched) {
     const entries = groups.get(n)!;
-    entries.sort((a, b) => Number(a.anchor.solution) - Number(b.anchor.solution));
+    if (docs.length > 1) entries.sort((a,b) => Number(a.anchor.solution) - Number(b.anchor.solution));
     const hits = entries.flatMap((e) => readSpan(reader, e.src, e.index, e.anchor));
     const cost = hits.reduce(
       (size, h) => size + h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + 44,
@@ -513,8 +629,37 @@ export function numberedRecall(
     '\n上方是定位目录，只有下方带引用标签的段落是实际原文。本节只讲下方已取齐的' + kind + '，其余按原编号安排在后续小节中逐项回读。',
     '\nThe list above is an index. Only tagged excerpts below are evidence. Cover only complete items here and retrieve the rest by number in later sections.',
   ) : '';
-  const context = renderExcerpts(sources, selected, budget, false, header + notice);
-  if (missing.length) context.locationNotes = [note[1]!];
-  if (selection.kind === 'problem') context.problemNumbers = matched;
-  return context;
+  if ((selection.kind === 'page' || selection.pages) && !questionsOnly && !partial && !missing.length &&
+      docs.length === 1 && context?.neighbor && selected.length) {
+    // Reserve all requested pages before adding anything. Read the statement
+    // first, then complete continuation pages in document order.
+    let available = budget - header.length - selected.reduce((n,h)=>n+excerptCost(h),0);
+    const seen = new Set(selected.map(h => h.chunkIndex));
+    const checked = new Set<number>();
+    const index = docs[0]!.i;
+    const additions = new Map<number, Hit[]>();
+    for (const seed of selected) {
+      if (available <= 0) break;
+      if (checked.has(seed.chunkIndex)) continue;
+      for (const {hit} of linkedExercise(seed, context.neighbor, context.excluded)) {
+        checked.add(hit.chunkIndex);
+        if (seen.has(hit.chunkIndex)) continue;
+        seen.add(hit.chunkIndex);
+        const page = additions.get(hit.pageNum!) ?? [];
+        page.push({...hit, sourceIndex:index});
+        additions.set(hit.pageNum!, page);
+      }
+    }
+    for (const page of additions.values()) {
+      const price = page.reduce((n,h)=>n+excerptCost(h),0);
+      if (price > available) break;
+      selected.push(...page);
+      available -= price;
+    }
+    selected.sort((a,b)=>a.chunkIndex-b.chunkIndex);
+  }
+  const result = renderExcerpts(sources, selected, budget, false, header + notice);
+  if (missing.length) result.locationNotes = [note[1]!];
+  if (selection.kind === 'problem') result.problemNumbers = matched;
+  return result;
 }

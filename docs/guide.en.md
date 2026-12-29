@@ -2,7 +2,7 @@
 
 [English home](../README.en.md) · [Run from source](#run-from-source) · [中文指南](guide.md)
 
-LeafBook 0.6.4 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
+LeafBook 0.6.5 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
 
 ## Choose your languages
 
@@ -77,6 +77,8 @@ For a question-by-question walkthrough, LeafBook first looks for printed questio
 
 In Exam review, you can name an uploaded paper or select a sentence that names it and ask “Explain this”. LeafBook prioritizes an unambiguous match for that turn. Unless you or the chapter have restricted the sources, it can also look for matching passages in later uploads to this book. The original outline stays intact. If multiple files share a name, specify a source ID.
 
+If a solution spans several pages, ask “Explain the worked solution on S3p8”. LeafBook prioritizes that page and checks nearby pages in the same document for matching question numbers, continuation headings and answer labels. You can also select “S3 page 8” and ask “How does this page relate to page 7?” When the preceding citation is clear, try “Continue on the next page”. To limit the search, say “Only use S3 page 8”.
+
 ### Try one handout
 
 1. On the bookshelf, choose **Exam review**, enter a course title and use **Upload exam materials** to select a PDF. Try the [public practice sheet](../examples/bounds/practice.pdf) first if you want to avoid sharing personal material.
@@ -123,7 +125,7 @@ The published installers include a multilingual search model. For a source build
 
 ## Optional ChatGPT sign-in
 
-On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.4 uses component 0.3.4. Skip installation if sign-in already works.
+On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.5 uses component 0.3.4. Skip installation if sign-in already works.
 
 1. Choose **ChatGPT sign-in**, then **Download component** to open the [component repository](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
 2. Open `sign-in-chatgpt-leafbook-0.3.4.sb-login` and select **Download raw file**. Do not save the web page.

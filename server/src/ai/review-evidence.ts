@@ -14,6 +14,7 @@ import {
 } from './review-materials.js';
 import { caseSpan } from './review-spans.js';
 import { figureContext } from './figure-context.js';
+import { linkedExercise } from './exercise-context.js';
 import { exerciseHeading, exerciseWord, ordinalDigits } from './exercise-markers.js';
 
 export type ReviewIndex = {
@@ -119,6 +120,7 @@ export async function selectReviewEvidence(
   budget: number,
   refs: string[] | undefined,
   index: ReviewIndex,
+  questionsOnly = false,
 ) {
   const positions = new Map(sources.map((s, i) => [s.id, i + 1]));
   const scope = new Set(guide.scopeSourceIds);
@@ -386,6 +388,7 @@ export async function selectReviewEvidence(
       examples: [] as string[],
       support: [] as string[],
       answers: [] as string[],
+      linkedQuestions: [] as string[],
       contrasts: [] as string[],
       primary: false,
       ...(skipped ? { unreadable: 'S' + positions.get(skipped.sourceId) + ' 第 ' + skipped.pageNum + ' 页' } : {}),
@@ -396,6 +399,8 @@ export async function selectReviewEvidence(
   const selected: Array<Hit & { sourceIndex: number }> = [];
   const included = new Set<string>();
   const picked: typeof all = [];
+  const excluded = guide.excluded.map(normalized);
+  const expanded = new Set<Hit>();
   // When a planned task has no candidates, leave room for its one
   // targeted lookup before spending the full budget on related passages.
   const missing = methods.some((method,i) =>
@@ -415,6 +420,7 @@ export async function selectReviewEvidence(
 
   // Greedy weighted coverage: first cover unseen methods, then the missing question or solution
   // for each one. Another popular fragment has zero value when it contributes no new evidence.
+  let supplement = false;
   while (remainingBudget > 0) {
     let best: (typeof all)[number] | undefined,
       gain = 0;
@@ -435,6 +441,7 @@ export async function selectReviewEvidence(
           Number(neededContrast) +
           Number(neededPrimary) +
           Number(neededAnswer);
+        if (!supplement && !newTask && !fills) continue;
         const newRoles = c.roles.filter(role => !filled[i]!.has(role)).length;
         const newObjectives = c.objectives[i]!.filter(t => !objectives[i]!.has(t)).length;
         value += w * (fills + (newTask ? 3 : 0) + newRoles * 0.32 + newObjectives);
@@ -449,6 +456,11 @@ export async function selectReviewEvidence(
         gain = value;
         best = c;
       }
+    }
+    if (!best && !supplement) {
+      supplement = true;
+      for (const candidate of picked) includeExercise(candidate);
+      continue;
     }
     if (!best) break;
     const tag = take(best.hit);
@@ -475,8 +487,48 @@ export async function selectReviewEvidence(
       for (const role of best.roles) filled[i]!.add(role);
       for (const goal of best.objectives[i]!) objectives[i]!.add(goal);
     }
+    if (supplement) includeExercise(best);
   }
-  const excluded = guide.excluded.map(normalized);
+  // A guide can point at a continuation rather than the original question.
+  // Cover the other tasks first, then use the remaining room for that same
+  // exercise, ahead of duplicate diagrams and adjacent definitions.
+  function includeExercise(c: (typeof all)[number]) {
+    const { hit } = c;
+    if (!hit.pageNum || scope.has(hit.sourceId) || !allowed.has(hit.sourceId)) return;
+    const parts = linkedExercise(hit, index.neighbor, excluded);
+    // Some "Solutions" PDFs actually print the question before the worked
+    // answer. Require both a real task and a separate answer marker.
+    const combined = c.solution && !questionsOnly && parts.some(p => p.answer || answerMarker.test(p.hit.text)) &&
+      parts.some(p => !p.answer && /[?？]|请(?:求|计算|说明)|\b(?:find|show|solve|explain|calculate|determine|prove|compute)\b/i
+        .test(p.hit.text.split(answerMarker,1)[0]!));
+    if (!combined && parts.every(p => !p.answer && p.hit.pageNum === hit.pageNum)) return;
+    const tasks = methods.flatMap((m, i) => {
+      if (m.ids.size && !m.ids.has(hit.sourceId)) return [];
+      const anchored = m.questions.some(q => q.sourceId === hit.sourceId && q.pageNum &&
+        parts.some(p => p.hit.pageNum === q.pageNum && containsQuestion(p.hit.text,q.label)));
+      return anchored || (c.strength[i] && !m.questions.length) ? [i] : [];
+    });
+    if (!tasks.length) return;
+    expanded.add(hit);
+    const stems = new Set(parts.filter(p => !p.answer).map(p => p.hit.pageNum));
+    for (const {hit: part, answer} of parts) {
+      if (questionsOnly && answer) continue;
+      const usable = validHit(part);
+      if (!usable) continue;
+      const present = selected.some(s => s.sourceId === part.sourceId && s.chunkIndex === part.chunkIndex);
+      const tag = present ? formatCitationTag(positions.get(part.sourceId)!,part) : take(usable);
+      if (!tag) continue;
+      for (const i of tasks) {
+        const ev = evidence[i]!;
+        const tags = answer || (c.solution && !combined) ? ev.support : ev.examples;
+        if (!tags.includes(tag)) tags.push(tag);
+        if (questionsOnly && !c.solution && !ev.linkedQuestions.includes(tag)) ev.linkedQuestions.push(tag);
+        // Only the statement belongs in the question position. Alternative
+        // derivations are evidence, not additional mandatory subquestions.
+        if (answer && !stems.has(part.pageNum)) ev.examples = ev.examples.filter(t => t !== tag);
+      }
+    }
+  }
   // Only spend space on chart context after every method has had a turn.
   for (const c of picked) {
     for (const extra of figureContext(c.hit, index.neighbor)) {
@@ -487,7 +539,6 @@ export async function selectReviewEvidence(
       if (part) take(part);
     }
   }
-  const expanded = new Set<Hit>();
   for (const c of picked) {
     const { hit } = c;
     const source = docById.get(hit.sourceId);

@@ -100,6 +100,41 @@ afterEach(async () => {
 });
 const chapter = async () => (await store.getBook(bookId))!.chapters[0]!;
 const node = async () => (await chapter()).nodes.a!;
+it('上一页和下一页沿用真实引用，重试按当时的前一轮取原文，不读后来的页', async () => {
+  await store.addBookSource(bookId, {
+    kind: 'file', title: 'Workbook', meta: { docFormat:'pdf', pageCount: 8 },
+    content: Array.from({length:8}, (_,i) => '<!-- page:'+(i+1)+' -->\nPAGE_TEXT_'+(i+1)+' verified data.').join('\n'),
+  });
+  await store.setBookLearningMode(bookId,'review');
+  await store.mutateBook(bookId,book => { book.chapters[0]!.nodes.a!.anchor={quote:'S2 第3页',prefix:'',suffix:''}; });
+  replies.push('开头 [S2:p3]','后续 [S2:p4]','再后续 [S2:p5]','读前页 [S2:p4]','另一处 [S2:p7]','再往下 [S2:p8]','再答 [S2:p5]');
+  await send('/turns',{question:'只看 s2p3'});
+  await send('/turns',{question:'接着讲下一页的答案'});
+  await send('/turns',{question:'再往下一页'});
+  await send('/turns',{question:'Explain the previous page.'});
+  const turn = (await node()).turns![2]!;
+  await send('/turns',{question:'只读 S2 第7页'});
+  await send('/turns',{question:'只看下一页'});
+  await send('/turns/'+turn.id+'/retry');
+  expect(inputs.map(text => text.match(/PAGE_TEXT_\d/g))).toEqual(
+    [3,4,5,4,7,8,5].map(n=>['PAGE_TEXT_'+n]),
+  );
+  expect((await node()).turns![2]?.citations?.map(c=>c.tag)).toEqual(['S2:p5']);
+});
+
+it('重试已有的子分支时不让父分支后来读到的页改掉翻页起点', async () => {
+  await store.addBookSource(bookId,{kind:'file',title:'Workbook',content:
+    Array.from({length:9},(_,i)=>'<!-- page:'+(i+1)+' -->\nTEST_PAGE_'+(i+1)+' printed text.').join('\n')});
+  await store.setBookLearningMode(bookId,'review');
+  replies.push('题面 [S2:p3]','解答 [S2:p4]','换一题 [S2:p7]','重新讲解答 [S2:p4]');
+  await send('/turns',{question:'只看S2p3'});
+  const child=(await send('/ask',{role:'leaf',question:'只看下一页'})).at(-1).node;
+  await send('/turns',{question:'只看S2p7'});
+  endpoint = endpoint.slice(0,-1) + child.id;
+  await send('/retry',{regenerate:true});
+  expect(inputs.map(text => text.match(/TEST_PAGE_\d/g))).toEqual([3,4,7,4].map(n=>['TEST_PAGE_'+n]));
+});
+
 it('收进主线后重试某轮，只沿用那一轮之前的对话，当前请求不让已完成的正文变成残稿', async () => {
   replies.push('前轮完整推理', '第二轮原稿', '重新解释');
   await send('/turns', { question:'前轮提问' });

@@ -5,6 +5,7 @@ import { questionLanguage } from './language.js';
 import { askedProblems, printedProblemNumbers, type ChunkReader } from './numbered-recall.js';
 import { answerMarker, normalized, activeLearning, caseAnswer, isSolutionBook, type ReviewRequest } from './review-materials.js';
 import { answerBook, exerciseHeading, answerWord, markingGuide, numberedLine } from './exercise-markers.js';
+import { exerciseReader } from './exercise-context.js';
 import type { ReviewLesson } from './review-lesson.js';
 import { extractAndVerifyCitations, type GroundedSourceContext } from './source-context.js';
 
@@ -97,6 +98,7 @@ export function questionContext(grounded: GroundedSourceContext, docs: BookSourc
   const citations = new Map(grounded.citations.map(c => [c.tag,c]));
   const kept = new Map<string,GroundedSourceContext['citations'][number]>();
   const stop = new Map<string,number>();
+  const answerParts = new Map<string, string[]>();
   const slides = new Set(docs.filter(d=>d.meta?.docFormat==='pptx').map(d=>d.id));
   const last = new Map<string,number>();
   for (const c of citations.values())
@@ -107,8 +109,11 @@ export function questionContext(grounded: GroundedSourceContext, docs: BookSourc
       stop.set(id,0);
       continue;
     }
+    const read = exerciseReader();
+    const sourceNo = docs.indexOf(doc) + 1;
     for (const row of reader.scan(id)) {
-      if (row.lineStart>end) break;
+      const tag = 'S' + sourceNo + ':p' + row.pageNum;
+      if (row.lineStart > end && !citations.has(tag)) break;
       if (row.chunkIndex===0 && isSolutionBook(row.text)) {
         stop.set(id,0);
         break;
@@ -117,6 +122,12 @@ export function questionContext(grounded: GroundedSourceContext, docs: BookSourc
       if (marker) {
         stop.set(id,row.lineStart+row.text.slice(0,marker.index).split('\n').length-1);
         break;
+      }
+      if (row.pageNum) for (const part of read(row)) {
+        if (!part.answer || !citations.has(tag)) continue;
+        const hidden = answerParts.get(tag) ?? [];
+        hidden.push(part.hit.text.trim());
+        answerParts.set(tag,hidden);
       }
     }
   }
@@ -128,7 +139,12 @@ export function questionContext(grounded: GroundedSourceContext, docs: BookSourc
     if (!header) continue;
     const citation=citations.get(header[1]!);
     if (!citation || ended.has(citation.tag) || (citation.lineStart ?? 0) >= (stop.get(citation.sourceId) ?? Infinity)) continue;
-    const raw=block.slice(header[0].length);
+    let raw=block.slice(header[0].length).trim();
+    for (const hidden of answerParts.get(citation.tag) ?? []) {
+      if (hidden.startsWith(raw)) raw = '';
+      else if (raw.startsWith(hidden)) raw = raw.slice(hidden.length).trimStart();
+    }
+    if (!raw) continue;
     const question = stem(raw);
     if (question !== raw.trim()) ended.add(citation.tag);
     const slide=slides.has(citation.sourceId) || /讲师备注/.test(raw) || activeLearning(raw) || caseAnswer.test(raw);
@@ -138,7 +154,13 @@ export function questionContext(grounded: GroundedSourceContext, docs: BookSourc
     if (!kept.has(citation.tag)) kept.set(citation.tag,{...citation,heading:undefined,snippet:text.slice(0,320)});
   }
   const promptText=blocks.join('\n\n') || '本轮未定位到可核对的原题。请核对资料和题号，不用其他题目或解答代替。';
-  return {...grounded,promptText,citations:[...kept.values()],excerptChars:promptText.length};
+  const visible = (tag:string) => kept.has(tag);
+  const evidence = grounded.evidence?.map(e => ({
+    ...e, examples:e.examples.filter(visible), support:e.support.filter(visible),
+    answers:e.answers?.filter(visible), contrasts:e.contrasts?.filter(visible),
+    linkedQuestions:e.linkedQuestions?.filter(visible),
+  }));
+  return {...grounded,promptText,citations:[...kept.values()],evidence,excerptChars:promptText.length};
 }
 
 export function paperLesson(book: Book, chapter: Chapter, guide: ReviewGuide, grounded: GroundedSourceContext) {
@@ -176,7 +198,8 @@ export function paperLesson(book: Book, chapter: Chapter, guide: ReviewGuide, gr
       if ((chapter.sourceRefs?.length || guide.restricted) && !chapter.sourceRefs?.includes(c.sourceId)) return [];
       if (method.sourceIds.length && !method.sourceIds.includes(c.sourceId)) return [];
       const slide = book.sources?.find(s => s.id === c.sourceId)?.meta?.docFormat === 'pptx';
-      const anchor = anchors?.some(q => q.sourceId === c.sourceId && (!q.pageNum || q.pageNum === c.pageNum));
+      const anchor = evidence?.linkedQuestions?.includes(tag) ||
+        anchors?.some(q => q.sourceId === c.sourceId && (!q.pageNum || q.pageNum === c.pageNum));
       if (!slide && ((anchors?.length && !anchor) || !evidence?.examples.includes(tag))) return [];
       const raw = numberedStem(pages.get(tag) ?? stem(c.snippet), numbered);
       const text = slide ? slideStem(raw) : raw;

@@ -231,14 +231,17 @@ export class SourceLibrary {
   }
 
   chunks(bookId: string): ChunkReader {
-    const stmt=this.db.prepare('SELECT chunk_index, page_num, line_start, line_end, text FROM source_chunks WHERE book_id=? AND source_id=? AND chunk_index BETWEEN ? AND ? ORDER BY chunk_index');
-    function* range(id:string, first:number, last:number) {
-      for(const r of stmt.iterate(bookId,id,first,last)) yield {
+    const sql = 'SELECT chunk_index, page_num, line_start, line_end, text FROM source_chunks WHERE book_id=? AND source_id=? AND ';
+    const interval = this.db.prepare(sql + 'chunk_index BETWEEN ? AND ? ORDER BY chunk_index');
+    const onPages = this.db.prepare(sql + 'page_num IN (SELECT value FROM json_each(?)) ORDER BY chunk_index');
+    function* range(id:string, first:number, last:number, pages?:Set<number>) {
+      const rows = pages ? onPages.iterate(bookId,id,JSON.stringify([...pages])) : interval.iterate(bookId,id,first,last);
+      for(const r of rows) yield {
         chunkIndex:Number(r.chunk_index),pageNum:r.page_num?Number(r.page_num):undefined,
         lineStart:Number(r.line_start),lineEnd:Number(r.line_end),text:String(r.text),
       };
     }
-    return {range,scan:id=>range(id,0,Number.MAX_SAFE_INTEGER)};
+    return {range,scan:(id,pages)=>range(id,0,Number.MAX_SAFE_INTEGER,pages)};
   }
 
   reviewIndex(bookId: string, search: ReviewIndex['search']): ReviewIndex {

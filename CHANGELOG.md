@@ -1,5 +1,12 @@
 # 版本记录 · Changelog
 
+## 0.6.5 · 未发布 / Unreleased
+
+- 复习讲题会根据题号、续页标记和解答标题，向前找题干，向后找解答。多考点共用一章时，优先保留各考点的必要依据和同一道题的解题步骤。
+- 追问支持 `S3p8`、`S3 第 8 页` 等写法。能确定上一轮引用位置时，可以直接说「上一页」或「下一页」。指定只看某页时，讲解会遵守该范围。
+
+Exam review follows question numbers, continuation headings and answer labels in both directions to reconnect problems with their worked solutions. Each topic gets essential evidence before extra background. In follow-ups, enter `S3p8` or `S3 page 8`, or ask for the previous or next page when the preceding citation is unambiguous. To restrict the search, say “Only use S3 page 8”.
+
 ## 0.6.4 · 2026-12-29
 
 - 复习追问可按试卷名优先查找新上传的资料。选中带资料名的句子问「讲这个」时会参考选中的内容。

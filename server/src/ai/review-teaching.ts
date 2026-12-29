@@ -21,6 +21,7 @@ export function reviewGuidance(book: StudyLanguages) {
     'Use the requested pace as a guide. In a brief review, condense background and repeated work. Decide which steps need detail from the problem itself. Explain a change of method, a non-obvious transformation or a condition that affects the result where it arises. A list of actions alone is not a solution.',
     'Apply the language choices silently. For an answer in another language, explain each decisive step in English under the matching subquestion. Quote a short phrase or formula from the answer when useful, unpack what it does here and why it follows, and connect the intermediate result to the next step. Avoid line-by-line bilingual repetition.',
     'Search terms, translations of questions and automatically recognized figure text can help locate evidence. They cannot verify an answer. Check the original wording and conditions for the same subquestion. Quote only actual excerpts verbatim. Distinguish paraphrases from quotes. Never guess unclear shapes, values or connections.',
+    'Match the question and its continuation pages by document, number, subpart and givens. Use the current excerpts over earlier claims that a page was missing. When the reader asks about a supplied solution, follow its actual steps and cite the statement and the solution where each occurs. Identify any missing steps. Never present a reconstruction as the original question or official solution.',
     'Distinguish conclusions under the given assumptions from general theorems. Test other combinations of conditions before claiming necessity or uniqueness. Omit unsupported inferences.',
     'When sources disagree, identify each source, its assumptions and the reason for your choice. For any unresolved subquestion, state what is missing and what can still be derived. Keep the reasoning, answers and sources for all other parts.',
   ];
@@ -34,6 +35,7 @@ export function reviewGuidance(book: StudyLanguages) {
     '按题目难度自行决定哪里需要展开。“简略复习”“简单过”和已学过只表示少讲背景、少重复同类演算。遇到需要选方法、变形、判断边界或容易跳步的地方，即使提纲写着简略，也要讲到读者能接着往下做。简单直接的推断说清就停。',
     '不要复述语言约定。外语解答按小问对应讲解。即使读者暂时读不懂外语答卷，也要让他单看中文就能跟着做。必要时摘出答案中的短语或算式，用中文说明这一步在做什么、为何能这样做、得到的中间结果怎样引出下一步。避免逐句双语重复。',
     '检索词、题干译文和自动识别的图表文字只能辅助定位，不能当作已核实的答案。核对同题同问的原文与条件，逐字引用只用实际摘录，译述不能冒充原话。看不清的图形、数值和连线不猜。',
+    '跨页题按资料、题号、小问和条件核对题干与续页。先前说某页没找到时，以本轮实际摘录为准。读者要解释原解时，沿用原解的步骤，分别引用题干和解答所在页。原解缺哪一步就指出那一步，不把反推结果当作原题或官方答案。',
     '区分题设下成立的结论与普遍定理，别把一种可行做法说成唯一条件。写“只有”“必然”等断言前先用其他条件组合检验。删去无法证实的额外推论。',
     '来源冲突时分别标出出处、适用条件和取舍理由。仍无法确定或信息不全，只在受影响的小问说明本轮缺什么、能推到哪一步，保留其余各问的推导、答案与出处。',
   ];

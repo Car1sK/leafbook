@@ -133,6 +133,7 @@ export function relevantMethods(guide: ReviewGuide, question: string) {
 const pointer = /^(?:请|帮我|给我|再|直接|详细|具体|通俗|就|能不能|please\s+)*(?:讲(?:解|讲)?|解释|说说|分析|展开|看看|解读|做|解|explain|show|solve|walk me through)?\s*(?:一下|下)?\s*(?:这个|这道题?|这题|这段|这一题|这部分|这里|这个问题|this(?: one| question| part| problem)?|it|that)(?:怎么[做算解]|是什么意思|吧|呢|呀)?[\s。.!?？]*$/i;
 const recent = /新增|新加|刚(?:刚)?(?:加|传|上传|导入)|新(?:上传|导入)|最新(?:的)?(?:材料|资料|文件|试卷)|\b(?:newly|recently|just) (?:added|uploaded|imported)|\bnew (?:file|paper|upload)\b/i;
 const paper = /试卷|原题|考卷|真题|考试题|试题|答案|解答|\b(?:exam|paper|test|solution|answer)s?\b/i;
+const examFile = /试卷|真题|样卷|考卷|试题|期中|期末|(?:^|[^a-z])(?:mid[\s_-]*term|finals?|exam|quiz|paper)(?![a-z])/i;
 const handout = /讲义|讲稿|复习手册|复习资料|考纲|课件|lecture|discussion|slides?|review|syllabus|topics?|guide/i;
 
 // A negative reference is not permission to add that file. Be conservative
@@ -167,8 +168,7 @@ export function requestedUpload(docs: BookSource[], question: string, quote?: st
   const matches = docs.filter(s=>{
     if (!isUpload(s)) return false;
     if (keys.length && !documentKeys(s.title).includes(keys[0]!)) return false;
-    if (wantsPaper && (handout.test(s.title) || (!keys.length &&
-      !/试卷|真题|样卷|考卷|试题|期中|期末|mid[\s_-]*term|final|exam|quiz|paper/i.test(s.title)))) return false;
+    if (wantsPaper && (handout.test(s.title) || (!keys.length && !examFile.test(s.title)))) return false;
     if (handout.test(text) && !handout.test(s.title)) return false;
     return true;
   });
@@ -181,6 +181,30 @@ export function requestedUpload(docs: BookSource[], question: string, quote?: st
   if (chapter?.outline?.review?.restricted &&
       !chapter.sourceRefs?.includes(candidates[0]!.id)) return;
   return {source:candidates[0]!,text};
+}
+
+// "Go over the exam questions" may share no words with the printed
+// problem. Recheck the chapter's labels on the requested paper, never
+// treating a guide or the name of an exam as the question itself.
+export function examQuestionHits(docs: BookSource[], guide: ReviewGuide, text: string, locate: ReviewIndex['locate']) {
+  if (!/试卷|考卷|真题|考试题|试题|考试的?原题|\b(?:exam|midterm|test|quiz|past paper)\b/i.test(text) ||
+      keepScope.test(text) || handout.test(text)) return [];
+  const keys = documentKeys(text);
+  const papers = docs.filter(doc => isUpload(doc) && examFile.test(doc.title) && !handout.test(doc.title) &&
+    keys.every(key => documentKeys(doc.title).includes(key)));
+  if (papers.length !== 1) return [];
+  const doc = papers[0]!;
+  const focused = relevantMethods(guide,text);
+  const found = new Map<number,Hit>();
+  for (const method of focused.length ? focused : guide.methods) {
+    if (method.sourceIds.length && !method.sourceIds.includes(doc.id)) continue;
+    for (const q of method.questions ?? []) {
+      if (q.sourceId !== doc.id || !q.pageNum) continue;
+      const hit = locate(q,doc);
+      if (hit && !guide.excluded.some(t => normalized(hit.text).includes(normalized(t)))) found.set(hit.chunkIndex,hit);
+    }
+  }
+  return [...found.values()];
 }
 
 // Search the selected upload itself with original-language vocabulary

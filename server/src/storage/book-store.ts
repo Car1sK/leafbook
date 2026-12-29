@@ -17,7 +17,7 @@ import { withFigureContext } from '../ai/figure-context.js';
 import { languageOf, studyText, type Language, type StudyLanguages } from '../shared/language.js';
 import { MissingItemError, studyLanguagesSchema, uiText } from '../languages.js';
 import { SourceLanguages } from './source-languages.js';
-import { localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
+import { examQuestionHits, localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
 import { questionContext, requestsQuestionsOnly } from '../ai/review-paper.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
@@ -55,7 +55,8 @@ import type {
   TokenUsage,
 } from '../types.js';
 import { readJsonFile } from './atomic-fs.js';
-import { exerciseSections, explicitDocumentRequest, explicitSelection, numberedRecall, repairTruncatedPlan } from '../ai/numbered-recall.js';
+import { canLinkPages, exerciseSections, explicitDocumentRequest, explicitSelection, numberedRecall, repairTruncatedPlan } from '../ai/numbered-recall.js';
+import { withExerciseContext } from '../ai/exercise-context.js';
 import { SemanticIndex } from './semantic-index.js';
 import type { Encoder } from '../ai/semantic-encoder.js';
 import { ReviewEngine } from './review-engine.js';
@@ -1164,6 +1165,7 @@ export class BookStore {
     rewrite?: SearchRewrite,
     topic?: string,
     selectedText?: string,
+    previous?: NodeCitation[],
   ) {
     this.#figures.prioritize(book.id,refs);
     const revision = this.#sourceRevisions.get(book.id);
@@ -1175,8 +1177,8 @@ export class BookStore {
     };
     const sources = searchSources(this.#db,book.id,book.sources ?? []);
     const review = book.learningMode === 'review' && guide?.methods.length ? guide : undefined;
-    const index = review && this.#library.reviewIndex(book.id, (terms, ids) => this.searchSourceChunks(book.id, terms, 18, ids));
-    if (review && index && question === undefined) {
+    const index = this.#library.reviewIndex(book.id, (terms, ids) => this.searchSourceChunks(book.id, terms, 18, ids));
+    if (review && question === undefined) {
       if (this.#semantic) index.related = (queries,ids) => this.semanticHits(book,queries,ids);
       // A new guide anchor can decide whether a lesson has enough evidence.
       // Without a local consistency check use the existing page-by-page lookup.
@@ -1186,20 +1188,23 @@ export class BookStore {
           lexical: (terms, ids) => this.searchSourceChunks(book.id,terms,30,ids),
         }, tasks);
       }
-      return checked(await groundReview(sources, review, query, budget, refs, index));
-    }
-    if (book.learningMode==='review' && question) {
-      const explicit=explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly,book);
-      if(explicit)return checked(explicit);
+      return checked(await groundReview(sources, review, query, budget, refs, index, paperOnly));
     }
     const locked = guide?.restricted || !!book.focusDirective && /只(?:看|用|查|按|根据|限)|仅(?:限|用|看)|排除|忽略|不(?:查|用|要)|\b(?:only|without|skip|exclude|ignore)\b/i.test(book.focusDirective);
     const upload = !locked && book.learningMode === 'review' && question
       ? requestedUpload(sources,question,selectedText,chapter) : undefined;
+    if (question && !upload) {
+      const explicit = explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly,book,{
+        selectedText, refs, previous, restricted:locked, neighbor:index.neighbor, excluded:guide?.excluded,
+        pagesOnly:book.learningMode !== 'review',
+      });
+      if (explicit) return checked(explicit);
+    }
     const selection = book.learningMode === 'review' ? explicitSelection(upload?.text ?? question ?? query) : undefined;
     const newer = !locked && !upload && !selection && !paperOnly && review && question && chapter && refs?.length
       ? await recentPassages(sources,chapter,question,selectedText,(terms,ids)=>this.searchSourceChunks(book.id,terms,18,ids))
       : [];
-    const extra = newer.length ? renderExcerpts(sources,newer.map(hit=>({
+    const extra = newer.length ? renderExcerpts(sources,withExerciseContext(newer,index.neighbor,guide?.excluded).map(hit=>({
       ...hit, sourceIndex:sources.findIndex(s=>s.id===hit.sourceId)+1,
     })),Math.floor(budget / 4),true) : undefined;
     const main = await groundChapterSources(
@@ -1209,24 +1214,29 @@ export class BookStore {
       upload ? [upload.source.id] : refs,
       async (_terms, ids) => {
         const scope = ids ?? sources.map(s => s.id);
+        const docs = ids ? sources.filter(s=>ids.includes(s.id)) : sources;
+        const exam = review && question && !paperOnly
+          ? examQuestionHits(docs, review, upload?.text ?? question, index.locate) : [];
         const focused = review && !upload ? relevantMethods(review,question || query) : [];
         const aliases = upload && review ? localTopicTerms(review,upload.text) : [];
         const primary = aliases.length ? await this.searchSourceChunks(book.id,aliases.join(' '),12,scope) : [];
         const methods = focused.length ? focused : review?.methods.length === 1 ? review.methods : [];
-        const anchors = !upload && review && index && methods.length
-          ? await selectReviewEvidence(sources, { ...review, methods, restricted: true }, question || query, budget, scope, index)
+        const anchors = !upload && review && methods.length
+          ? await selectReviewEvidence(sources, { ...review, methods, restricted: true }, question || query, budget, scope, index, paperOnly)
           : undefined;
         const verified = anchors?.selected.filter(hit => focused.some(m =>
           (!m.sourceIds.length || m.sourceIds.includes(hit.sourceId)) &&
           m.queries.some(term => term.trim().length >= 3 && hit.text.toLowerCase().includes(term.toLowerCase()))));
         const ranked = await retrievePassages({
-          bookId: book.id, docs: ids ? sources.filter(s=>ids.includes(s.id)) : sources,
+          bookId: book.id, docs,
           question: question || topic || chapter?.title || query,
           context: query, chapterTitle: question && chapter?.title, verified,
           lexical: (text, scope) => this.searchSourceChunks(book.id, text, 30, scope),
           semantic: this.#semantic, languages: this.#languages, rewrite: selection || paperOnly ? undefined : rewrite,
         });
-        const hits = withFigureContext([...primary,...ranked], (index ?? this.#library.reviewIndex(book.id,async () => [])).neighbor);
+        const matches = [...primary,...exam,...ranked];
+        const hits = withFigureContext(book.learningMode === 'review' && !paperOnly
+          ? withExerciseContext(matches, index.neighbor, guide?.excluded) : matches, index.neighbor);
         if (anchors) {
           const { selected, titles } = anchors;
           if (selected.length) {
@@ -1246,7 +1256,8 @@ export class BookStore {
       reviewSourceHints(book, query, summary),
       question,
       guide?.restricted,
-      selection ? (ids,room) => numberedRecall(sources,ids,selection,room,this.#library.chunks(book.id),paperOnly,book)
+      selection ? (ids,room) => numberedRecall(sources,ids,selection,room,this.#library.chunks(book.id),paperOnly,book,
+        question && canLinkPages(question) ? {neighbor:index.neighbor,excluded:guide?.excluded} : undefined)
         ?? (question ? {citations:[],usedFts:false,promptText:'本轮未定位到指定的题号或页码，请核对标注。不要用其他题目或页面代替。'} : undefined)
         : undefined,
       paperOnly,

@@ -203,11 +203,21 @@ export function namedSourceNumbers(docs: ReviewSource[], text: string, questionO
   return refs;
 }
 
+// In a page address "s2p17" is two tokens. A bare lower-case s2 can
+// still be a variable, so don't promote it without a location.
+export function readerReferenceText(raw: string) {
+  return raw.normalize('NFKC').replace(
+    /(?<![a-z0-9])s([1-9]\d*)(?!\d)\s*(?=(?:[:·•,]|的)?\s*(?:p(?:ages?)?\.?\s*#?\s*\d{1,5}(?![a-z0-9])|第?\s*\d{1,5}(?:\s*[-~—–、,到至和及]\s*第?\s*\d{1,5})*\s*[页张]))/gi,
+    'S$1 ',
+  );
+}
+
 // Parse source controls only from the original reader input. A search
 // translation or a chapter subtitle must never grant access to another file.
 export function readerSelection(docs: ReviewSource[], question: string) {
-  const text = question.normalize('NFKC');
+  const text = readerReferenceText(question);
   const requested = namedSourceNumbers(docs, text, true);
+  const mentions: Array<{n:number; start:number; end:number; excluding:boolean}> = [];
   const omitted = new Set<number>();
   const only =
     /(?:只(?:看|用|读|讲|查|比较|对照|引用|参考)|仅(?:限|看|用|读|查|比较|对照|引用|参考|使用)|剩余|其余|剩下|余下|未讲)|\b(?:only|exclusively|solely)\b/i.test(
@@ -229,8 +239,10 @@ export function readerSelection(docs: ReviewSource[], question: string) {
       requested.add(Number(m[1]));
     }
     last = m.index + m[0].length;
+    const n = Number(m[1]);
+    if (excluding || requested.has(n) || omitted.has(n)) mentions.push({n,start:m.index,end:last,excluding});
   }
-  return { requested, omitted, only };
+  return { requested, omitted, only, mentions, text };
 }
 
 function cleanPoint(line: string) {

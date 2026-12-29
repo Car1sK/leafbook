@@ -11,8 +11,20 @@ export const exerciseHeading = new RegExp(
   String.raw`(?:${exerciseWord}[ \t]*[.#№]?[ \t]*\p{Nd}+(?![a-z0-9]|\.\d)|第[ \t]*\p{Nd}+[ \t]*题|(?:例题?|题目|习题)[ \t]*\p{Nd}+)`,
   'iu',
 );
-export const answerHeading = new RegExp('^[ \\t>#*•-]*' + answerWord + '\\s*(?:[：:]|$)', 'im');
+export const answerHeading = new RegExp('^[ \\t>#*•-]*' + answerWord + '[ \\t]*(?:[：:]|[.。](?=\\s|$)|$)', 'im');
 export const numberedLine = new RegExp('^[ \\t]*(?:#{1,6}[ \\t]*)?' + exerciseHeading.source, 'imu');
+export const printedLabel = new RegExp(
+  '^[\\t ]*(?:#{1,6}[ \\t]*)?(?:' +
+    exerciseWord +
+    '[\\t ]*[.#№]?[ \\t]*0*(\\d{1,5})(?![a-z0-9]|\\.\\d)|(?:第[ \\t]*0*(\\d{1,5})[ \\t]*题|(?:例题?|题目|习题)[ \\t]*0*(\\d{1,5})(?!\\d)))',
+  'gim',
+);
+const answerFor = new RegExp('^[ \\t>#*•-]*' + answerWord +
+  '[ \\t]*(?:[:：.]|to\\b|for\\b)?\\s*(' + exerciseHeading.source + ')', 'iu');
+export function answerNumber(text: string) {
+  const heading = answerFor.exec(ordinalDigits(text));
+  if (heading) return Number(heading[1]!.match(/\d+/)?.[0]);
+}
 // A single worked answer ends at the next problem. Only an answer-key
 // section, e.g. "Solutions", marks the rest of a combined volume.
 export const answerBook =

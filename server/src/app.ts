@@ -458,11 +458,20 @@ export function createApp(options: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
 
+  function priorCitations(node?: KnowledgeNode, before?: { turnId: string } | { childCreatedAt: string }) {
+    if (!node) return;
+    const turns = node.turns ?? [];
+    const stop = before && turns.findIndex(turn => 'turnId' in before
+      ? turn.id === before.turnId : turn.createdAt > before.childCreatedAt);
+    const end = stop === undefined || stop < 0 ? turns.length : stop;
+    return end > 0 ? turns[end - 1]!.citations : node.citations;
+  }
+
   async function prepareGroundedSourcesForBook(
     book: Book,
     queryText: string,
     chapter?: Chapter,
-    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string; part?: ChapterOutlinePart; selectedText?: string } = {},
+    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string; part?: ChapterOutlinePart; selectedText?: string; previous?: NodeCitation[] } = {},
   ): Promise<{ book: Book; grounded: GroundedSourceContext }> {
     let activeBook = book;
     if (book.sources?.some(s => s.kind === 'local-file' && s.origin)) {
@@ -485,7 +494,7 @@ export function createApp(options: CreateAppOptions): Express {
       usage.question,
       chapter,
       usage.lesson && chapter && needsReviewLookup(chapter) ? undefined : usage.rewrite,
-      usage.topic, usage.selectedText,
+      usage.topic, usage.selectedText, usage.previous,
     );
     return { book: activeBook, grounded };
   }
@@ -1933,7 +1942,10 @@ export function createApp(options: CreateAppOptions): Express {
         const { book: groundedBook, grounded } =
           body.branchStyle === 'divergent' && book.learningMode !== 'review'
             ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
-            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter,{question:body.question,rewrite,selectedText:body.anchor?.quote});
+            : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter, {
+                question: body.question, rewrite, selectedText: body.anchor?.quote,
+                previous: priorCitations(result.chapter.nodes[parentNodeId]),
+              });
 
         const prompt =
           effectiveRole === 'trunk'
@@ -2010,10 +2022,14 @@ export function createApp(options: CreateAppOptions): Express {
         return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume, regenerate: retry && input.regenerate };
       },
       async (book, job, rewrite) => {
+        const previous = priorCitations(job.node, {turnId:job.turnId});
         const { book: active, grounded } = await prepareGroundedSourcesForBook(
           book,
           [job.question, job.node.anchor?.quote, job.node.title, job.chapter.title].filter(Boolean).join(' '),
-          job.chapter,{question:job.question,rewrite,selectedText:job.node.anchor?.quote},
+          // The branch's original highlight is background, not a fresh
+          // selection. "Next page" follows the immediately preceding reply.
+          job.chapter, { question:job.question, rewrite, previous,
+            selectedText: previous?.some(c => c.pageNum) ? undefined : job.node.anchor?.quote },
         );
         return buildFollowupPrompt({
           book: active,
@@ -2089,7 +2105,10 @@ export function createApp(options: CreateAppOptions): Express {
           result.node.branchStyle === 'divergent' && book.learningMode !== 'review'
             ? { book, grounded: { promptText: '', citations: [], usedFts: false } as GroundedSourceContext }
             : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
-              result.isRoot || retryPart ? {lesson:true,rewrite,part:retryPart,topic:retryPart?.title} : {question:result.node.question,rewrite,selectedText:result.node.anchor?.quote});
+              result.isRoot || retryPart ? {lesson:true,rewrite,part:retryPart,topic:retryPart?.title} : {
+                question:result.node.question,rewrite,selectedText:result.node.anchor?.quote,
+                previous: priorCitations(result.chapter.nodes[result.node.parentId!], {childCreatedAt: result.node.createdAt}),
+              });
 
         const prompt =
           retryPartIdx >= 0 && retryOutline

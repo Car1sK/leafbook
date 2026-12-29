@@ -331,7 +331,7 @@ export interface GroundedSourceContext {
   usedFts: boolean;
   excerptChars?: number;
   /** The tags actually sent per task. Scope-only material cannot substantiate a worked example. */
-  evidence?: Array<{examples:string[]; support:string[]; answers?:string[]; contrasts?:string[]; unreadable?:string}>;
+  evidence?: Array<{examples:string[]; support:string[]; answers?:string[]; contrasts?:string[]; linkedQuestions?:string[]; unreadable?:string}>;
 }
 
 function buildCompactSourceToc(number: (s: ContextSource) => number, sources: ContextSource[], budget: number): string {
@@ -354,7 +354,7 @@ function excerptHeader(ch: IndexedTextChunk) {
   return `【[${tag}] ${ch.sourceTitle} · ${sourceLabel(ch.provenance, ch.authorityLabel)}${ch.heading ? ` · ${ch.heading}` : ''}】`;
 }
 
-function excerptCost(ch: IndexedTextChunk) {
+export function excerptCost(ch: IndexedTextChunk) {
   return excerptHeader(ch).length + 3 + ch.text.length;
 }
 
