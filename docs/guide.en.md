@@ -2,7 +2,7 @@
 
 [English home](../README.en.md) · [Run from source](#run-from-source) · [中文指南](guide.md)
 
-LeafBook 0.6.5 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
+LeafBook 0.6.6 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
 
 ## Choose your languages
 
@@ -73,7 +73,11 @@ A brief review trims repetition while keeping the steps needed to understand a s
 
 For a course with multiple exams, specify the order and depth you want. For example, ask for a brief review before the first midterm and detailed coverage after it. A note in one exam guide applies to that period. If the plan misses many lectures or exercises, LeafBook asks the same model to revise it once. This may use extra credits. If substantial gaps remain, LeafBook identifies them before saving a new book.
 
-For a question-by-question walkthrough, LeafBook first looks for printed question numbers locally. When the assignments and ranges are clear, it splits a long set into sections of up to three questions. Continue in order or pick a section in the outline. If an earlier request timed out before any text appeared, retry the empty chapter after upgrading.
+For a question-by-question walkthrough, LeafBook first looks for printed question numbers locally. When the assignments and ranges are clear, it splits a long set into sections of up to three questions. If an earlier request timed out before any text appeared, retry the empty chapter after upgrading.
+
+Once the first section starts, open **Show outline**. Select **Generate** for the sections you want, or **Generate N remaining sections** to start all untouched groups. Up to five groups run in parallel and the rest wait in a queue. Each group uses a separate model request. LeafBook keeps the original question order and preserves completed answers and interrupted drafts.
+
+Use **Go to** to read a section, **Stop** to stop just that section or **Cancel** to remove a queued section. You can switch chapters in the same book. Returning to the shelf or closing the page stops the requests started on that page.
 
 In Exam review, you can name an uploaded paper or select a sentence that names it and ask “Explain this”. LeafBook prioritizes an unambiguous match for that turn. Unless you or the chapter have restricted the sources, it can also look for matching passages in later uploads to this book. The original outline stays intact. If multiple files share a name, specify a source ID.
 
@@ -125,7 +129,7 @@ The published installers include a multilingual search model. For a source build
 
 ## Optional ChatGPT sign-in
 
-On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.5 uses component 0.3.4. Skip installation if sign-in already works.
+On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.6 uses component 0.3.4. Skip installation if sign-in already works.
 
 1. Choose **ChatGPT sign-in**, then **Download component** to open the [component repository](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
 2. Open `sign-in-chatgpt-leafbook-0.3.4.sb-login` and select **Download raw file**. Do not save the web page.

@@ -1222,7 +1222,8 @@ export function createApp(options: CreateAppOptions): Express {
           throw new ProviderRequestError('invalid_resume', uiText('只有已中断且保留了正文的回答才能接着写。', 'Only interrupted answers with a saved draft can be continued.'), false, 409);
         }
       }
-      if (node.generationToken && (turnId || node.turns?.length)) {
+      const exercise = chapter.outline?.parts.find(part => part.nodeId === node.id)?.exercise;
+      if (node.generationToken && (turnId || node.turns?.length || exercise)) {
         throw new ProviderRequestError('generation_busy', uiText('本节点正在回答，请稍候。', 'This answer is still in progress.'), false, 409);
       }
       const answer = getAnswer(node, turnId);

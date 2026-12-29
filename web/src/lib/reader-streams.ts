@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { Book, Chapter, KnowledgeNode, StreamSseEvent } from '../types';
+import { groupedExercises } from './tree';
 
 type Draft = { text: string; pending?: symbol };
 const emptyDraft: Draft = { text: '' };
@@ -93,8 +94,8 @@ export class ReaderStreams {
     this.#owners.clear();
   }
 
-  async run(send: (channel: StreamChannel) => Promise<void>, receive: StreamChannel['onEvent'], nodeId?: string): Promise<Result> {
-    const ctrl = new AbortController();
+  async run(send: (channel: StreamChannel) => Promise<void>, receive: StreamChannel['onEvent'], nodeId?: string,
+    ctrl = new AbortController()): Promise<Result> {
     this.#pending.add(ctrl);
     const claim = (id: string) => {
       const old = this.#owners.get(id);
@@ -179,6 +180,33 @@ export function connectTrunkOrLeaf(ch: Chapter, nodes: Chapter['nodes'], node: K
   };
 }
 
+// Each request can carry an older view of the chain. A late "started"
+// must not undo the insertion of a sibling that arrived first.
+export function orderExerciseParts(chapter: Chapter): Chapter {
+  if (!groupedExercises(chapter) || !chapter.rootNodeId) return chapter;
+  const nodes = { ...chapter.nodes };
+  const byPart = new Map(Object.values(nodes).filter(n => n.outlinePartId).map(n=>[n.outlinePartId,n.id]));
+  const outline = chapter.outline!;
+  const parts = outline.parts.map(part => {
+    const id = byPart.get(part.id);
+    return id && id !== part.nodeId ? { ...part, nodeId:id } : part;
+  });
+  const ids = parts.flatMap(p=>p.nodeId && nodes[p.nodeId] ? [p.nodeId] : []);
+  if (ids[0] !== chapter.rootNodeId) return chapter;
+  const planned = new Set(ids);
+  ids.forEach((id,i)=>{
+    const node = nodes[id]!;
+    const parentId = ids[i-1] ?? null;
+    const childrenIds = node.childrenIds.filter(child=>!planned.has(child));
+    if (ids[i+1]) childrenIds.unshift(ids[i+1]!);
+    if (node.parentId !== parentId || node.childrenIds.length !== childrenIds.length ||
+        childrenIds.some((child,j)=>child !== node.childrenIds[j])) {
+      nodes[id] = { ...node, parentId, childrenIds };
+    }
+  });
+  return {...chapter, nodes, outline:{...outline,parts}};
+}
+
 export function preserveStreams(incoming: Book, current: Book, live: ReadonlySet<string>): Book {
   if (!live.size) return incoming;
   const local = new Map(current.chapters.map(ch => [ch.id, ch]));
@@ -197,7 +225,7 @@ export function preserveStreams(incoming: Book, current: Book, live: ReadonlySet
       }
       result = exists ? { ...result, nodes } : connectTrunkOrLeaf(result, nodes, active);
     }
-    return result;
+    return result === ch ? result : orderExerciseParts(result);
   }) };
 }
 

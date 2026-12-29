@@ -1037,11 +1037,12 @@ export class BookStore {
            (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id) AS chapter_count,
            (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.id AND c.status = 'ready'
               AND NOT EXISTS (
-                SELECT 1 FROM json_each(CASE WHEN COALESCE(b.learning_mode,'deep') = 'deep'
-                  AND json_valid(c.outline_json) THEN c.outline_json END, '$.parts') part
+                SELECT 1 FROM json_each(CASE WHEN json_valid(c.outline_json) THEN c.outline_json END, '$.parts') part
                 LEFT JOIN nodes n ON n.book_id = c.book_id AND n.chapter_id = c.id
                   AND n.id = json_extract(part.value,'$.nodeId')
                 WHERE n.status IS NOT 'ready'
+                  AND (COALESCE(b.learning_mode,'deep') = 'deep'
+                    OR (b.learning_mode = 'review' AND json_type(part.value,'$.exercise') = 'object'))
               )) AS generated_chapter_count,
            (SELECT COUNT(*) FROM nodes n WHERE n.book_id = b.id) AS total_nodes,
            (SELECT COUNT(*) FROM sources s WHERE s.book_id = b.id) AS source_count,

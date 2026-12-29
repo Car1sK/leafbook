@@ -1,5 +1,12 @@
 # 版本记录 · Changelog
 
+## 0.6.6 · 未发布 / Unreleased
+
+- 复习档按题号分组的作业支持同时讲解。可逐组点选，也可一键生成还没开始的小节。最多同时生成 5 组，其余自动排队。
+- 各组可单独停止、重试或取消排队。先完成的内容可直接阅读，保存顺序仍按提纲排列。书架和目录按实际完成的小节更新进度。
+
+In Exam review, start several assignment sections together or generate all untouched groups at once. Up to five groups run in parallel. Stop, retry or cancel individual sections. Read any finished section immediately, with the outline order and progress preserved.
+
 ## 0.6.5 · 2026-12-29
 
 - 复习讲题会根据题号、续页标记和解答标题，向前找题干，向后找解答。多考点共用一章时，优先保留各考点的必要依据和同一道题的解题步骤。

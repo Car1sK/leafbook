@@ -1,31 +1,29 @@
-.chapter-roadmap.deep-roadmap {
+.chapter-roadmap:is(.deep-roadmap, .grouped-roadmap) {
   margin: 0 0 18px;
   container-type: inline-size;
 }
 
-.deep-roadmap .chapter-roadmap__summary,
-.deep-roadmap .chapter-roadmap__item,
-.deep-roadmap .chapter-roadmap__title {
+:is(.deep-roadmap, .grouped-roadmap) :is(.chapter-roadmap__summary, .chapter-roadmap__item, .chapter-roadmap__title) {
   flex-wrap: wrap;
 }
 
-.deep-roadmap .chapter-roadmap__list {
+:is(.deep-roadmap, .grouped-roadmap) .chapter-roadmap__list {
   max-height: min(48vh, 27rem);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.deep-roadmap .chapter-roadmap__item {
+:is(.deep-roadmap, .grouped-roadmap) .chapter-roadmap__item {
   justify-content: flex-end;
   gap: 8px;
 }
 
-.deep-roadmap .chapter-roadmap__item-info {
+:is(.deep-roadmap, .grouped-roadmap) .chapter-roadmap__item-info {
   flex-basis: min(16rem, 100%);
   overflow-wrap: anywhere;
 }
 
-.deep-roadmap .chapter-roadmap__title {
+:is(.deep-roadmap, .grouped-roadmap) .chapter-roadmap__title {
   display: flex;
   align-items: baseline;
   gap: 2px 8px;
@@ -39,6 +37,30 @@
 
 .is-interrupted .deep-roadmap__status { color: var(--warn); }
 .deep-roadmap__status.is-live { color: var(--accent); }
+
+.grouped-roadmap { text-align: start; }
+.grouped-roadmap .chapter-roadmap__summary { margin-inline-end: auto; }
+.grouped-roadmap .chapter-roadmap__bar { min-height: 48px; }
+.grouped-roadmap .chapter-roadmap__cancel { font-size: 12px; padding: 4px; }
+.grouped-roadmap .chapter-roadmap__batch {
+  padding: 5px 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.grouped-roadmap .chapter-roadmap__batch:hover { border-color: var(--accent); }
+.grouped-roadmap .chapter-roadmap__item-info { flex-basis: 14rem; }
+.grouped-roadmap .chapter-roadmap__item > button { white-space: nowrap; }
+
+@container (max-width: 470px) {
+  .grouped-roadmap .chapter-roadmap__bar { gap: 6px; }
+  .grouped-roadmap .chapter-roadmap__batch { order: 1; width: 100%; }
+  .grouped-roadmap .chapter-roadmap__item-info { flex-basis: 9rem; }
+  .grouped-roadmap :is(.is-running, .is-interrupted) .chapter-roadmap__item-info { flex-basis: 100%; }
+  .grouped-roadmap .chapter-roadmap__item > button { min-height: 32px; }
+}
 
 @container (max-width: 430px) {
   .deep-roadmap .chapter-roadmap__item-info { flex-basis: 10rem; }

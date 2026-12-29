@@ -2,6 +2,13 @@ import type { Chapter, ChapterOutlinePart, KnowledgeNode, NodeRole } from '../ty
 
 export const SYLLABUS_BRANCH_CHOICE = '__syllabus__';
 
+// Exercise groups have their own source and question numbers. Other
+// outlines can depend on the previous lesson or still be getting planned.
+export function groupedExercises(chapter: Chapter | undefined) {
+  const outline = chapter?.outline;
+  return !!outline && !outline.review && outline.parts.length > 1 && outline.parts.every(p => !!p.exercise);
+}
+
 export function getNodeRole(node: Pick<KnowledgeNode, 'kind' | 'parentId' | 'anchor'>): NodeRole {
   if (node.parentId === null || node.kind === 'lecture' || node.kind === 'trunk') return 'trunk';
   if (node.kind === 'leaf') return 'leaf';

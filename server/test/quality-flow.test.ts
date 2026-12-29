@@ -128,6 +128,55 @@ async function scenario(
     await rm(dir, { recursive: true, force: true });
   }
 }
+it('同章作业分组能同时讲解，重复点同一组不接管，乱序完成后按提纲保存',async()=>{
+  const gates = Array.from({length:5}, () => Promise.withResolvers<void>());
+  await scenario(async (p) => {
+    const prompt = p.messages[0]!.content;
+    const part = Number(/现在请撰写 第 (\d+)\/5/.exec(prompt)?.[1]);
+    if (!part) throw Error('未识别到分组');
+    await gates[part-1]!.promise;
+    return '独立讲解第'+part+'组';
+  }, async ({store,raw,calls})=>{
+    const book = await store.createBook({title:'分组',learningMode:'review',overview:'',
+      sources:[{title:'HW1',kind:'text',content:Array.from({length:13},(_,i)=>
+        '## Problem '+(i+1)+'\nOriginal-'+(i+1)+'-body Calculate the mean.').join('\n')}],
+      chapters:[{title:'逐题讲解 HW1',summary:'按原题顺序',keyConcepts:[],sourceRefs:['S1']}]});
+    const path='/api/books/'+book.id+'/chapters/'+book.chapters[0]!.id;
+    const start=(n:number)=>raw(path+(n===1?'/generate':'/parts/part_'+n+'/generate'));
+    const chapter=async()=> (await store.getBook(book.id,'summary'))!.chapters[0]!;
+    const covered=async()=> (await store.listBooks()).find(b=>b.id===book.id)!.generatedChapterCount;
+    try {
+      const first=await start(1);
+      const replies = new Map([[1,first]]);
+      await Promise.all([5,3,2,4].map(async n=>replies.set(n,await start(n))));
+      expect(calls).toHaveLength(5);
+      for(const request of calls){
+        const text=request.messages[0]!.content;
+        const part=Number(/现在请撰写 第 (\d+)\/5/.exec(text)?.[1]);
+        expect(text).not.toMatch(/（已讲）|读者跳过|前序已讲内容摘要/);
+        const found=[...text.matchAll(/Original-(\d+)-body/g)].map(m=>Number(m[1]));
+        expect([...new Set(found)]).toEqual([[1,2,3],[4,5,6],[7,8,9],[10,11,12],[13]][part-1]);
+      }
+      const duplicate=await start(3);
+      expect(duplicate.status).toBe(409);
+      expect((await duplicate.json()).error.code).toBe('generation_busy');
+      expect(calls).toHaveLength(5);
+      for(const n of [5,1,4,2,3]){
+        gates[n-1]!.resolve();
+        const body=await replies.get(n)!.text();
+        expect(body).toContain('"type":"done"');
+        expect(await covered()).toBe(n===3?1:0);
+      }
+      const saved=await chapter();
+      const nodes=saved.outline!.parts.map(p=>saved.nodes[p.nodeId!]!);
+      expect(nodes.map(n=>n.content)).toEqual([1,2,3,4,5].map(i=>'独立讲解第'+i+'组'));
+      expect(nodes.map(n=>n.parentId)).toEqual([null,...nodes.slice(0,-1).map(n=>n.id)]);
+      expect(nodes.map(n=>n.childrenIds)).toEqual([...nodes.slice(1).map(n=>[n.id]),[]]);
+      expect(nodes.every(n=>n.status==='ready'&&!n.generationToken)).toBe(true);
+    } finally {for(const gate of gates)gate.resolve();}
+  },'review');
+});
+
 it('旧章摘要要求按作业逐题串讲，空白超时后直接按原题开讲，后续同号题来自正确的作业',async()=>{
   await scenario(()=> '章节正文',async({store,post,calls})=>{
     const sheet=(prefix:string,n:number)=>Array.from({length:n},(_,i)=>

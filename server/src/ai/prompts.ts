@@ -1303,10 +1303,13 @@ export function buildChapterPartPrompt(params: {
   const profileLines = formatLearnerProfileLines(book, undefined, params.learnerProfile);
   const covered = outline.parts.map(p => Boolean(p.nodeId && (mode !== 'deep' || isCompleteSection(chapter.nodes[p.nodeId]))));
   const earlier = outline.parts.slice(0, partIndex);
-  const priorPartNodes = mode === 'review' && part.exercise ? [] : mode === 'deep'
+  const exercise = mode === 'review' && !!part.exercise;
+  const priorPartNodes = exercise ? [] : mode === 'deep'
     ? params.priorPartNodes.filter(node => isCompleteSection(node) && earlier.some((p, i) => covered[i] && p.nodeId === node.id))
     : params.priorPartNodes;
-  const roadmapLines = outline.parts.map((p, idx) => {
+  // Other exercise groups can still be running. Their allocated node IDs
+  // mean neither "covered" nor "skipped" and supply no evidence here.
+  const roadmapLines = exercise ? [part.goal] : outline.parts.map((p, idx) => {
     if (en) {
       const incomplete = mode === 'deep' ? 'not covered' : 'skipped';
       const status = idx === partIndex ? 'current' : covered[idx] ? 'covered' : idx < partIndex ? incomplete : 'upcoming';
@@ -1319,16 +1322,19 @@ export function buildChapterPartPrompt(params: {
 
   const task = en ? [
     `Write only section ${part.index} of ${totalParts}, "${part.title}". Focus on this objective: ${part.goal}`,
-    mode === 'deep'
-      ? 'Build only on completed earlier sections. Leave later objectives for their own sections.'
-      : 'Build on prior sections without reteaching them. Leave later objectives for their own sections.',
-    isLast ? 'Close the chapter with a brief synthesis.' : 'End at a natural stopping point.',
+    ...(exercise ? ['Explain each question from its givens. The reader may open these groups in any order.'] : [
+      mode === 'deep'
+        ? 'Build only on completed earlier sections. Leave later objectives for their own sections.'
+        : 'Build on prior sections without reteaching them. Leave later objectives for their own sections.',
+      isLast ? 'Close the chapter with a brief synthesis.' : 'End at a natural stopping point.',
+    ]),
     ...lessonRulesEn(mode, true),
   ] : [
     '你是一位把深奥知识讲得透彻清晰、像精品教科书一样优雅耐读的作者。',
     `你正在按既定的章内分段提纲，撰写第 ${part.index} / ${totalParts} 节《${part.title}》的正文（Markdown）。`,
     '写作规范：',
-    `1. 严格聚焦本节目标（${part.goal}）：前序已讲过的内容自然承接不重讲，后续待讲小节的内容**绝不越界抢讲**${isLast ? '；本节是本章最后一节，结尾可用 2-3 句做全章收束总结。' : '；本节讲透即可，结尾留出自然过渡，让读者消化后点击「继续下一节」。'}`,
+    exercise ? '每道题都从题面条件开始讲，不假定读者已经看过其他题组。' :
+      `1. 严格聚焦本节目标（${part.goal}）：前序已讲过的内容自然承接不重讲，后续待讲小节的内容**绝不越界抢讲**${isLast ? '；本节是本章最后一节，结尾可用 2-3 句做全章收束总结。' : '；本节讲透即可，结尾留出自然过渡，让读者消化后点击「继续下一节」。'}`,
     mode === 'fast'
       ? '2. 速查档节奏：高信息密度，直给核心结论、对比表与可运行代码。'
       : mode === 'review' ? '共用条件只讲一次，卷面答案不重复教学过程。' : '2. 保持轻盈呼吸感：采用“短段推进”写法（每段 2-4 句话，篇幅通常控制在 700-1300 字），用 ### 小标题、贴切例子、对比表或规范代码块（标明语言，公式用 $...$ 或 $$...$$）把这一个核心目标真正讲透。',
@@ -1340,7 +1346,7 @@ export function buildChapterPartPrompt(params: {
   ];
   const instructions = questionsOnlyInstructions(book, chapter, 'part') ?? [
     ...learningInstructions(book, part.title + ' ' + part.goal),
-    ...(mode === 'review' && part.exercise ? [studyText(book,
+    ...(exercise ? [studyText(book,
       '本节只讲当前作业的指定题号。以题号为小标题，逐题完整讲清题目和各小问、怎么想、卷面答案。先核对原题和解答的题意是否相符。同号题不能跨作业混用。只有解答没有完整题干时明确指出，不能把推测当作原题。不要规划新提纲、回顾其他作业或提前回答下一组。',
       'Cover only the selected question numbers from the current assignment. Use each number as a heading. Explain all subparts, reasoning and exam answers. Match solutions to the actual prompt, never to another assignment with the same numbering. Identify incomplete problem statements. Do not write a new outline or cover other groups.')] : []),
     ...task,
@@ -1350,7 +1356,7 @@ export function buildChapterPartPrompt(params: {
     ...bookContext(book, chapter),
     ...diagnosticContext(book),
     '',
-    en ? `Chapter outline (${totalParts} sections):` : `本章分段提纲（共 ${totalParts} 节）：`,
+    exercise ? part.title : en ? `Chapter outline (${totalParts} sections):` : `本章分段提纲（共 ${totalParts} 节）：`,
     ...roadmapLines,
   ];
 
@@ -1369,7 +1375,7 @@ export function buildChapterPartPrompt(params: {
   const skippedEarlier = earlier.filter((_, i) => !covered[i]);
   if (mode === 'deep') {
     userParts.push(...prerequisiteGaps(book, skippedEarlier));
-  } else if (skippedEarlier.length > 0) {
+  } else if (!exercise && skippedEarlier.length > 0) {
     userParts.push(
       '',
       en ? `The reader skipped ${skippedEarlier.map(p => p.title).join(', ')}. Give only essential prerequisites in one or two sentences if teaching this section.`
@@ -1377,7 +1383,7 @@ export function buildChapterPartPrompt(params: {
     );
   }
 
-  const signals = (params.questionSignals ?? []).slice(0, 5);
+  const signals = exercise ? [] : (params.questionSignals ?? []).slice(0, 5);
   if (signals.length > 0) {
     userParts.push(
       '',
