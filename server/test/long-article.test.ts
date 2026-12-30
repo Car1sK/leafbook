@@ -54,7 +54,8 @@ browserTest('长文只排版附近的公式，滚到两端和跳到远处原句�
 browserTest('长文全选复制包含未滚到的段落和结尾，复制后只保留附近的公式',reader,async page=>{
   await page.locator('.prose p').first().waitFor();
   await page.locator('.prose-window[data-pending]').first().waitFor({state:'attached'});
-  await page.keyboard.press('Control+a');
+  await page.keyboard.press('ControlOrMeta+a');
+  expect(await page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(false);
   const text = await page.evaluate(() => {
     // Read the browser's selection during copying without touching the system clipboard.
     document.dispatchEvent(new Event('copy'));

@@ -170,6 +170,8 @@ it('从同一目录的别名重复启动不会中断生成，进程崩溃后才�
   }
 }, 20_000);
 
+// Seven separate Node + tsx startups share this budget. Leave each
+// individual connection and library ownership check unchanged.
 it('预览只识别当前书库，拒绝复制来的地址和崩溃后被其他书库接管的端口', async () => {
   const data = join(root, 'data');
   const other = join(root, 'other');
@@ -193,7 +195,7 @@ it('预览只识别当前书库，拒绝复制来的地址和崩溃后被其他�
   const restarted = await launch(data, 0);
   expect(restarted.code, restarted.output).toBeNull();
   expect(restarted.output).not.toContain(`http://127.0.0.1:${port}`);
-}, 20_000);
+}, process.env.GITHUB_ACTIONS === 'true' ? 45_000 : 20_000);
 
 it.each([
   ['zh_CN.UTF-8', '本地服务已启动: ', '此书库已在运行'],
