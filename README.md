@@ -71,12 +71,12 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 
 三个平台的安装包都内置中英文示例和本地检索模型，无需另装 Node.js。
 
-[LeafBook 0.6.5](https://github.com/Car1sK/leafbook/releases/tag/v0.6.5) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
+[LeafBook 0.6.6](https://github.com/Car1sK/leafbook/releases/tag/v0.6.6) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
 
-- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/LeafBook-0.6.5-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
-- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/LeafBook-0.6.5-macOS-universal.pkg) · 从「应用程序」打开。
-- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/LeafBook-0.6.5-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/LeafBook-0.6.5-Linux-arm64.deb)
-- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/LeafBook-0.6.5-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.5/LeafBook-0.6.5-Linux-aarch64.rpm)
+- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
+- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-macOS-universal.pkg) · 从「应用程序」打开。
+- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-arm64.deb)
+- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-aarch64.rpm)
 
 Windows 包未做发布者签名，macOS 包未经开发者签名和 Apple 公证。系统阻止安装时可[从源码启动](#从源码启动)。Linux 支持离线阅读和本机 Ollama，暂不支持加密保存 API 密钥或账号登录。
 
