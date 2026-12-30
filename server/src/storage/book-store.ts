@@ -17,7 +17,7 @@ import { withFigureContext } from '../ai/figure-context.js';
 import { languageOf, studyText, type Language, type StudyLanguages } from '../shared/language.js';
 import { MissingItemError, studyLanguagesSchema, uiText } from '../languages.js';
 import { SourceLanguages } from './source-languages.js';
-import { examQuestionHits, localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
+import { examQuestionHits, lexicalLimit, localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
 import { questionContext, requestsQuestionsOnly } from '../ai/review-paper.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
@@ -842,14 +842,17 @@ export class BookStore {
     });
   }
 
-  #readChapters(bookId: string, onlyId?: string, nodeId?: string): Chapter[] {
+  #readChapters(bookId: string, onlyId?: string, nodeId?: string, generationChapter?: string): Chapter[] {
     const params = onlyId ? [bookId, onlyId] : [bookId];
+    // Prompts use sibling titles/summaries and mastered labels, never their
+    // answer bodies. Only the target chapter is passed to the write path.
+    const outline = generationChapter ? 'CASE WHEN id=? THEN outline_json END AS outline_json' : 'outline_json';
     const chRows = this.#db
       .prepare(
-        `SELECT id, idx, title, summary, key_concepts_json, status, archived, error_message, root_node_id, outline_json, source_refs_json, updated_at
+        `SELECT id, idx, title, summary, key_concepts_json, status, archived, error_message, root_node_id, ${outline}, source_refs_json, updated_at
          FROM chapters WHERE book_id = ?${onlyId ? ' AND id = ?' : ''} ORDER BY idx ASC`,
       )
-      .all(...params) as Array<{
+      .all(...(generationChapter ? [generationChapter, bookId] : params)) as Array<{
       id: string;
       idx: number;
       title: string;
@@ -864,14 +867,21 @@ export class BookStore {
       updated_at: string;
     }>;
 
+    const bodies = ['question', 'content', 'feynman_json', 'citations_json', 'turns_json', 'quality_json']
+      .map(field => generationChapter
+        ? `CASE WHEN selected THEN ${field} ELSE ${field === 'content' ? "''" : 'NULL'} END AS ${field}`
+        : field).join(', ');
+    const source = generationChapter
+      ? '(SELECT *, chapter_id=? AS selected FROM nodes WHERE book_id=?) WHERE selected OR mastery=\'mastered\''
+      : `nodes WHERE book_id = ?${onlyId ? ' AND chapter_id = ?' : ''}${nodeId ? ' AND id = ?' : ''}`;
     const nodeRows = this.#db
       .prepare(
         `SELECT id, chapter_id, parent_id, children_ids_json, kind, branch_style, outline_part_id, title,
-                anchor_json, question, content, status, mastery, feynman_json, citations_json, error_message,
-                generation_token, model_used, provider_used, usage_json, created_at, updated_at, turns_json, answer_number, answer_count, quality_json, generation_languages_json
-         FROM nodes WHERE book_id = ?${onlyId ? ' AND chapter_id = ?' : ''}${nodeId ? ' AND id = ?' : ''}`,
+                anchor_json, ${bodies}, status, mastery, error_message,
+                generation_token, model_used, provider_used, usage_json, created_at, updated_at, answer_number, answer_count, generation_languages_json
+         FROM ${source}`,
       )
-      .all(...params, ...(nodeId ? [nodeId] : [])) as Array<{
+      .all(...(generationChapter ? [generationChapter,bookId] : params), ...(nodeId ? [nodeId] : [])) as Array<{
       id: string;
       chapter_id: string;
       parent_id: string | null;
@@ -966,7 +976,7 @@ export class BookStore {
     return this.#library.read(bookId, projection);
   }
 
-  #readBookFromDb(bookId: string, projection: SourceProjection = 'summary'): Book | undefined {
+  #readBookFromDb(bookId: string, projection: SourceProjection = 'summary', generationChapter?: string): Book | undefined {
     const bRow = this.#db
       .prepare('SELECT id, title, background, goal, overview, learning_mode, focus_directive, explanation_language, exam_answer_language, diagnostic_json, reference_anchors_json, created_at, updated_at FROM books WHERE id = ? AND draft_expires_at IS NULL')
       .get(bookId) as
@@ -989,7 +999,7 @@ export class BookStore {
 
     if (!bRow) return undefined;
 
-    const chapters = this.#readChapters(bookId);
+    const chapters = this.#readChapters(bookId, undefined, undefined, generationChapter);
     const sources = this.#readSources(bookId, projection);
     const referenceAnchors = parseJsonSafe<BookReferenceAnchor[] | undefined>(bRow.reference_anchors_json, undefined);
     const diagnostic = parseJsonSafe<DiagnosticRecord | undefined>(bRow.diagnostic_json, undefined);
@@ -1186,7 +1196,7 @@ export class BookStore {
       if (rewrite && this.#semantic?.available && !paperOnly) {
         index.supplement = tasks => supplementMethods({
           bookId: book.id, docs: sources, semantic: this.#semantic, languages: this.#languages, rewrite,
-          lexical: (terms, ids) => this.searchSourceChunks(book.id,terms,30,ids),
+          lexical: (terms, ids) => this.searchSourceChunks(book.id,terms,lexicalLimit,ids),
         }, tasks);
       }
       return checked(await groundReview(sources, review, query, budget, refs, index, paperOnly));
@@ -1231,8 +1241,8 @@ export class BookStore {
         const ranked = await retrievePassages({
           bookId: book.id, docs,
           question: question || topic || chapter?.title || query,
-          context: query, chapterTitle: question && chapter?.title, verified,
-          lexical: (text, scope) => this.searchSourceChunks(book.id, text, 30, scope),
+          context: query, chapterTitle: question && chapter?.title, verified, selectedText,
+          lexical: (text, scope) => this.searchSourceChunks(book.id, text, lexicalLimit, scope),
           semantic: this.#semantic, languages: this.#languages, rewrite: selection || paperOnly ? undefined : rewrite,
         });
         const matches = [...primary,...exam,...ranked];
@@ -1527,12 +1537,12 @@ export class BookStore {
     });
   }
 
-  /** 生成前需要全书上下文，但只允许本次更新所在章节。 */
+  /** 生成时保留全书目录和已掌握概念，只读写本章的完整正文。 */
   async prepareGeneration<T>(bookId: string, chapterId: string, update: (chapter: Chapter, book: Book) => T): Promise<{book: Book; result: T}> {
     assertBookId(bookId);
     await this.#ensureMigrated();
     return this.#enqueue(bookId, async () => this.#runInTx(() => {
-      const book = this.#readBookFromDb(bookId);
+      const book = this.#readBookFromDb(bookId,'summary',chapterId);
       const chapter = book?.chapters.find(ch => ch.id === chapterId);
       if (!book || !chapter) throw new MissingItemError('找不到对应的章节。', 'Chapter not found.');
       const previous = structuredClone(chapter);

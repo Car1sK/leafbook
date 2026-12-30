@@ -23,6 +23,30 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
+it('准备生成只读取本章正文，其余章保留目录和已掌握概念，落库不动其他章原文',async()=>{
+  const b=await sample();
+  const first=b.chapters[0]!.id;
+  await store.mutateBook(b.id,book=>{
+    for (const [i,ch] of book.chapters.entries()) {
+      const id='root'+i;
+      ch.rootNodeId=id;
+      ch.status='ready';
+      ch.nodes[id]={id,parentId:null,childrenIds:[],kind:'lecture',title:'概念'+i,status:'ready',
+        content:'正文'+i,createdAt:b.createdAt,updatedAt:b.updatedAt,
+        ...(i===1?{mastery:'mastered' as const,turns:[{id:'t',question:'先前问题',content:'其他章的讨论',
+          createdAt:b.createdAt,updatedAt:b.updatedAt,status:'ready' as const}]}:{})};
+    }
+  });
+  const original=(await store.getBook(b.id))!;
+  const {book}=await store.prepareGeneration(b.id,first,ch=>{ch.nodes.root0!.generationToken='job'});
+  expect(book.chapters.map(c=>c.title)).toEqual(['A','B','未提到的章']);
+  expect(book.chapters[0]?.nodes.root0?.content).toBe('正文0');
+  const {collectMasteredConcepts}=await import('../src/ai/source-context.js');
+  expect(collectMasteredConcepts(book)).toEqual(['概念1']);
+  expect(JSON.stringify(book)).not.toMatch(/正文1|正文2|其他章的讨论/);
+  expect((await store.getBook(b.id))!.chapters.slice(1)).toEqual(original.chapters.slice(1));
+});
+
 it('书架深学进度与正文一致，最后一节完成前不把整章计作已生成',async()=>{
   const book=await sample();
   const count=async()=> (await store.listBooks())[0]!.generatedChapterCount;

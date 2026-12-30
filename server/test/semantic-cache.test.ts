@@ -111,6 +111,81 @@ it('大批新资料先处理标题吻合的文件，不让它占满等待时间�
   expect(db.prepare('SELECT COUNT(*) n FROM source_chunks WHERE e5_v1 IS NULL').get()?.n).toBe(0);
 });
 
+it('一批新资料还没编完时，互动检索在短暂等待后使用已有结果，后台继续补齐', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
+  const doc = source('a', 's');
+  chunks('a', 's', [[0.8, 0], null]);
+  const late = Promise.withResolvers<Float32Array[]>();
+  index = new SemanticIndex(db, {
+    embed: (texts,kind) => kind === 'passage' ? late.promise : encoder.embed(texts,kind),
+  });
+  let settled = false;
+  const search = index.searchWithSignals('a',[doc],['q']).then(result=>{ settled=true; return result; });
+  try {
+    await yieldTurn();
+    await vi.advanceTimersByTimeAsync(200);
+    await yieldTurn();
+    expect(settled).toBe(true);
+    expect(await search).toMatchObject({hits:[[{chunkIndex:0}]],pending:true});
+  } finally {
+    late.resolve([Float32Array.of(0,1)]);
+    await yieldTurn();
+    await search;
+  }
+  expect(db.prepare('SELECT COUNT(*) n FROM source_chunks WHERE e5_v1 IS NULL').get()?.n).toBe(0);
+});
+
+it('互动查询已返回时，刚选的讲义仍优先于后台的长文档编入索引', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
+  source('a','a');
+  const requested = source('a','z');
+  chunks('a','a',Array(48).fill(null));
+  chunks('a','z',[null,null]);
+  const late = Promise.withResolvers<void>();
+  const first: string[] = [];
+  index = new SemanticIndex(db, {
+    async embed(xs, kind) {
+      if (kind === 'passage') {
+        first.push(xs[0]!);
+        if (first.length === 1) await late.promise;
+      }
+      return encoder.embed(xs,kind);
+    },
+  });
+  await yieldTurn();
+  const quick = index.searchWithSignals('a',[requested],['q']);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(await quick).toMatchObject({pending:true, hits:[]});
+  late.resolve();
+  await yieldTurn();
+  await yieldTurn();
+  expect(first[1]).toMatch(/^a\/z\//);
+});
+
+it('复习选材尚无可用向量时等待首批，无须等完整本资料', async () => {
+  vi.useFakeTimers({toFake:['setTimeout']});
+  const doc = source('a','z');
+  chunks('a','z',Array(48).fill(null));
+  const first = Promise.withResolvers<void>(), rest = Promise.withResolvers<void>();
+  let batches = 0;
+  index = new SemanticIndex(db, {
+    async embed(xs,kind) {
+      if (kind === 'passage') await (++batches === 1 ? first.promise : rest.promise);
+      return encoder.embed(xs,kind);
+    },
+  });
+  const results = index.search('a',[doc],['q']);
+  try {
+    await yieldTurn();
+    await vi.advanceTimersByTimeAsync(200);
+    first.resolve();
+    await yieldTurn();
+    expect((await results)[0]?.length).toBeGreaterThan(0);
+  } finally {
+    rest.resolve();
+  }
+});
+
 it('等待超时只返回已就绪片段，迟到向量按视图有效范围写入且不能覆盖更新的同文向量', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout'] });
   const doc = source('a', 's');
@@ -357,6 +432,15 @@ it('零向量没有余弦值，编码失败时两个检索入口都安全返回�
   expect((await search()).bestCosines).toEqual([undefined]);
   expect(await search()).toEqual({ hits: [], vectors: [], bestCosines: [], pending: false });
   expect(await index.search('a', [doc], ['q'])).toEqual([]);
+});
+
+it('预热启动失败不阻塞词法检索，不反复启动损坏的语义环境', () => {
+  const prepare = vi.fn(() => { throw new Error('worker unavailable'); });
+  index = new SemanticIndex(db,{prepare,embed:encoder.embed});
+  expect(()=>index.prepareQuery()).not.toThrow();
+  index.prepareQuery();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(index.available).toBe(false);
 });
 
 it('未提供编码器时不启动任务，已有向量也不产生伪结果', async () => {

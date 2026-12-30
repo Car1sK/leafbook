@@ -5,6 +5,7 @@ import {
 } from 'shiki/core';
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
 import { bundledLanguages, type BundledLanguage } from 'shiki/langs';
+import { RenderCache } from './render-cache';
 
 const studyVarsTheme = createCssVariablesTheme({
   name: 'study-vars',
@@ -56,7 +57,7 @@ const LANG_ALIASES: Record<string, BundledLanguage> = {
 
 let highlighterPromise: Promise<HighlighterCore> | undefined;
 const loadedLangs = new Set<string>();
-const htmlCache = new Map<string, string>();
+const htmlCache = new RenderCache();
 
 async function getHighlighterInstance(): Promise<HighlighterCore> {
   highlighterPromise ??= createHighlighterCore({
@@ -112,10 +113,6 @@ export async function highlightCodeToHtml(code: string, rawLang: string): Promis
       lang,
       theme: 'study-vars',
     });
-    if (htmlCache.size > 240) {
-      const firstKey = htmlCache.keys().next().value;
-      if (firstKey !== undefined) htmlCache.delete(firstKey);
-    }
     htmlCache.set(cacheKey, html);
     return html;
   } catch {

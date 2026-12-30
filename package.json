@@ -15,6 +15,7 @@
     "enable:chatgpt": "node scripts/select-login.mjs enable",
     "prepare:semantic": "node scripts/semantic-model.mjs",
     "check:semantic": "node scripts/check-semantic.mjs",
+    "check:semantic-runtime": "node scripts/check-semantic-runtime.mjs",
     "build:server": "npm run build -w @study-book/server",
     "build:web": "npm run build -w @study-book/web",
     "build": "npm run build --workspaces && node scripts/runtime.mjs mark",

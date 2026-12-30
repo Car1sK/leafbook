@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { assets, readAsset, revision } from '../server/src/ai/semantic-assets.ts';
+import { prepareRuntime } from './prepare-semantic-runtime.mjs';
 
 const destination = resolve(import.meta.dirname, '../server/dist/models/multilingual-e5-small');
 const host = process.argv.includes('--mirror') ? 'hf-mirror.com' : 'huggingface.co';
@@ -58,4 +59,5 @@ for (const asset of assets) {
     rmSync(tmp, { recursive: true, force: true });
   }
 }
+prepareRuntime();
 console.log('已核对本地语义模型和分词文件。');

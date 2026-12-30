@@ -15,7 +15,7 @@ const slots = (ids: unknown[]) => ids.map(() => '?').join(',');
 const eligible = `EXISTS (SELECT 1 FROM sources s WHERE s.book_id=source_chunks.book_id
   AND s.id=source_chunks.source_id AND s.kind!='local-file')`;
 type Row = { book_id: string; source_id: string; chunk_index: number; text: string };
-type Request = { bookId: string; ids: string[]; firstPass: string[]; ready: () => void };
+type Request = { bookId: string; ids: string[]; firstPass: string[]; ready: () => void; needFirst: boolean };
 type Signals = {
   hits: Hit[][];
   vectors: Float32Array[];
@@ -31,6 +31,7 @@ export class SemanticIndex {
   private stopped = false;
   private active?: Promise<void>;
   private priority = new Set<Request>();
+  private warmup?: Request;
   private readonly cache?: SemanticCache;
 
   get available() {
@@ -40,7 +41,7 @@ export class SemanticIndex {
   constructor(
     private db: DatabaseSync,
     private encoder?: Encoder,
-    cacheBytes = 64 * 1024 * 1024,
+    cacheBytes = 24 * 1024 * 1024,
   ) {
     if (!encoder) return;
     this.cache = new SemanticCache(db, cacheBytes);
@@ -51,8 +52,20 @@ export class SemanticIndex {
     this.stopped = true;
     for (const request of this.priority) request.ready();
     this.priority.clear();
+    this.warmup = undefined;
     this.cache?.clear();
     this.encoder?.close?.();
+  }
+
+  // Start loading the CPU model during the optional remote translation.
+  // Keep the actual query and its translations in one inference batch.
+  prepareQuery() {
+    if (!this.available) return;
+    try {
+      this.encoder?.prepare?.();
+    } catch {
+      this.disable();
+    }
   }
 
   private disable() {
@@ -88,7 +101,7 @@ export class SemanticIndex {
         ' LIMIT 1',
     );
     while (!this.stopped) {
-      const scope = this.priority.values().next().value;
+      const scope = this.priority.values().next().value ?? this.warmup;
       if (
         scope?.firstPass.length ||
         !pending?.order.length ||
@@ -99,6 +112,10 @@ export class SemanticIndex {
         // batch before filling the rest of a single long document.
         let doc;
         while (scope?.firstPass.length && !doc) doc = nextFile.get(scope.bookId, scope.firstPass.pop()!);
+        if (scope && scope === this.warmup && !scope.firstPass.length) {
+          this.warmup = undefined;
+          if (!doc) continue;
+        }
         doc ??= this.db
           .prepare(
             'SELECT sc.book_id,sc.source_id FROM source_chunks sc JOIN sources s ON s.book_id=sc.book_id AND s.id=sc.source_id ' +
@@ -152,6 +169,10 @@ export class SemanticIndex {
         this.db.exec('ROLLBACK');
         throw e;
       }
+      for (const request of this.priority) {
+        if (request.needFirst && request.bookId === pending.bookId && request.ids.includes(pending.sourceId))
+          request.ready();
+      }
       await yieldTurn();
     }
   }
@@ -159,7 +180,7 @@ export class SemanticIndex {
   // A slow model must not stall the reader. Until indexing finishes, the
   // lexical index and page previews remain available over the entire corpus.
   async search(bookId: string, docs: BookSource[], questions: string[], limit = 8): Promise<Hit[][]> {
-    return (await this.searchWithSignals(bookId, docs, questions, limit)).hits;
+    return (await this.searchWithSignals(bookId, docs, questions, limit, 'evidence')).hits;
   }
 
   async searchWithSignals(
@@ -167,6 +188,7 @@ export class SemanticIndex {
     docs: BookSource[],
     questions: string[],
     limit = 8,
+    purpose: 'interactive' | 'evidence' = 'interactive',
   ): Promise<Signals> {
     const byId = new Map(docs.filter((s) => s.kind !== 'local-file').map((d) => [d.id, d]));
     if (this.stopped || !this.encoder || !this.cache || !byId.size || !questions.length || limit <= 0)
@@ -176,6 +198,9 @@ export class SemanticIndex {
       const filter = 'book_id=? AND source_id IN (' + slots(ids) + ') AND ' + eligible;
       const missing = this.db.prepare(
         'SELECT 1 FROM source_chunks WHERE ' + filter + ' AND e5_v1 IS NULL LIMIT 1',
+      );
+      const present = this.db.prepare(
+        'SELECT 1 FROM source_chunks WHERE ' + filter + ' AND e5_v1 IS NOT NULL LIMIT 1',
       );
       if (this.active && missing.get(bookId, ...ids)) {
         let resolve!: () => void;
@@ -191,22 +216,30 @@ export class SemanticIndex {
           .sort((a, b) => b.overlap - a.overlap)
           .map((item) => item.id)
           .reverse();
-        const request = { bookId, ids, firstPass, ready: resolve };
+        // A new review guide needs at least one indexed batch for checking
+        // translated evidence. Do not wait for an entire book to be encoded.
+        const request = { bookId, ids, firstPass, ready: resolve, needFirst: false };
         this.priority.add(request);
-        const timer = setTimeout(resolve, 8000);
+        // The original page and full-text indexes are already searchable.
+        // Don't block an interactive question on a full background build.
+        let timer = setTimeout(() => {
+          if (!this.stopped && purpose === 'evidence' && !present.get(bookId, ...ids)) {
+            request.needFirst = true;
+            timer = setTimeout(resolve, 8_000 - 150);
+          } else resolve();
+        }, 150);
         try {
           await Promise.race([this.active, promise]);
         } finally {
           this.priority.delete(request);
+          // Keep one bounded first pass, behind all active readers, even if
+          // the caller has already continued with keywords and page numbers.
+          if (!this.stopped && request.firstPass.length) this.warmup = request;
           clearTimeout(timer);
         }
       }
       if (this.stopped) return empty();
-      if (
-        !this.db
-          .prepare('SELECT 1 FROM source_chunks WHERE ' + filter + ' AND e5_v1 IS NOT NULL LIMIT 1')
-          .get(bookId, ...ids)
-      )
+      if (!present.get(bookId, ...ids))
         return empty(!!missing.get(bookId, ...ids));
       const queryVectors = await this.encoder.embed(questions, 'query');
       if (this.stopped || queryVectors.length !== questions.length) return empty();

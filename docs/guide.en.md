@@ -127,6 +127,8 @@ For subsequent launches use `npm start`. Open [the local bookshelf](http://127.0
 
 The published installers include a multilingual search model. For a source build, run `npm run prepare:semantic` after building, then restart LeafBook. This downloads about 135 MB. The optional `npm run prepare:semantic -- --mirror` uses a third-party mirror. Both paths check the same pinned files. Keyword and heading search still work without the model. Local search does not generate answers.
 
+Upgrading from 0.6.5 reuses existing semantic indexes. There is no need to import your files again. Source builds generate about 29 MiB of additional files locally from the downloaded model to reduce memory use. Selection shortcuts search locally. To answer your question, LeafBook still sends the selected text and relevant passages to your chosen model.
+
 ## Optional ChatGPT sign-in
 
 On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.6 uses component 0.3.4. Skip installation if sign-in already works.

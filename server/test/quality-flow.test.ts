@@ -128,6 +128,45 @@ async function scenario(
     await rm(dir, { recursive: true, force: true });
   }
 }
+it('新问题持久化后就能打开，检索未完成前可以停止，迟到的原文不能触发回答',async()=>{
+  await scenario(()=>'原有讲解。',async({store,bookId,chapterId,path,raw,post,calls})=>{
+    const root=(await post(path+'/generate')).at(-1).node;
+    const entered=Promise.withResolvers<void>();
+    const release=Promise.withResolvers<void>();
+    const search=store.groundSources.bind(store);
+    store.groundSources=async (...args)=>{
+      entered.resolve();
+      await release.promise;
+      return search(...args);
+    };
+    const take=raw(path+'/nodes/'+root.id+'/ask',{question:'例子里的平均数怎么算？',role:'leaf'});
+    try {
+      await entered.promise;
+      const first=await Promise.race([
+        take.then(async r=>{
+          const reader=r.body!.getReader();
+          const first=await reader.read();
+          const event=JSON.parse(new TextDecoder().decode(first.value).split('\n')[0]!.slice(5));
+          return {event,reader};
+        }),
+        new Promise<undefined>(resolve=>setTimeout(resolve,1000)),
+      ]);
+      expect(first?.event.type).toBe('started');
+      const id=first!.event.nodeId;
+      const current=async()=>(await store.getBook(bookId,'summary'))!.chapters.find(c=>c.id===chapterId)!.nodes[id]!;
+      expect(await current()).toMatchObject({status:'streaming',content:'',parentId:root.id});
+      await first!.reader.cancel();
+      await expect.poll(async()=> (await current()).status).toBe('error');
+      expect((await current()).generationToken).toBeUndefined();
+      release.resolve();
+      await new Promise(resolve=>setImmediate(resolve));
+      expect(calls).toHaveLength(1);
+      const done=(await post(path+'/nodes/'+id+'/retry')).at(-1);
+      expect(done).toMatchObject({type:'done',node:{id,status:'ready'}});
+    } finally {release.resolve();await take.catch(()=>{});}
+  });
+});
+
 it('同章作业分组能同时讲解，重复点同一组不接管，乱序完成后按提纲保存',async()=>{
   const gates = Array.from({length:5}, () => Promise.withResolvers<void>());
   await scenario(async (p) => {

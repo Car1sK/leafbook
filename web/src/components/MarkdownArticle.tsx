@@ -17,6 +17,7 @@ import { getCachedHighlight, highlightCodeToHtml } from '../lib/shiki';
 import { codeFence, containerPrefix, type CodeFence } from '../lib/markdown-math';
 import { workedReadingBlocks } from '../lib/worked-reading';
 import { WorkedReading } from './ChoiceExercise';
+import { ArticleWindows } from './ArticleWindows';
 import { mathOptions } from '../lib/cardMath';
 import type { AnchorQuote, KnowledgeNode, NodeCitation } from '../types';
 import { LessonChecks } from './AnswerChecks';
@@ -477,7 +478,7 @@ const ArticleBody = memo(
 
     useEffect(() => {
       if (!flashQuote || !containerRef.current) return;
-      const blocks = containerRef.current.querySelectorAll('p, li, td, blockquote');
+      const blocks = containerRef.current.querySelectorAll('p, li, td, blockquote, .read-points__row, .read-points__source');
       for (const el of blocks) {
         if (el.textContent?.includes(flashQuote)) {
           el.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -515,6 +516,15 @@ const ArticleBody = memo(
       onTextSelect({ quote: text, prefix, suffix }, range.getBoundingClientRect());
     }
 
+    const renderBlock = (block: typeof blocks[number], idx: number) => typeof block !== 'string'
+      ? <WorkedReading key={JSON.stringify([idx,block])} points={block}/>
+      : <MarkdownChunk key={idx} content={block}
+          deferCodeHighlight={idx === blocks.length - 1 && tailHasOpenFence}
+          quoteGroups={quoteGroups} citationByTag={citationByTag} onTermClick={onTermClick}
+          onHighlightClick={onHighlightClick} onCitationClick={onCitationClick}/>;
+    const windowed = markdown.length > 6000 && blocks.length > 12 &&
+      typeof IntersectionObserver !== 'undefined' && typeof ResizeObserver !== 'undefined';
+    const identity = JSON.stringify([quizContext?.bookId,quizContext?.chapterId,quizContext?.nodeId,quizContext?.turnId,quizContext?.version]);
     return (
       <div className="prose" ref={containerRef}
         onMouseDownCapture={event => {
@@ -528,19 +538,8 @@ const ArticleBody = memo(
         onKeyUp={event => { if (event.key === 'Shift') askSelection(); }}
       >
         <AnswerContext.Provider value={answer}>
-          {blocks.map((block, idx) => typeof block !== 'string'
-            ? <WorkedReading key={JSON.stringify([idx,block])} points={block}/> : (
-            <MarkdownChunk
-              key={idx}
-              content={block}
-              deferCodeHighlight={idx === blocks.length - 1 && tailHasOpenFence}
-              quoteGroups={quoteGroups}
-              citationByTag={citationByTag}
-              onTermClick={onTermClick}
-              onHighlightClick={onHighlightClick}
-              onCitationClick={onCitationClick}
-            />
-          ))}
+          <ArticleWindows key={identity} identity={identity} enabled={windowed} container={containerRef}
+            blocks={blocks} render={renderBlock} focus={flashQuote}/>
         </AnswerContext.Provider>
 
         {quizContext && <LessonChecks key={JSON.stringify([quizContext.bookId, quizContext.chapterId, quizContext.nodeId, quizContext.turnId, quizContext.version, isStreaming])}

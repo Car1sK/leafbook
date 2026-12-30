@@ -21,7 +21,18 @@ export const assets = [
   },
 ] as const;
 
-export function readAsset(folder: string, asset: (typeof assets)[number]) {
+// Derived solely from the pinned files above by prepare-semantic-runtime.mjs.
+// Keep the fp64 unigram scores and the existing uint8 table exactly as stored.
+export const runtimeAssets = [
+  { path: 'onnx/encoder.onnx', bytes: 22294264, sha256: '066b2860a22bbd645a398137acec56c6f42d54134018a13fcb4b02e3bae080e3' },
+  { path: 'lexicon.bin', bytes: 8380776, sha256: '11df4bfb4cf975ae3b505856d757866c2fc2bffbbf51d5a2f6a72dacb5c855a7' },
+] as const;
+export const wordOffset = 566447;
+export const wordCount = 250037;
+export const dimensions = 384;
+export const wordInput = '/embeddings/word_embeddings/Gather_output_0_quantized';
+
+export function readAsset(folder: string, asset: (typeof assets | typeof runtimeAssets)[number]) {
   const data = readFileSync(join(folder, asset.path));
   if (data.length !== asset.bytes || createHash('sha256').update(data).digest('hex') !== asset.sha256) {
     // The offline preparation script loads this .ts file directly in Node, outside the HTTP server.

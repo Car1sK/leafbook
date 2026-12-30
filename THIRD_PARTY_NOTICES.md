@@ -6,9 +6,9 @@ The root MIT license covers original LeafBook code, documentation and examples. 
 
 ## 本地语义检索 · Local semantic retrieval
 
-安装包包含 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) 的[量化 ONNX 文件和分词器](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)。源码用户单独下载这些文件。模型仅在本机运行。
+安装包包含 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) 的[量化 ONNX 文件和分词器](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)。源码用户单独下载这些文件。LeafBook 从这些文件生成紧凑词表，并将词向量查表移到模型计算图外，按需读取原始权重。模型仅在本机运行。
 
-The multilingual E5 model by Liang Wang and collaborators uses the [Microsoft MIT license](https://github.com/microsoft/unilm/blob/master/LICENSE). The ONNX conversion is provided by Xenova. [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) is also distributed under the MIT license.
+The multilingual E5 model by Liang Wang and collaborators uses the [Microsoft MIT license](https://github.com/microsoft/unilm/blob/master/LICENSE). The ONNX conversion is provided by Xenova. LeafBook derives a compact vocabulary and a modified ONNX graph that takes word embeddings read on demand from the original weights. [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) is also distributed under the MIT license.
 
 ```text
 MIT License

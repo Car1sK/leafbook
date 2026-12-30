@@ -1,15 +1,14 @@
 import { parentPort, workerData } from 'node:worker_threads';
-import { Tokenizer } from '@huggingface/tokenizers';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { env, InferenceSession, Tensor } from 'onnxruntime-web';
-import { assets, readAsset } from './semantic-assets.js';
+import { dimensions, readAsset, runtimeAssets, wordInput } from './semantic-assets.js';
+import { compactTokenizer, openWordTable } from './semantic-runtime.js';
 
 env.wasm.numThreads = 1;
-const tokenizer = new Tokenizer(
-  JSON.parse(readAsset(workerData, assets[1]).toString()),
-  JSON.parse(readAsset(workerData, assets[2]).toString()),
-);
-const model = await InferenceSession.create(readAsset(workerData, assets[0]), { executionProviders: ['wasm'] });
-const dimensions = 384;
+const tokenizer = compactTokenizer(workerData);
+const table = openWordTable(workerData);
+process.once('exit',table.close);
+const model = await InferenceSession.create(readAsset(workerData, runtimeAssets[0]), { executionProviders: ['wasm'] });
 
 // Mean pool non-padding tokens. For long chunks, include all windows with
 // the appropriate E5 prefix instead of discarding the end of the page.
@@ -28,6 +27,12 @@ async function embed(texts: string[], kind: 'query' | 'passage') {
   });
   windows.sort((a, b) => a.ids.length - b.ids.length);
   for (let i = 0; i < windows.length; i += 8) {
+    // Yield only between intact batches. An interactive question can pass
+    // the remaining background windows without sharing a concurrent WASM run.
+    if (kind === 'passage') {
+      await yieldTurn();
+      await answerWaitingQueries();
+    }
     const batch = windows.slice(i, i + 8);
     const width = batch.at(-1)!.ids.length;
     const inputs = new BigInt64Array(width * batch.length).fill(1n);
@@ -39,6 +44,7 @@ async function embed(texts: string[], kind: 'query' | 'passage') {
     const tensor = (data: BigInt64Array) => new Tensor('int64', data, [batch.length, width]);
     const output = await model.run({
       input_ids: tensor(inputs),
+      [wordInput]: new Tensor('uint8', table.lookup(inputs), [batch.length, width, dimensions]),
       attention_mask: tensor(mask),
       token_type_ids: tensor(new BigInt64Array(inputs.length)),
     });
@@ -82,10 +88,24 @@ async function passages(texts: string[]) {
   return vectors;
 }
 
+type Request = {id: number; texts: string[]; kind: 'query' | 'passage'};
+const waiting: Request[] = [];
+async function answerWaitingQueries() {
+  for (const {id,texts} of waiting.splice(0)) {
+    const vectors = await embed(texts,'query');
+    parentPort!.postMessage({id,vectors});
+  }
+}
+
 let chain = Promise.resolve();
-parentPort!.on('message', ({ id, texts, kind }) => {
-  chain = chain.then(async () => {
-    const vectors = kind === 'passage' ? await passages(texts) : await embed(texts, kind);
-    parentPort!.postMessage({ id, vectors });
-  });
+parentPort!.on('message', (request: Request) => {
+  if (request.kind === 'query') {
+    waiting.push(request);
+    chain = chain.then(answerWaitingQueries);
+  } else {
+    chain = chain.then(async () => {
+      const vectors = await passages(request.texts);
+      parentPort!.postMessage({id:request.id,vectors});
+    });
+  }
 });

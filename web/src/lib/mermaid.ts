@@ -3,8 +3,10 @@ import { t, uiLanguage } from './language';
 import type { ThemeId } from '../types';
 import katex from 'katex';
 import { mathOptions } from './cardMath';
+import { RenderCache } from './render-cache';
 
-const svgCache = new Map<string, string>();
+const svgCache = new RenderCache();
+let releaseRenderer: number | undefined;
 let renderQueue: Promise<unknown> = Promise.resolve();
 let renderer: ReturnType<typeof createRenderer> | undefined;
 
@@ -865,6 +867,7 @@ function renderInFrame(script: string, code: string, theme: ThemeId): Promise<st
     flowchart: { useMaxWidth: true, wrappingWidth: 260, curve: 'basis', padding: 16 },
     sequence: { useMaxWidth: true },
   };
+  window.clearTimeout(releaseRenderer);
   const {frame, port} = renderer ??= createRenderer(script);
   return new Promise((resolve, reject) => {
     // 单图加载或排版停滞时，释放队列，让后续图仍可绘制。
@@ -877,6 +880,12 @@ function renderInFrame(script: string, code: string, theme: ThemeId): Promise<st
     port.onmessage = ({data}) => {
       window.clearTimeout(timeout);
       port.onmessage = null;
+      releaseRenderer = window.setTimeout(() => {
+        if (renderer?.port !== port) return;
+        port.close();
+        frame.remove();
+        renderer = undefined;
+      }, 30_000);
       if (data.stale) reject(new MermaidChunkStaleError());
       else if (typeof data.svg === 'string') resolve(data.svg);
       else reject(new SyntaxError('Mermaid render failed'));
@@ -910,10 +919,6 @@ export function renderMermaidSvg(code: string, theme: ThemeId): Promise<string> 
       svg = await renderInFrame(script, repaired, theme);
     }
 
-    if (svgCache.size > 160) {
-      const firstKey = svgCache.keys().next().value;
-      if (firstKey !== undefined) svgCache.delete(firstKey);
-    }
     svgCache.set(key, svg);
     return svg;
   });

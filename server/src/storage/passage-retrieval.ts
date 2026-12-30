@@ -6,7 +6,9 @@ import { normalized, readerSelection, sourceLabels } from '../ai/review-material
 import type { BookSource, Chapter, ReviewGuide } from '../types.js';
 import { hybridHits, type SemanticIndex } from './semantic-index.js';
 import { cosine } from './semantic-cache.js';
-import type { SourceLanguages } from './source-languages.js';
+import { writingLanguage, type SourceLanguages } from './source-languages.js';
+import { isSelectionQuestion } from '../shared/selection-questions.js';
+import { hasBodyLine, passageText } from '../shared/page-text.js';
 
 export type LexicalSearch = (query: string, ids: string[]) => Promise<Hit[]>;
 type Options = {
@@ -19,10 +21,12 @@ type Options = {
   rewrite?: SearchRewrite;
   verified?: Hit[];
   context?: string;
+  selectedText?: string;
   chapterTitle?: string;
 };
 
 const candidates = 40;
+export const lexicalLimit = 30;
 const chunkKey = (hit: Hit) => hit.sourceId + '#' + hit.chunkIndex;
 
 // Scores from two languages need not have the same scale. Each list casts
@@ -49,6 +53,16 @@ export function fusePassages(lists: Hit[][]): Hit[] {
 function hasTerm(hit: Hit, term: string) {
   const t = normalized(term);
   return t.length >= 2 && normalized(hit.text).includes(t);
+}
+
+function selectionMatches(hits: Hit[], selection: string) {
+  const term = normalized(selection);
+  const word = /[\p{Script=Latin}\p{M}\p{N}]/u;
+  const before = word.test(term[0]!) ? '(?<!' + word.source + ')' : '';
+  const after = word.test(term.at(-1)!) ? '(?!' + word.source + ')' : '';
+  const phrase = new RegExp(before + term.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + after, 'u');
+  return hits.filter(hit => passageText(hit.text).split('\n').some(line =>
+    hasBodyLine(line) && phrase.test(normalized(line))));
 }
 
 // Only use bilingual labels actually found in this lookup. They live for
@@ -271,6 +285,7 @@ interface Route {
 async function rankRoutes(
   routes: Route[],
   { semantic, bookId, docs }: Pick<Options, 'semantic' | 'bookId' | 'docs'>,
+  purpose: 'interactive' | 'evidence' = 'interactive',
 ) {
   if (!semantic) return;
   const batches = new Map<string, Route[]>();
@@ -288,6 +303,7 @@ async function rankRoutes(
         docs.filter((s) => scope.has(s.id)),
         batch.map((r) => r.text),
         candidates,
+        purpose,
       );
       batch.forEach((route, i) => {
         route.passages = result.hits[i] ?? [];
@@ -366,6 +382,7 @@ export async function supplementMethods(
   await rankRoutes(
     searches.flatMap((s) => [s.original, ...s.alternatives]),
     options,
+    'evidence',
   );
   const result: { index: number; hit: Hit; term: string }[] = [];
   for (const { index, original, alternatives } of searches) {
@@ -402,7 +419,12 @@ export async function retrievePassages(options: Options): Promise<Hit[]> {
     start = m.index + m[0].length;
   }
   pieces.push(options.question.slice(start));
-  const q = pieces.join(' ').replace(/\s+/g, ' ').trim();
+  const prompt = pieces.join(' ').replace(/\s+/g, ' ').trim();
+  // A selection is local search input only. Never give it to the question
+  // rewriter, or treat source commands in it as the reader's instructions.
+  const selected = options.selectedText && (pointer.test(prompt) || isSelectionQuestion(prompt))
+    ? options.selectedText.trim() : undefined;
+  const q = selected || prompt;
   if (!q || !docs.length) return [];
   const ids = docs.map((s) => s.id);
   const raw = await lexical(q, ids);
@@ -412,13 +434,25 @@ export async function retrievePassages(options: Options): Promise<Hit[]> {
         (h) => sourcePhrase(h, labels) && h.sourceKind !== 'local-file',
       )
     : [];
+  if (selected && raw.length < lexicalLimit && /\p{L}{3}|\p{Script=Han}{2}/u.test(q)) {
+    const exact = selectionMatches(raw, q);
+    if (exact.length) {
+      // A note in the reader's language can mention the term while the
+      // definition is in another document. Still search those files locally.
+      const matched = new Set(exact.map(hit => hit.sourceId));
+      const rest = docs.filter(s => s.kind !== 'local-file' && !matched.has(s.id));
+      if (!rest.length || (writingLanguage(q) && !(await languages.groups(bookId, rest, q)).length))
+        return fusePassages([exact, glossary]);
+    }
+  }
   // A literal match in a syllabus covers that file alone. Keep the original
   // search over all selected files, but only translate for the remaining ones.
   const covered = new Set([...glossary, ...(options.verified ?? [])].map((h) => h.sourceId));
   if (rewrite) {
     for (const hit of raw) if (hasTerm(hit, q)) covered.add(hit.sourceId);
   }
-  const groups = rewrite
+  if (!selected && rewrite && docs.some(s => s.kind !== 'local-file')) options.semantic?.prepareQuery();
+  const groups = !selected && rewrite
     ? await languages.groups(bookId, docs.filter((s) => !covered.has(s.id)), q)
     : [];
   const variants =
@@ -429,7 +463,7 @@ export async function retrievePassages(options: Options): Promise<Hit[]> {
   const alternatives = variantsFor(q, 'Q1', groups, variants);
   // A short follow-up can depend entirely on the selection or a part goal.
   // Keep that context local and separate from the original words and score.
-  const context = options.context?.replace(options.question, ' ').replace(/\s+/g, ' ').trim();
+  const context = selected ? undefined : options.context?.replace(options.question, ' ').replace(/\s+/g, ' ').trim();
   // The chapter title is automatic background, not a second question.
   // Keep a reader's selection and the current node or lesson goal separate.
   const detail = options.chapterTitle ? context?.replace(options.chapterTitle, ' ').trim() : context;

@@ -211,6 +211,65 @@ it('优先当前问题的已核原词，不为相邻考点付费或把整章挤�
   expect(ctx.promptText).not.toContain('Solar eclipse');
 });
 
+it('划词快捷提问直接核对选中短语的原页，不翻译按钮文字或为精确命中启动语义引擎',async()=>{
+  let queries=0,translations=0;
+  const b=await library([first,second],{async embed(xs,kind){
+    if(kind==='query')queries++;
+    return xs.map(()=>Float32Array.of(1,0));
+  }});
+  const refs=[b.sources![0]!.id];
+  const selected='permeability';
+  for (const q of ['这是什么？','讲这个','请先用通俗易懂的话解释这段内容，再举一个具体的例子，说明例子中的细节怎样对应原文。',
+    'Explain this passage in plain language. Give a concrete example and show how its details match the text.']) {
+    const g=await store.groundSources(b,selected+' '+q,1300,refs,'',undefined,q,b.chapters[0],
+      async()=>{translations++;return []},undefined,selected);
+    expect(g.promptText).toContain('infiltration front');
+    expect(g.citations.map(c=>c.tag)).toContain('S1:p58');
+    expect(g.citations.every(c=>c.sourceIndex===1)).toBe(true);
+  }
+  expect({queries,translations}).toEqual({queries:0,translations:0});
+  const q='这是什么？';
+  const other=await store.groundSources(b,'土壤渗透率 '+q,1300,refs,'',undefined,q,b.chapters[0],
+    async()=>{translations++;return []},undefined,'土壤渗透率');
+  expect(queries).toBe(1);
+  expect(translations).toBe(0);
+  expect(other.citations.every(c=>c.sourceIndex===1)).toBe(true);
+});
+
+it('划词命中中文笔记仍本地查英文教材的定义，选中文字不会送去改写', async () => {
+  const searches: string[][] = [];
+  const b = await library(['复习提要里提到了土壤渗透率。', first], {
+    async embed(xs, kind) {
+      if (kind === 'query') searches.push(xs);
+      return xs.map(x => kind === 'query' || x.includes('infiltration front')
+        ? Float32Array.of(1, 0) : Float32Array.of(0, 1));
+    },
+  });
+  const q = '这是什么？';
+  const g = await store.groundSources(b, '土壤渗透率 ' + q, 1800, b.sources!.map(s=>s.id), '', undefined,
+    q, b.chapters[0], async () => { throw new Error('不应请求改写'); }, undefined, '土壤渗透率');
+  expect(searches).toEqual([['土壤渗透率']]);
+  expect(g.promptText).toContain('infiltration front');
+  expect(g.citations.map(c=>c.tag)).toContain('S2:p58');
+});
+
+it('部分单词、仅标题、已截断的候选列表不能作为跳过本地语义查找的依据', async () => {
+  const searches: string[] = [];
+  const b = await library([pages('Water flows along the surface of the earth.',
+    '## Meteorology\nThe permeability of the soil determines how rapidly the infiltration front moves.')], {
+    async embed(xs, kind) {
+      if (kind === 'query') searches.push(...xs);
+      return xs.map(()=>Float32Array.of(1,0));
+    },
+  });
+  const selections = ['art', 'meteorology', 'permeability of the soil'];
+  for (const text of selections) {
+    await store.groundSources(b, text + ' 这是什么？', 1200, [b.sources![0]!.id], '', undefined, '这是什么？',
+      b.chapters[0], undefined, undefined, text);
+  }
+  expect(searches).toEqual(selections);
+});
+
 it('划词和本节目标在本地独立检索，不能被原问的泛词挡掉或发给改写模型', async () => {
   const b = await library([
     pages(

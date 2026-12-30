@@ -1339,7 +1339,10 @@ export function createApp(options: CreateAppOptions): Express {
     });
 
     try {
-      if (res.destroyed) controller.abort();
+      if (res.destroyed) {
+        controller.abort();
+        await cancelled;
+      }
       // Switching study mode or asking for a detailed derivation only changes the
       // lecture on successful regeneration. A cancelled rewrite must keep its old guide.
       const changeFormat = canChangeFormat && !replacement && (
@@ -1347,6 +1350,34 @@ export function createApp(options: CreateAppOptions): Express {
         (job.regenerate && book.learningMode === 'fast' && initialChapter.outline?.parts.length)
       );
       const provider = forGeneration(aiProvider, bookStore.reviewEngine, bookId, concepts);
+      const startPreview = () => {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        const preview = { ...initialNode };
+        if (turnId) preview.turns = preview.turns?.map(t => t.id === turnId ? { ...t } : t);
+        const pending = getAnswer(preview, turnId);
+        delete pending.quality;
+        pending.content = seed;
+        pending.generationLanguages = languages;
+        pending.status = 'streaming';
+        delete pending.errorMessage;
+        if (!seed) delete pending.citations;
+        writeSse(res, { type:'started', nodeId, chapterId, turnId, node:preview });
+        if (isRootLecture && initialChapter.outline?.parts[0]?.exercise) {
+          writeSse(res, { type:'outline', chapterId, outline:initialChapter.outline, rootNodeId:nodeId,
+            rootNodeTitle:preview.title, outlinePartId:preview.outlinePartId });
+        }
+      };
+      // Accept a new question as soon as its node is committed. During a
+      // rewrite keep the saved answer on screen until preparation succeeds.
+      if (!rewriting) {
+        startPreview();
+        await Promise.race([new Promise<void>(resolve => setImmediate(resolve)), cancelled]);
+        signal.throwIfAborted();
+      }
       const translation = createSearchRewrite(provider, signal, () => timeout.refresh());
       const lookup = qualitySession(provider, signal, () => timeout.refresh(), 1, 'generation');
       let rechecked = false;
@@ -1382,24 +1413,7 @@ export function createApp(options: CreateAppOptions): Express {
       signal.throwIfAborted();
       const { retrofitPrefixNodes } = prompt;
       available = prompt.availableCitations;
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders?.();
-      const preview = structuredClone(initialNode);
-      const pending = getAnswer(preview, turnId);
-      delete pending.quality;
-      pending.content = seed;
-      pending.generationLanguages = languages;
-      pending.status = 'streaming';
-      delete pending.errorMessage;
-      if (!seed) delete pending.citations;
-      writeSse(res, { type:'started', nodeId, chapterId, turnId, node:preview });
-      if (isRootLecture && initialChapter.outline?.parts[0]?.exercise) {
-        writeSse(res, { type:'outline', chapterId, outline:initialChapter.outline, rootNodeId:nodeId,
-          rootNodeTitle:preview.title, outlinePartId:preview.outlinePartId });
-      }
+      if (rewriting) startPreview();
 
       const emitBody = (delta: string) => {
         partialContent += delta;

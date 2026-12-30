@@ -4,8 +4,12 @@
 
 - 复习档按题号分组的作业支持同时讲解。可逐组点选，也可一键生成还没开始的小节。最多同时生成 5 组，其余自动排队。
 - 各组可单独停止、重试或取消排队。先完成的内容可直接阅读，保存顺序仍按提纲排列。书架和目录按实际完成的小节更新进度。
+- 提问保存后立即进入回答页。划词点「这是什么」等快捷提问时，直接在本机检索选中内容，省去翻译按钮文字的等待。遇到不同语言的资料，仍会在本地查找相关原文。
+- 长文优先排版阅读位置附近的内容。本地语义检索按需读取模型，减少内存占用。升级可沿用已有索引。
 
 In Exam review, start several assignment sections together or generate all untouched groups at once. Up to five groups run in parallel. Stop, retry or cancel individual sections. Read any finished section immediately, with the outline order and progress preserved.
+
+New questions open as soon as they are saved. Selection shortcuts such as “What is this?” search the selected words locally, including across languages, without sending the button text for translation. Long chapters render near your reading position. Semantic search loads model data on demand to reduce memory use and reuses existing indexes.
 
 ## 0.6.5 · 2026-12-29
 

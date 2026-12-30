@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads';
 
 export interface Encoder {
+  prepare?(): void;
   embed(texts: string[], kind: 'query' | 'passage'): Promise<Float32Array[]>;
   close?(): void;
 }
@@ -20,11 +21,14 @@ export class LocalEncoder implements Encoder {
       workerData: this.folder,
       execArgv: [],
       env: {},
+      // Also close the read-only word table if a busy worker is terminated.
+      trackUnmanagedFds: true,
     });
     worker.on('message', ({ id, vectors }) => {
+      if (this.worker !== worker) return;
       this.pending.get(id)?.resolve(vectors);
       this.pending.delete(id);
-      if (!this.pending.size) this.idle = setTimeout(() => this.close(), 90_000).unref();
+      if (!this.pending.size) this.releaseWhenIdle();
     });
     worker.on('error', () => {
       if (this.worker === worker) this.close();
@@ -33,6 +37,16 @@ export class LocalEncoder implements Encoder {
       if (this.worker === worker) this.close();
     });
     return worker;
+  }
+
+  private releaseWhenIdle() {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.close(), 30_000).unref();
+  }
+
+  prepare() {
+    this.worker ??= this.start();
+    if (!this.pending.size) this.releaseWhenIdle();
   }
 
   embed(texts: string[], kind: 'query' | 'passage') {

@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node scripts/ocr-data.mjs && tsx watch src/dev.ts",
     "start": "node --no-warnings=ExperimentalWarning dist/index.js",
-    "build": "tsc -p tsconfig.json && node scripts/ocr-data.mjs",
+    "build": "node ../scripts/prepare-semantic-runtime.mjs && tsc -p tsconfig.json && node scripts/ocr-data.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },

@@ -903,6 +903,15 @@ html.is-switching-theme *::after {
   letter-spacing: 0.01em;
   color: var(--text-primary);
 }
+.prose-inline { display: contents; }
+.prose-window { position: relative; display: flow-root; }
+.prose-window__text {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
 .prose h1, .prose h2, .prose h3 {
   font-family: var(--heading-font);
   letter-spacing: -0.01em;
