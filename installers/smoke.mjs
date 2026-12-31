@@ -29,6 +29,10 @@ const read = (...parts) => readFileSync(join(root, ...parts));
 const entry = join(data, '.study-book-server.json');
 
 async function launch(previous) {
+  // Synchronous recognition can outlast a pooled HTTP connection on slower hosts.
+  // Finish it before opening any sockets to the test server.
+  const png = previous ? undefined : execFileSync(node, [join(import.meta.dirname,'../scripts/check-scans.mjs'),
+    join(root,'app','server','dist')], { ...options, timeout: 90_000 });
   const child = spawn(node, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = once(child, 'close');
   let output = '';
@@ -94,9 +98,7 @@ async function launch(previous) {
       const original = await get(path + '/original.pdf');
       assert(Buffer.from(await original.arrayBuffer()).equals(pdf));
     }
-    if (!previous) {
-      const png = execFileSync(node, [join(import.meta.dirname,'../scripts/check-scans.mjs'),
-        join(root,'app','server','dist')], { ...options, timeout: 90_000 });
+    if (png) {
       const response = await fetch(url + '/api/source-drafts/png', {
         method:'POST', headers:{'Content-Type':'application/octet-stream','X-File-Name':'paper.png', Origin:url},
         body:png, signal:AbortSignal.timeout(90_000),
