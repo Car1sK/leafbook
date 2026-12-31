@@ -228,7 +228,7 @@ export function readerSelection(docs: ReviewSource[], question: string) {
   for (const m of text.matchAll(/(?<![a-z0-9])s([1-9]\d*)(?![a-z0-9])/gi)) {
     const before = text.slice(last, m.index);
     excluding =
-      /(?:不(?:要|用)?(?:再)?(?:看|读|用|引用|讲|查|包括|参考)|排除|除去|去掉|跳过|忽略|不含|\b(?:except|exclude|excluding|omit|skip|without|ignore))\s*$/i.test(
+      /(?:(?:不(?:要|用)?|别)(?:再)?(?:看|读|用|引用|讲|查|包括|参考)|排除|除去|去掉|跳过|忽略|不含|\b(?:except|exclude|excluding|omit|skip|without|ignore))\s*$/i.test(
         before,
       ) ||
       (excluding && /^\s*(?:[,、]|和|及|and)\s*$/i.test(before));
@@ -572,7 +572,7 @@ export function reviewInventory(input: ReviewRequest) {
     .map((t, i) => ({ ...t, id: 'K' + (i + 1) }));
   const digest = buildOutlineCorpusDigest(
     entries.map(e => e.permitted ? e.digest : { title: t('不在读者选定范围', 'Outside the requested sources') }),
-    { explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(docs.length) },
+    { focusDirective: input.focusDirective, title: input.title, goal: input.goal, explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(docs.length) },
   );
   // The ordinary digest samples the beginning, middle and end of a long file.
   // Reserve whole missing question rows across sheets, not just the first one.

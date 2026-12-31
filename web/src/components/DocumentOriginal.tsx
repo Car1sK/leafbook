@@ -28,11 +28,17 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
 
   if (!format) return null;
   const kind = format;
-  const label = kind.toUpperCase();
+  const scan = kind === 'pdf' && !!source.meta?.scanDigest;
+  const label = scan ? t('PDF 或照片', 'PDF or photo') : kind.toUpperCase();
+  const accept = kind === 'pptx' ? '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    : scan ? '.pdf,application/pdf,.png,.jpg,.jpeg,image/png,image/jpeg' : '.pdf,application/pdf';
   async function attach(file: File) {
     setBusy(true);
     try {
-      if (uploadFormat(file) !== kind) throw new Error(t(`请选择原来的 ${label} 文件。`, `Choose the original ${label} file.`));
+      const selected = uploadFormat(file);
+      if (selected !== kind && !(scan && (selected === 'png' || selected === 'jpeg'))) {
+        throw new Error(t(`请选择原来的 ${label}。`, `Choose the original ${label}.`));
+      }
       let result = await api.attachOriginal(bookId, source.id, kind, file);
       if ('confirmImageSlides' in result) {
         const message = t(
@@ -44,7 +50,7 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
         if ('confirmImageSlides' in result) throw new Error(t('资料已变化，请刷新后再补选原件。', 'The source has changed. Refresh and select the original file again.'));
       }
       onAttached(result.source);
-      onToast(t(`${label} 原件已保存在本机，原有引用已保留。`, `Original ${label} saved locally. Existing citations are intact.`));
+      onToast(t(`${kind.toUpperCase()} 原件已保存在本机，原有引用已保留。`, `Original ${kind.toUpperCase()} saved locally. Existing citations are intact.`));
     } catch (error) {
       onToast(error instanceof Error ? error.message : t('无法保存原件，请重新选择。', 'Couldn’t save the original. Select the file again.'));
     } finally {
@@ -52,7 +58,7 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
     }
   }
   return <>
-    <input hidden ref={input} type="file" accept={kind === 'pdf' ? '.pdf,application/pdf' : '.pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation'} onChange={e => {
+    <input hidden ref={input} type="file" accept={accept} onChange={e => {
       const file = e.currentTarget.files?.[0];
       e.currentTarget.value = '';
       if (file) void attach(file);
@@ -60,7 +66,7 @@ export function AttachOriginal({ bookId, source, onAttached, onToast }: Original
     <button type="button" className="link-btn pdf-attach" disabled={busy}
       title={t(`选择当时上传的同一份 ${label}。保留原有编号和引用。`, `Select the same ${label} you uploaded before. Numbering and citations will stay intact.`)}
       onClick={() => input.current?.click()}>
-      <Upload size={12} />{busy ? t('正在核对…', 'Checking…') : t(`补选 ${label} 原件`, `Attach original ${label}`)}
+      <Upload size={12} />{busy ? t('正在核对…', 'Checking…') : scan ? t('补选 PDF 或照片', 'Attach PDF or photo') : t(`补选 ${label} 原件`, `Attach original ${label}`)}
     </button>
   </>;
 }

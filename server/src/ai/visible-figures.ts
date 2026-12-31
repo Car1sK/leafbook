@@ -1,4 +1,5 @@
 import { encode } from 'fast-png';
+import type { PDFiumPage } from '@hyzyla/pdfium';
 import { elements, type Xml } from '../shared/pptx-parts.js';
 import type { ImageRegion } from './figure-layout.js';
 
@@ -102,6 +103,15 @@ export function croppedRegion(node: Xml, size: { width: number; height: number }
   const width = size.width - left - inset('r', size.width);
   const height = size.height - top - inset('b', size.height);
   if (width >= 150 && height >= 48) return { left, top, width, height };
+}
+
+// Only the composed page includes clipping, covers, annotations and form fields.
+// Never recover the underlying image objects or invisible text for OCR.
+export function renderVisiblePage(page: PDFiumPage, maxScale = 5) {
+  const { originalWidth: w, originalHeight: h } = page.getOriginalSize();
+  const scale = Math.min(maxScale, 4000 / Math.max(w, h), Math.sqrt(11_000_000 / (w * h)));
+  if (!(scale > 0 && Math.floor(Math.min(w, h)) * scale >= 1)) throw Error('Invalid PDF page size');
+  return page.render({ render: 'bitmap', scale, colorSpace: 'Gray', renderFormFields: true });
 }
 
 // White gutters between a slide title, graph and table give the OCR engine

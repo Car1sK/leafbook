@@ -324,6 +324,7 @@ export interface ExternalSourceChunkHit {
 }
 
 export interface GroundedSourceContext {
+  reviewFocus?: import('../types.js').ReviewFocus[];
   problemNumbers?: number[];
   locationNotes?: string[];
   promptText: string;
@@ -493,6 +494,8 @@ export function buildGroundedSourceContext(params: {
   return renderExcerpts(allSources, selected, budgetChars, usedFts, toc);
 }
 
+export const scanNotice = ' · 扫描页文字由系统自动识别，数字和公式须核对原页】';
+
 // Both retrieval paths must use the same source numbering, line clipping and citation registry.
 export function renderExcerpts(allSources:ContextSource[], selected:IndexedTextChunk[], budgetChars:number, usedFts:boolean, toc=''):GroundedSourceContext {
   const blocks: string[] = toc ? [toc] : [];
@@ -503,7 +506,9 @@ export function renderExcerpts(allSources:ContextSource[], selected:IndexedTextC
 
   for (const ch of selected) {
     const tag = formatCitationTag(ch.sourceIndex, ch);
-    const header = excerptHeader(ch);
+    const scanned = ch.pageNum !== undefined && allSources[ch.sourceIndex - 1]?.meta?.scanPages?.includes(ch.pageNum);
+    const base = excerptHeader(ch);
+    const header = scanned ? base.slice(0, -1) + scanNotice : base;
     const room = remaining - header.length - 3;
     if (room <= 0) break;
     if (ch.text.length > room && ch.pageNum === undefined && ch.lineStart !== undefined) {

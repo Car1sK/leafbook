@@ -75,6 +75,8 @@ export type LearningMode = 'deep' | 'review' | 'fast';
 export type SourceDocFormat = 'pdf' | 'pptx' | 'markdown' | 'code' | 'text' | 'web';
 
 export interface BookSourceMeta {
+  scanPages?: number[];
+  scanDigest?: string;
   docFormat?: SourceDocFormat;
   slideCount?: number;
   hasExercises?: boolean;
@@ -215,6 +217,8 @@ export interface ReviewCardItem {
 }
 
 export interface AnchorQuote {
+  sourceTurnId?: string;
+  sourceVersion?: number;
   quote: string;
   prefix: string;
   suffix: string;
@@ -282,7 +286,17 @@ export type AnswerQuality = {
 };
 export type SavedQuizAnswer = Pick<QuizAttempt, 'selectedIndex' | 'correctIndex' | 'isCorrect'>;
 
+export interface ReviewFocus {
+  sourceId: string;
+  sourceHash?: string;
+  number: number;
+  pages?: number[];
+  part?: string;
+  pageOnly?: boolean;
+}
+
 export interface AnswerVersion {
+  reviewFocus?: ReviewFocus[];
   generationLanguages?: StudyLanguages;
   quality?: AnswerQuality;
   version?: number;

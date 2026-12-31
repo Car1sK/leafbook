@@ -173,6 +173,14 @@ function questionsOnlyInstructions(
   ].join('\n');
 }
 
+// A request for an original question must not send old answers, annotations or hints.
+function questionPrompt(instructions:string, question:string, grounded:GroundedSourceContext) {
+  return {
+    instructions, messages:[{role:'user' as const, content:[grounded.promptText,question.trim()].join('\n\n')}],
+    availableCitations:grounded.citations, evidence:grounded.promptText,
+  };
+}
+
 function parsedSourceRefs(value: unknown): { sourceRefs?: string[] } {
   if (!Array.isArray(value)) return {};
   return { sourceRefs: [...new Set(value.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean))].slice(0, MAX_SOURCE_REFS) };
@@ -205,7 +213,7 @@ export function buildOutlinePrompt(input: StudyLanguages & {
   messages: ChatMessage[];
 } {
   if (input.learningMode === 'review') return buildReviewOutlinePrompt(input);
-  const digest = buildOutlineCorpusDigest(input.sources, { explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(input.sources?.length) });
+  const digest = buildOutlineCorpusDigest(input.sources, { focusDirective: input.focusDirective, title: input.title, goal: input.goal, explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(input.sources?.length) });
 
   const en = languageOf(input) === 'en';
   const task = en ? [
@@ -359,7 +367,7 @@ export function buildNextChapterPrompt(
   direction: string,
 ): { instructions: string; messages: ChatMessage[] } {
   const digest = book.learningMode === 'review' ? reviewInventory(book).digest :
-    buildOutlineCorpusDigest(book.sources, { explanationLanguage: book.explanationLanguage, totalBudgetChars: outlineBudget(book.sources?.length, 14_000) });
+    buildOutlineCorpusDigest(book.sources, { focusDirective: book.focusDirective, title: book.title, goal: book.goal, explanationLanguage: book.explanationLanguage, totalBudgetChars: outlineBudget(book.sources?.length, 14_000) });
   const en = languageOf(book) === 'en';
   const task = en ? [
     'Plan exactly one new chapter at the end of the book. Build on existing chapters without repeating them. Distill the new direction into a short, precise textbook title without numbering. Use one or two sentences to specify the core question, scope, focus and any requested exam task. Include 3–5 key concepts.',
@@ -618,7 +626,7 @@ export function buildAdaptOutlinePrompt(params: {
     params.book.learningMode === 'review' ? reviewInventory({
       ...params.book, focusDirective:[params.userNote, book.focusDirective].filter(Boolean).join('\n'),
     }).digest :
-      buildOutlineCorpusDigest(params.book.sources, { explanationLanguage: params.book.explanationLanguage, totalBudgetChars: outlineBudget(params.book.sources?.length) }),
+      buildOutlineCorpusDigest(params.book.sources, { focusDirective: params.book.focusDirective, title: params.book.title, goal: params.book.goal, explanationLanguage: params.book.explanationLanguage, totalBudgetChars: outlineBudget(params.book.sources?.length) }),
     ...(unassigned.length ? [(en ? 'Unassigned reader sources: ' : '尚未分配到章节的用户资料编号：') + unassigned.join(en ? ', ' : '，')] : []),
   ];
 
@@ -1594,7 +1602,9 @@ export function buildTrunkContinuationPrompt(params: {
     `6. ${ANTI_SYCOPHANCY_RULE}`,
     '7. 不要输出重复的大标题（界面已用小节衔接条展示读者的提问）。',
   ];
-  const instructions = questionsOnlyInstructions(params.book, params.chapter, params) ?? [
+  const only = questionsOnlyInstructions(params.book, params.chapter, params);
+  if (only && mode === 'review') return questionPrompt(only, params.question, grounded);
+  const instructions = only ?? [
     ...learningInstructions(book, '', params.question),
     ...task,
   ].join('\n');
@@ -1748,9 +1758,11 @@ export function buildFollowupPrompt(params: {
     params.groundedSources ??
     chapterExcerpts(params.book, params.chapter, `${params.anchor?.quote ?? ''} ${params.question} ${params.chapter.title}`);
 
+  if (only && mode === 'review') return questionPrompt(only, params.question, grounded);
   const task = en ? [
     'Address the current question about the selected concept in Markdown. Use the history for context. Only the last request is active. Skip greetings. Write formulas as $...$ or $$...$$.',
     ...(mode === 'review' ? [
+      'For a question about a paper, use only the current excerpts for facts. Earlier replies can explain intent but are not evidence. If the target is missing or ambiguous, say what is missing or ask which paper or problem. Never substitute a different one. Cite the specific statement and solution separately.',
       'Identify the exact step in question. Explain why it works and what to write next using the given conditions. For variants show what changes in the method or result. Substitute values directly and justify each step. If asked for an exam answer, give the answer and required reasons in order for each part. Never invent marks. Avoid unrelated background, a chapter recap or unsolicited exercises. Mark only essential concepts as [[term]].',
     ] : [
       'Give the direct answer first, then connect it to the principle, a concrete example or the earlier explanation. Choose up to four new terms for further questions. ' + termsEn,
@@ -1765,6 +1777,7 @@ export function buildFollowupPrompt(params: {
       : '你正在陪伴读者精读一本个人知识书本，回答他在阅读过程中原地发起的子对话深挖。',
     ...(params.beforeTurnId ? ['这是同一节点内继续提问，承接前面的对话，只回答最后一问，不要重讲已经解释过的内容。'] : []),
     '写作规范（Markdown）：',
+    ...(mode === 'review' ? ['问到具体资料时，按本轮取得的原文解释，题干和解答分别标明出处。历史回答仅帮助理解指代。题目有歧义时先确认卷名或题号，缺少材料时指出缺项，不能用其他题代替。'] : []),
     mode === 'review' ? '需要公式时直接代入当前条件，解释每一步为何成立。没有评分标准时不自行分配分值。' :
       '1. 直接切入读者划选的知识点和具体疑问，先给出一针见血的核心回答，再展开原理解释、直觉例子或与前文的联系。',
     mode === 'fast'

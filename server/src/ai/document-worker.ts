@@ -8,12 +8,20 @@ const { cleanExtractedText, SourceError } = await import('./source-text.js');
 async function parse(job: WorkerJob) {
   if (job.format === 'pdf') {
     const { parsePdf } = await import('./pdf-parser.js');
-    return parsePdf(job.bytes, job.title, job.original);
+    return parsePdf(job.bytes, job.title, job.original, job.localScan);
   }
   if (job.format === 'pptx') {
     const { parsePptx } = await import('./pptx-parser.js');
     const { bytes } = job;
     return parsePptx(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), job.title);
+  }
+  if (job.format === 'png' || job.format === 'jpeg') {
+    const {imagePdf} = await import('./image-pdf.js');
+    return {pdf:imagePdf(job.format, Buffer.from(job.bytes.buffer, job.bytes.byteOffset, job.bytes.byteLength))};
+  }
+  if ('title' in job) {
+    const {parseStudyDocument} = await import('./study-document.js');
+    return parseStudyDocument(job.format, Buffer.from(job.bytes.buffer, job.bytes.byteOffset, job.bytes.byteLength), job.title);
   }
   const text = new TextDecoder().decode(job.bytes);
   if (job.format === 'html') {

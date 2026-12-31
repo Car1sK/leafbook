@@ -42,6 +42,7 @@ const source = z.object({
   origin: text(4096).optional(), addedAt: date,
   meta: z.object({
     docFormat: z.enum(['pdf', 'pptx', 'markdown', 'code', 'text', 'web']).optional(),
+    scanPages: boundedList(positive.max(3000),3000).optional(), scanDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     slideCount: positive.optional(), pageCount: positive.optional(), lineCount: positive.optional(),
     hasExercises: z.boolean().optional(), referencesExcludedCount: count.optional(),
     skeletonSummary: text(20_000).optional(), authorityLabel: text(200).optional(),
@@ -60,6 +61,8 @@ const quality = z.object({
 }).strict();
 
 const response = z.object({
+  reviewFocus: z.array(z.object({ sourceId:id, sourceHash:text(128).optional(), number:positive.max(99_999),
+    pageOnly:z.boolean().optional(), part:z.string().regex(/^(?:[a-z]|\d{1,2})$/).optional(), pages:z.array(positive.max(99_999)).max(3000).optional() }).strict()).max(300).optional(),
   generationLanguages: studyLanguagesSchema.optional(),
   quality: quality.optional(),
   content: text(4_000_000), status: z.enum(['ready', 'error']),
@@ -90,6 +93,7 @@ const node = liveAnswer.extend({
   mastery: z.enum(['digesting', 'mastered']).optional(),
   generationToken: text(256).optional(), createdAt: date, updatedAt: date,
   anchor: z.object({
+    sourceTurnId: z.union([id,z.literal('')]).optional(), sourceVersion:positive.optional(),
     quote: text(2000), prefix: text(1000), suffix: text(1000),
     termClick: z.boolean().optional(), sourceNodeId: id.optional(),
   }).strict().optional(),

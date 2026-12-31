@@ -1,3 +1,4 @@
+import type { StudyFormat, ImageFormat } from '../shared/upload-format.js';
 import { Worker } from 'node:worker_threads';
 import type { BookSourceMeta, SourceDocument } from '../types.js';
 import { DOCUMENT_UPLOAD_MB, MAX_SOURCES_PER_BOOK } from '../source-limits.js';
@@ -7,15 +8,18 @@ export type ParseJob = {
   format: 'pdf' | 'pptx';
   bytes: Uint8Array;
   title: string;
+  localScan?: boolean;
   original?: Pick<SourceDocument, 'content' | 'meta'>;
 };
 type WebJob = { format: 'html' | 'text'; bytes: ArrayBuffer };
-export type WorkerJob = ParseJob | WebJob;
+type StudyJob = { format: StudyFormat; bytes: Uint8Array; title: string };
+type ImageJob = { format: ImageFormat; bytes: Uint8Array; title: string };
+export type WorkerJob = ParseJob | WebJob | StudyJob | ImageJob;
 type Result = { content: string; meta: BookSourceMeta };
-type PdfResult = Result & { pageCount: number };
+type PdfResult = Result & { pageCount: number; scanPages?: number[] };
 type PptxResult = Result & { slideCount: number; hasText: boolean };
 type WebResult = { title?: string; content: string };
-type Parsed = PdfResult | PptxResult | WebResult;
+type Parsed = PdfResult | PptxResult | WebResult | Result | {pdf:Uint8Array};
 type Reply = { result: Parsed } | { error: string; en: string };
 type Entry = {
   job: WorkerJob;
@@ -143,6 +147,8 @@ const pages = parserQueue(true);
 export function parseDocument(job: ParseJob & { format: 'pdf' }, signal?: AbortSignal): Promise<PdfResult>;
 export function parseDocument(job: ParseJob & { format: 'pptx' }): Promise<PptxResult>;
 export function parseDocument(job: WebJob, signal?: AbortSignal): Promise<WebResult>;
+export function parseDocument(job: StudyJob, signal?: AbortSignal): Promise<Result>;
+export function parseDocument(job: ImageJob, signal?: AbortSignal): Promise<{pdf:Uint8Array}>;
 export function parseDocument(job: WorkerJob, signal?: AbortSignal) {
   const enqueue = job.format === 'html' || job.format === 'text' ? pages : documents;
   return enqueue(job, signal);

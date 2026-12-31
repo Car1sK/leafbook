@@ -291,6 +291,7 @@ export function openStudyBookDatabase(dbPath: string): DatabaseSync {
   ensureColumn('nodes', 'outline_part_id', 'TEXT');
   ensureColumn('nodes', 'turns_json', 'TEXT');
   ensureColumn('nodes', 'quality_json', 'TEXT');
+  ensureColumn('nodes', 'review_focus_json', 'TEXT');
   ensureColumn('nodes', 'answer_number', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('nodes', 'answer_count', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('quiz_attempts', 'review_skipped', 'INTEGER NOT NULL DEFAULT 0');

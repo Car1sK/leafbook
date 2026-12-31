@@ -286,3 +286,137 @@ it('旧中断的分支与节点内回答都能从原句接续，不重复末句�
   expect(duplicate.at(-1)).toMatchObject({ type: 'error' });
   expect((await node()).versionCount).toBe(2);
 });
+
+async function twoPapers(missing = false) {
+  await store.setBookLearningMode(bookId, 'review');
+  for (const year of [2025, 2026]) {
+    await store.addBookSource(bookId, {
+      kind: 'file', title: year+'期末试卷', meta:{docFormat:'pdf',pageCount:1},
+      content: '<!-- page:1 -->\n' + (missing && year===2026 ? '' :
+        '## 第3题\n条件-'+year+' 已知均值为5。\n（1）求样本均值。\n（2）为什么不能等于总体均值？\n答案：密答-'+year+'。\n') +
+        '## 第4题\n干扰-'+year+' 计算标准差。',
+    });
+  }
+  await store.mutateBook(bookId,b=>{ b.chapters[0]!.sourceRefs=b.sources!.slice(1).map(s=>s.id); });
+}
+
+it('复习档按年份和卷名点题，不掺同章同号题，缺题不换卷', async () => {
+  await twoPapers();
+  replies.push('这里是原题 [S3:p1]','两卷对照 [S2:p1] [S3:p1]');
+  await send('/turns',{question:'2026期末试卷第3题怎么做？'});
+  expect(inputs[0]).toContain('条件-2026');
+  expect(inputs[0]).not.toMatch(/条件-2025|干扰-/);
+  await send('/turns',{question:'比较2025期末试卷第3题和2026期末试卷第4题'});
+  expect(inputs[1]).toContain('条件-2025');
+  expect(inputs[1]).toContain('干扰-2026');
+  expect(inputs[1]).not.toMatch(/条件-2026|干扰-2025/);
+});
+
+it('只要原题且指定卷缺题时，不拿同号题补位或泄露历史答案',async()=>{
+  await twoPapers(true);
+  replies.push('另卷答案 暗号-OLD [S2:p1]','没有找到');
+  await send('/turns',{question:'S2 第3题怎么做？'});
+  await send('/turns',{question:'只要2026期末试卷第3题原题，别告诉我答案'});
+  expect(inputs[1]).not.toMatch(/条件-|干扰-|密答|暗号-OLD/);
+  expect(inputs[1]).toMatch(/未找到|未定位/);
+});
+
+it('同页接续到小问，即便回答省略引文也能回到原题，换卷和重试分开取材',async()=>{
+  await twoPapers();
+  replies.push('按均值解题','第2问 [S3:p1]','换到前一年 [S2:p1]','重做 [S3:p1]');
+  await send('/turns',{question:'讲2026年期末卷第三题'});
+  const t=(await send('/turns',{question:'第二问为什么不等于？'})).at(-1).node.turns[1];
+  await send('/turns',{question:'那2025期末试卷第3题呢'});
+  await send('/turns/'+t.id+'/retry',{regenerate:true});
+  for(const i of [0,1,3]){
+    expect(inputs[i]).toContain('条件-2026');
+    expect(inputs[i]).not.toMatch(/条件-2025|干扰-/);
+  }
+  expect(inputs[2]).toContain('条件-2025');
+  expect(inputs[2]).not.toMatch(/条件-2026|干扰-/);
+});
+
+it('复习档锁定后置卷名和年份，缺题不去其他卷补齐',async()=>{
+  await twoPapers(true);
+  for(const question of ['讲解第3题，来自2026期末试卷','只要原题，2026年的第3题','2026 期末试卷 第3题原题，别给答案']){
+    replies.push('缺题');
+    await send('/turns',{question});
+    expect(inputs.at(-1)).not.toMatch(/条件-|干扰-|密答/);
+    expect(inputs.at(-1)).toMatch(/未找到|未定位/);
+  }
+});
+it('编号与卷名混写、显式排除卷和同卷小问',async()=>{
+  await twoPapers();
+  replies.push('两卷对比','均值','继续');
+  await send('/turns',{question:'S3 第3题对比2025期末试卷第4题'});
+  expect(inputs[0]).toMatch(/条件-2026/);
+  expect(inputs[0]).toMatch(/干扰-2025/);
+  expect(inputs[0]).not.toMatch(/干扰-2026|条件-2025/);
+  await send('/turns',{question:'别用 S2，只看 S3 第3题第1问'});
+  expect(inputs[1]).toContain('求样本均值');
+  expect(inputs[1]).not.toMatch(/条件-2025|不能等于|干扰-/);
+  await send('/turns',{question:'那（2）呢？'});
+  expect(inputs[2]).toMatch(/为什么不能等于总体均值/);
+  expect(inputs[2]).not.toMatch(/干扰-|条件-2025/);
+});
+
+it('两组卷题的小问分别匹配，题中年份不作为卷别，再问整题取回全部小问',async()=>{
+  await twoPapers();
+  replies.push('比较两年份','第二问','原题','解释第二道');
+  await send('/turns',{question:'比较 S2 第3题第1问和 S3 第3题第2问'});
+  expect(inputs[0]!.match(/不能等于总体均值/g)).toHaveLength(1);
+  await send('/turns',{question:'S3 第3题第1问为什么用2024年样本均值？'});
+  expect(inputs[1]).toContain('条件-2026');
+  await send('/turns',{question:'只要第3题的原题'});
+  expect(inputs[2]).toContain('不能等于总体均值');
+  expect(inputs[2]).not.toMatch(/密答|干扰-/);
+});
+
+it('单卷资料也不能替代缺年的试卷，扫描件数字序号可单独检索', async()=>{
+  await store.setBookLearningMode(bookId,'review');
+  await store.addBookSource(bookId,{kind:'file',title:'2025期末试卷',meta:{docFormat:'pdf',pageCount:1,scanPages:[1]},
+    content:'<!-- page:1 -->\n16. Solve a sum. OTHER16\n17. Find the salinity. RIGHT17\n18、下一题 OTHER18'});
+  replies.push('缺少','原题');
+  await send('/turns',{question:'2026年期末卷第3题'});
+  expect(inputs[0]).not.toMatch(/RIGHT17|OTHER/);
+  expect(inputs[0]).toMatch(/未找到|未定位/);
+  await send('/turns',{question:'2025年期末卷第17题'});
+  expect(inputs[1]).toContain('RIGHT17');
+  expect(inputs[1]).not.toContain('OTHER');
+});
+
+it('指定页只是为重号题消歧时，追问能读同一题的下一页，明确只看本页则不扩展', async()=>{
+  await store.setBookLearningMode(bookId,'review');
+  await store.addBookSource(bookId,{kind:'file',title:'跨页习题',meta:{docFormat:'pdf',pageCount:3},
+    content:'<!-- page:1 -->\n## 第3题 共同条件。\n（1）第一问。\n<!-- page:2 -->\n（2）接续条件。\n<!-- page:3 -->\n## 第3题 邻题干扰。'});
+  replies.push('已找到','按前题','只看首页','仍在首页');
+  for(const question of ['S2 第1页第3题','第二问呢？','只看 S2 第1页第3题','第二问呢？']) await send('/turns',{question});
+  expect(inputs[1]).toContain('接续条件');
+  expect(inputs[1]).not.toContain('邻题干扰');
+  expect(inputs[3]).not.toMatch(/接续条件|邻题干扰/);
+});
+it('查答案仅配对唯一的同名解答卷，之后可接着问原题',async()=>{
+  await twoPapers();
+  await store.addBookSource(bookId,{kind:'file',title:'2026期末试卷参考答案',content:'第3题 分卷解答依据。'});
+  replies.push('解法','只给原题');
+  await send('/turns',{question:'讲解2026年期末卷第3题的答案'});
+  expect(inputs[0]).toContain('分卷解答依据');
+  await send('/turns',{question:'只要原题'});
+  expect(inputs[1]).toContain('条件-2026');
+  expect(inputs[1]).not.toMatch(/密答|分卷解答依据/);
+});
+
+it('追问老师对本题条件的讲法，查到原课件后还能回到同一题', async()=>{
+  await twoPapers();
+  for (const [i,body] of ['练习记录，没有课堂内容。','定义：样本均值是变量和除以样本数。LECTURE-HIT'].entries())
+    await store.addBookSource(bookId,{kind:'file',title:'课堂讲义 '+(i+1),content:'<!-- page:6 -->\n'+body,meta:{docFormat:'pdf',pageCount:6}});
+  replies.push('均值','据课件 [S5:p6]','回来');
+  await send('/turns',{question:'讲 S3 第3题'});
+  await send('/turns',{question:'老师在课堂上怎么解释这个条件的？'});
+  expect(inputs[1]).toContain('LECTURE-HIT');
+  expect(inputs[1]).toContain('S5:p6');
+  expect(inputs[1]).not.toMatch(/练习记录|密答-|干扰-/);
+  await send('/turns',{question:'第二问为什么不等于？'});
+  expect(inputs[2]).toContain('条件-2026');
+  expect(inputs[2]).not.toMatch(/条件-2025|干扰-/);
+});

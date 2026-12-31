@@ -82,7 +82,9 @@
   max-height: 130px;
   overflow-y: auto;
 }
-.source-progress { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.source-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; }
+.source-progress [role="status"] { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.sources-upload-box .source-progress { min-height: 38px; justify-content: center; }
 .source-picker { display: grid; gap: 5px; min-width: 0; flex: 1; }
 .source-picker select { text-overflow: ellipsis; }
 .source-inspector__bar button, .source-inspector__meta-right { flex-shrink: 0; }

@@ -2,7 +2,7 @@
 
 [English home](../README.en.md) · [Run from source](#run-from-source) · [中文指南](guide.md)
 
-LeafBook 0.6.6 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
+LeafBook 0.7.0 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
 
 ## Choose your languages
 
@@ -79,7 +79,13 @@ Once the first section starts, open **Show outline**. Select **Generate** for th
 
 Use **Go to** to read a section, **Stop** to stop just that section or **Cancel** to remove a queued section. You can switch chapters in the same book. Returning to the shelf or closing the page stops the requests started on that page.
 
-In Exam review, you can name an uploaded paper or select a sentence that names it and ask “Explain this”. LeafBook prioritizes an unambiguous match for that turn. Unless you or the chapter have restricted the sources, it can also look for matching passages in later uploads to this book. The original outline stays intact. If multiple files share a name, specify a source ID.
+### Find a question
+
+In **Exam review**, ask about a paper by name or select a phrase in a question to ask about it. If several papers share a question number, include the title or source ID (such as `S2`) in your request. Unless you or the chapter restrict the search, LeafBook also checks later uploads without changing the outline.
+
+- **Several questions on one page.** Try “In the 2026 Final, explain Question 4” or “Explain S2 page 3 Question 4”. You can use English or Chinese numbering, including `S2 第 3 页第 4 题`.
+- **Follow up.** Once LeafBook has located a single question, ask “Why does part b work?” It can return to that question even if the previous answer omitted the citation. An explicit change such as “Explain Question 5” or “Switch to S3 Question 4” takes priority. If the last turn covered several papers or questions, specify both the paper and the number.
+- **Practice first.** Ask “Show S2 Question 4 and its subparts only, no answers or explanations.”
 
 If a solution spans several pages, ask “Explain the worked solution on S3p8”. LeafBook prioritizes that page and checks nearby pages in the same document for matching question numbers, continuation headings and answer labels. You can also select “S3 page 8” and ask “How does this page relate to page 7?” When the preceding citation is clear, try “Continue on the next page”. To limit the search, say “Only use S3 page 8”.
 
@@ -88,11 +94,28 @@ If a solution spans several pages, ask “Explain the worked solution on S3p8”
 1. On the bookshelf, choose **Exam review**, enter a course title and use **Upload exam materials** to select a PDF. Try the [public practice sheet](../examples/bounds/practice.pdf) first if you want to avoid sharing personal material.
 2. In **Scope and requirements**, try `Explain Question 1 on page 2. Give the final exam answer in English.` Choose **Generate outline**. Without a syllabus, LeafBook will infer topics from your material.
 3. Open a lesson and click a citation to verify the source. Select a phrase to ask about it. In a side conversation, **Ask** continues the discussion and **New branch** starts a new one. To try an alternative route through the lesson, use the branch button between sections.
-4. If a page has no searchable text, run OCR on image-only scans and import the result. Check numbers and chart labels against the original. PowerPoint previews are static, so fonts and shapes can differ and embedded audio and video will not play.
-
-Each book accepts up to 300 personal sources. Individual PDFs and PPTX files can be up to 30 MiB, with up to 3,000 pages per PDF. UTF-8 text and Markdown files can be up to 10 MiB. Convert legacy PowerPoint files to PPTX or PDF first.
+4. Check numbers, symbols and chart labels against the original. PowerPoint previews are static, so fonts and shapes can differ and embedded audio and video will not play.
 
 For a longer course, choose **Deep study** and continue section by section. **Quick lookup** covers a single question.
+
+### Import scans and other files
+
+Select local files when creating a book or add them to an existing book. Each book accepts up to 300 personal sources, with up to 2 million extracted characters per file.
+
+| File | Limit per file | How to check the source |
+|---|---|---|
+| PDF (including scans), PPTX | 30 MiB | Open a citation to see the page or slide. Each PDF can have up to 3,000 pages. |
+| PNG, JPEG (.jpg, .jpeg) | 30 MiB | Each photo is saved locally as a one-page PDF. |
+| Word (.docx), EPUB, Excel (.xlsx) | 30 MiB | Check headings or line numbers in books and documents, or sheet names and row numbers in Excel. |
+| CSV, TSV, UTF-8 text, Markdown, code | 10 MiB | Use line numbers and, for tables, column headers. |
+
+Convert older .doc, .xls and .ppt files to their newer formats first. Word, EPUB and spreadsheet imports keep only text and section or row references. LeafBook does not retain the files or their layout. Excel formulas use saved results without recalculation.
+
+**Scans and photos** are read offline on your CPU. Desktop installers include RapidOCR (PP-OCRv6). [Source builds](#run-from-source) default to Tesseract. PDFs imported by URL use only the existing text layer. Download a scanned PDF first, then import the local file.
+
+If recognition stops, **select the same file again within a day** to reuse pages with recognized text. If no text was found, try a clearer scan. Check question numbers, decimal points, minus signs and other symbols against the page before solving a problem.
+
+Photos must fit within 25 megapixels and 16,000 pixels per side. The converted PDF must also fit within 30 MiB. PPTX, DOCX, EPUB and XLSX files can expand to 50 MiB, with up to 8 MiB per text part. PDFs and plain text imported by URL are limited to 15 MiB.
 
 ## Learn by doing
 
@@ -123,6 +146,8 @@ npm start
 
 For subsequent launches use `npm start`. Open [the local bookshelf](http://127.0.0.1:4310) or the address printed in the terminal if the default port is busy.
 
+For scans and photos, the default reader is Tesseract. To use the same RapidOCR (PP-OCRv6) models as the desktop installers, run `npm run prepare:scans` after building. This downloads and verifies the models. Restart LeafBook to use them.
+
 ### Local search
 
 The published installers include a multilingual search model. For a source build, run `npm run prepare:semantic` after building, then restart LeafBook. This downloads about 135 MB. The optional `npm run prepare:semantic -- --mirror` uses a third-party mirror. Both paths check the same pinned files. Keyword and heading search still work without the model. Local search does not generate answers.
@@ -131,7 +156,7 @@ Upgrading from 0.6.5 reuses existing semantic indexes. There is no need to impor
 
 ## Optional ChatGPT sign-in
 
-On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.6.6 uses component 0.3.4. Skip installation if sign-in already works.
+On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.7.0 uses component 0.3.4. Skip installation if sign-in already works.
 
 1. Choose **ChatGPT sign-in**, then **Download component** to open the [component repository](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
 2. Open `sign-in-chatgpt-leafbook-0.3.4.sb-login` and select **Download raw file**. Do not save the web page.
@@ -141,7 +166,7 @@ From source, use `npm run enable:chatgpt` or `npm run enable:chatgpt -- <path>`,
 
 ## Data and network access
 
-The database, index and original PDFs and slides are stored locally. Original files are not sent to models. Remote providers may receive text extracted from them, including diagram labels, relevant passages from long sources, **entire short sources or selected code**, and source summaries during outline generation. Cross-language search may use an extra model request to rephrase a question. Cross-book references attach only the concept names you select for that one question.
+LeafBook stores the database, index, PDFs and slides locally. Photos are stored as one-page PDFs. Original files are not sent to models. Remote providers may receive text extracted from them, including text recognized in scans, photos and diagrams, relevant passages from long sources, **entire short sources or selected code**, and source summaries during outline generation. Cross-language search may use an extra model request to rephrase a question. Cross-book references attach only the concept names you select for that one question.
 
 Local Ollama keeps inference on your device. **Auto-match public sources** is off by default. If enabled, it uses your book title online. **Find public sources** is a separate action that also uses the chapter title. Remote images load on request. You can turn off periodic GitHub update checks in Settings.
 
@@ -156,6 +181,6 @@ Quit LeafBook before copying the entire `data` folder. The installer and a sourc
 - **Linux** — `~/.local/share/leafbook/data` or `$XDG_DATA_HOME/leafbook/data`
 - **Source** — `data` in the project root
 
-When migrating to a fresh installation, copy the full folder **before first launch**. Never overwrite an existing library. To combine libraries, back up both and import individual JSON exports. Reattach PDF and PPTX originals separately. JSON exports contain extracted text and notes, so review them before sharing. Reconfigure credentials on a new computer.
+When migrating to a fresh installation, copy the full folder **before first launch**. Never overwrite an existing library. To combine libraries, back up both and import individual JSON exports. Single-book JSON exports (up to 256 MiB) contain extracted text and notes but omit PDFs, slides and photos. Review them before sharing. After restoring, reattach the original PDF, PPTX or photo. For scans and photos, select the same file you imported. Reconfigure credentials on a new computer.
 
 [Return to LeafBook](../README.en.md) · [Contribute](../CONTRIBUTING.md#for-contributors) · [Report security issues privately](../SECURITY.md#private-reporting)

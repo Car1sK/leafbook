@@ -57,6 +57,8 @@ export type LearningMode = 'deep' | 'review' | 'fast';
 export type SourceDocFormat = 'pdf' | 'pptx' | 'markdown' | 'code' | 'text' | 'web';
 
 export interface BookSourceMeta {
+  scanPages?: number[];
+  scanDigest?: string;
   docFormat?: SourceDocFormat;
   pageCount?: number;
   slideCount?: number;
@@ -210,6 +212,8 @@ export interface AnchorQuote {
   suffix: string;
   termClick?: boolean;
   sourceNodeId?: string;
+  sourceTurnId?: string; // 空串表示节点首答，缺省表示未记录来源轮次。
+  sourceVersion?: number;
 }
 
 export interface ChapterOutlinePart {

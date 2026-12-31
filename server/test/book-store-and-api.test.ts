@@ -40,6 +40,7 @@ import {
   parseWindowsProxyServer,
   ProxyManager,
 } from '../src/http/proxy.js';
+import { sourceContentHash } from '../src/ai/local-files.js';
 import { BookStore, exportBookJson, exportBookMarkdown, MAX_CHAPTERS_PER_BOOK } from '../src/storage/book-store.js';
 import { SettingsStore } from '../src/storage/settings-store.js';
 import type { Book, StreamSseEvent } from '../src/types.js';
@@ -819,7 +820,7 @@ describe('Study Book Server API & concurrency invariants', () => {
       const id = book.sources![1]!.id;
       expect(chapter.sourceRefs).toEqual([id]);
       const { skeletonSummary, ...visibleMeta } = source.meta;
-      expect(book.sources![1]!.meta).toEqual(visibleMeta);
+      expect(book.sources![1]!.meta).toEqual({...visibleMeta,contentHash:sourceContentHash(bound)});
       expect(book.sources![1]).not.toHaveProperty('content');
       expect((await env.bookStore.getBookSource(book.id, id))?.meta?.skeletonSummary).toBe(skeletonSummary);
       expect(calls[0]).not.toContain('3 到 12 章');

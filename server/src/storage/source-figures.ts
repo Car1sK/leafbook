@@ -4,8 +4,9 @@ import type { BookSource, PageFigure } from '../types.js';
 import type { OriginalFormat } from '../shared/document-format.js';
 import { figureNotice, figureRowPrefix, withoutPagePlaceholders } from '../shared/page-text.js';
 import { uiText } from '../languages.js';
+import { MAX_SOURCE_CHARS } from '../source-limits.js';
 
-export type FigureFile = { path: string; format: OriginalFormat; digest: string; size: number };
+export type FigureFile = { path: string; format: OriginalFormat; digest: string; size: number; scanPages?: number[] };
 export interface FigureReader {
   read(file: FigureFile): Promise<PageFigure[]>;
   close(): void;
@@ -73,24 +74,47 @@ export class SourceFigures {
       'INSERT OR REPLACE INTO source_figures(book_id,source_id,digest,extra_chars,figures) ' +
         'SELECT book_id,source_id,digest,?,? FROM source_pdf_links WHERE book_id=? AND source_id=? AND format=? AND digest=?',
     );
+    const scans = this.db.prepare(`
+      SELECT json_extract(meta_json,'$.scanPages') AS pages, json_extract(meta_json,'$.pageCount') AS total
+      FROM sources WHERE book_id=? AND id=? AND json_valid(meta_json)
+    `);
+    // A full-document cache can serve a scanned copy unless the worker may
+    // have stopped at the text limit. A partial cache needs the same exclusions.
+    const cache = this.db.prepare(`
+      SELECT f.figures FROM source_pdf_links l
+      JOIN source_figures f ON f.book_id=l.book_id AND f.source_id=l.source_id AND f.digest=l.digest
+      JOIN sources s ON s.book_id=l.book_id AND s.id=l.source_id
+      WHERE l.format=? AND l.digest=? AND (l.format<>'pdf' OR
+        coalesce(CASE WHEN json_valid(s.meta_json) THEN json_extract(s.meta_json,'$.scanPages') END,'[]')
+          IN (?, CASE WHEN f.extra_chars < ? THEN '[]' END))
+      LIMIT 1
+    `);
     while (!this.stopped) {
       const queued = links.all(this.priority ?? '').filter(r => !this.failed.has(String(r.digest)));
       const link = (queued.find(r => r.book_id === this.priority && this.focused.has(String(r.source_id))) ??
         queued[0]) as unknown as Link | undefined;
       if (!link) break;
       try {
-        const cached = this.db
-          .prepare('SELECT figures FROM source_figures WHERE digest=? LIMIT 1')
-          .get(link.digest);
-        const figures: PageFigure[] = cached
-          ? JSON.parse(String(cached.figures))
-          : await this.reader.read({
-              path: this.filePath(link.format, link.digest),
-              format: link.format,
-              size: link.size,
-              digest: link.digest,
-            });
-        if (this.stopped) return;
+        const scan = link.format === 'pdf' ? scans.get(link.book_id, link.source_id) : undefined;
+        const scanPages: number[] = scan?.pages ? JSON.parse(String(scan.pages)) : [];
+        const skipped = new Set(scanPages);
+        const allScanned = skipped.size > 0 && skipped.size === scan?.total &&
+          scanPages.every(p => p >= 1 && p <= skipped.size);
+        let figures: PageFigure[] = [];
+        if (!allScanned) {
+          const cached = cache.get(link.format, link.digest, JSON.stringify(scanPages), MAX_SOURCE_CHARS);
+          figures = cached
+            ? JSON.parse(String(cached.figures))
+            : await this.reader.read({
+                path: this.filePath(link.format, link.digest),
+                format: link.format,
+                size: link.size,
+                digest: link.digest,
+                ...(scanPages.length ? { scanPages } : {}),
+              });
+          if (this.stopped) return;
+          if (skipped.size) figures = figures.filter(f => !skipped.has(f.page));
+        }
         const extra = figures.reduce((n, f) => n + f.text.length + 64, 0);
         this.apply(
           link.book_id,

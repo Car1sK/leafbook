@@ -2,6 +2,7 @@ import { documentFormat } from '../shared/document-format.js';
 import { studyText, type StudyLanguages } from '../shared/language.js';
 import { emptySlideText } from '../shared/page-text.js';
 import { numberedLine } from './exercise-markers.js';
+import { outlineExcerpt, outlineSelector, teachingPoint } from './outline-selection.js';
 import { authorityText } from './reference-anchors.js';
 import { sourceLabel, withoutReferences } from './source-text.js';
 import type { BookSource, BookSourceMeta, SourceDocFormat } from '../types.js';
@@ -10,13 +11,7 @@ type SkeletonSource = { content: string } & Pick<BookSource, 'title' | 'meta' | 
 
 const exercise = /例题|例\s*\d|Example\s+\d|习题|思考题|样卷|期末试题|计算题|证明题|简答题|Problem\s+\d/i;
 
-function clipEvenly(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  if (limit < 30) return text.slice(0, limit);
-  const part = Math.floor((limit - 6) / 3);
-  const mid = Math.floor((text.length - part) / 2);
-  return [text.slice(0, part), text.slice(mid, mid + part), text.slice(-part)].join('\n…\n');
-}
+const selectForStorage = outlineSelector();
 
 function docFormat(source: SkeletonSource): SourceDocFormat {
   if (source.meta?.docFormat) return source.meta.docFormat;
@@ -43,10 +38,10 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
   const exerciseCollection = exercise.test(source.title);
   const abstracts: string[] = [];
   const conclusions: string[] = [];
-  const samples: string[] = [];
   let page = 1;
   let slideTitle = '';
   let slideBody = '';
+  const slidePoints: string[] = [];
   let notes = '';
   let inNotes = false;
   let intro = '';
@@ -62,6 +57,10 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
       : slideBody;
     const summary = [slideTitle || body, notes && studyText(study, '讲师备注 ', 'Speaker notes — ') + notes].filter(Boolean).join(' · ');
     sections.push('p.' + page + ' ' + (summary || studyText(study, '本页未提取到文字', 'No text extracted from this slide')));
+    for (const point of slidePoints) {
+      if (!summary.includes(point)) sections.push('p.' + page + ' ' + point);
+    }
+    slidePoints.length = 0;
   }
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.trim();
@@ -94,9 +93,11 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
         if (notes.length < 120) notes = (notes + ' ' + text).trim().slice(0, 120);
       } else if (heading && !slideTitle) slideTitle = heading;
       else if (!slideTitle && slideBody.length < 120) slideBody = (slideBody + ' ' + text).trim().slice(0, 120);
+      if (!heading && !inNotes && teachingPoint.test(text)) slidePoints.push(outlineExcerpt(text, 240));
       continue;
     }
     if (heading) {
+      firstOnPage = false;
       sections.push((paged ? 'p.' + page + ' ' : '') + line);
       excerpt = /^(?:[\d.\s]+)?(?:abstract\b|摘要)/i.test(heading) ? abstracts
         : /^(?:[\d.\s]+)?(?:conclusions?\b|discussion\b|结论|讨论)/i.test(heading) ? conclusions : undefined;
@@ -104,29 +105,31 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
       excerptSize = excerpt?.join(' ').length ?? 0;
       sectionRoom = briefHandout && !excerpt ? 320 : 0;
     } else {
-      if (sectionRoom > 0) {
+      if (paged && firstOnPage) {
+        // A page without a marked heading still has a usable opening line.
+        sections.push('p.' + page + ' ' + outlineExcerpt(line, 450));
+        sectionRoom = briefHandout ? 450 - line.length : 0;
+      } else if (briefHandout && !sections.length && intro.length < 450) {
+        intro = (intro + ' ' + line).trim().slice(0, 450);
+      } else if (source.kind !== 'local-file' && !excerpt && teachingPoint.test(line)) {
+        sections.push((paged ? 'p.' + page + ' ' : '') + outlineExcerpt(line, 240));
+      } else if (sectionRoom > 0) {
         const lead = line.slice(0, sectionRoom);
         sections[sections.length - 1] += '\n' + lead;
         sectionRoom -= lead.length + 1;
-      }
+      } else if (!intro && !briefHandout) intro = line.slice(0, 450);
       if (excerpt && excerptSize < excerptLimit) {
         excerpt.push(line.slice(0, excerptLimit - excerptSize));
         excerptSize += line.length + 1;
       }
-      if (briefHandout && !sections.length) intro = (intro + ' ' + line).trim().slice(0, 450);
-      else if (!intro && !briefHandout) intro = line.slice(0, 450);
-      if (firstOnPage) {
-        samples.push((paged ? 'p.' + page + ' ' : '') + line.slice(0, 450));
-        firstOnPage = false;
-      }
+      firstOnPage = false;
     }
   }
   finishSlide();
-  const representative = [...new Set([samples[0], samples[Math.floor(samples.length / 2)], samples.at(-1)])].filter(Boolean);
   const summary = [
     source.title,
     abstracts.length ? studyText(study, '摘要 ', 'Abstract — ') + abstracts.join(' ') : slides ? '' : intro,
-    ...sections, ...(paged && !sections.length ? representative : []),
+    ...sections,
     conclusions.length ? studyText(study, '结论与讨论 ', 'Conclusions and discussion — ') + conclusions.join(' ') : '',
     examples.length ? studyText(study, '例题 / 样卷线索\n', 'Examples and sample exam questions\n') + examples.join('\n') : '',
   ].filter(Boolean).join('\n');
@@ -135,8 +138,10 @@ export function buildSourceSkeleton(source: SkeletonSource, study?: StudyLanguag
 
 export function sourceMetaWithSkeleton(source: SkeletonSource, study?: StudyLanguages): BookSourceMeta {
   const skeleton = buildSourceSkeleton(source, study);
+  const prefix = source.title && skeleton.summary.startsWith(source.title + '\n') ? (source.title + '\n').slice(0, 4500) : '';
+  const skeletonSummary = prefix + selectForStorage(skeleton.summary.slice(prefix.length), 4500 - prefix.length);
   return { ...source.meta, docFormat: docFormat(source),
-    hasExercises: skeleton.hasExercises, skeletonSummary: clipEvenly(skeleton.summary, 4500) };
+    hasExercises: skeleton.hasExercises, skeletonSummary };
 }
 
 export function outlineBudget(count = 0, normal = 20_000): number {
@@ -147,6 +152,7 @@ type DigestSource = Omit<SkeletonSource, 'content'> & { content?: string };
 
 export function buildOutlineCorpusDigest(sources: DigestSource[] = [], options: StudyLanguages & {
   totalBudgetChars?: number; prioritizeUser?: boolean;
+  focusDirective?: string; goal?: string; title?: string;
 } = {}): string {
   const budget = Math.max(0, options.totalBudgetChars ?? outlineBudget(sources.length));
   if (!sources.length || !budget) return '';
@@ -196,9 +202,10 @@ export function buildOutlineCorpusDigest(sources: DigestSource[] = [], options: 
       remaining -= more;
     });
   }
+  const select = outlineSelector(entries.map(e => e.body), [options.focusDirective, options.goal, options.title].join('\n'));
   return entries.map(e => {
     const size = sizes.get(e.index)!;
     if (size <= e.heading.length) return e.heading.slice(0, size);
-    return (e.heading + '\n' + clipEvenly(e.body, size - e.heading.length - 1)).trimEnd();
+    return (e.heading + '\n' + select(e.body, size - e.heading.length - 1)).trimEnd();
   }).filter(Boolean).join('\n\n').slice(0, budget);
 }

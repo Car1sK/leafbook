@@ -14,10 +14,10 @@ export const exerciseHeading = new RegExp(
 export const answerHeading = new RegExp('^[ \\t>#*•-]*' + answerWord + '[ \\t]*(?:[：:]|[.。](?=\\s|$)|$)', 'im');
 export const numberedLine = new RegExp('^[ \\t]*(?:#{1,6}[ \\t]*)?' + exerciseHeading.source, 'imu');
 export const printedLabel = new RegExp(
-  '^[\\t ]*(?:#{1,6}[ \\t]*)?(?:' +
+  '^[\\t ]*(?:#{1,6}[ \\t]*)?(?:[-*•][ \\t]+)?(?:' +
     exerciseWord +
-    '[\\t ]*[.#№]?[ \\t]*0*(\\d{1,5})(?![a-z0-9]|\\.\\d)|(?:第[ \\t]*0*(\\d{1,5})[ \\t]*题|(?:例题?|题目|习题)[ \\t]*0*(\\d{1,5})(?!\\d)))',
-  'gim',
+    '[\\t ]*[.#№]?[ \\t]*0*(\\d{1,5})(?![a-z0-9]|\\.\\d)|(?:第[ \\t]*0*(\\d{1,5})[ \\t]*题|(?:例题?|题目|习题)[ \\t]*0*(\\d{1,5})(?!\\d))|([1-9]\\d{0,2})[.．、](?!\\d)(?=[ \\t]*(?:求|计算|已知|设|选|下列|判断|试|请|给定|假设|证明|[（(]|\\b(?:solve|find|verify|compute|suppose|let|choose|which|explain|calculate|given|what|how|show|evaluate)\\b)|[^\\n]{0,160}[?？]))',
+  'gimu',
 );
 const answerFor = new RegExp('^[ \\t>#*•-]*' + answerWord +
   '[ \\t]*(?:[:：.]|to\\b|for\\b)?\\s*(' + exerciseHeading.source + ')', 'iu');
@@ -28,7 +28,7 @@ export function answerNumber(text: string) {
 // A single worked answer ends at the next problem. Only an answer-key
 // section, e.g. "Solutions", marks the rest of a combined volume.
 export const answerBook =
-  /^[ \t]*#{0,6}[ \t]*(?:(?:worked )?solutions|answer key|answers|参考答案|答案解析|试题解析|解答集|lösungen|soluciones|corrigé|gabarito|ответы|الإجابات)[ \t]*$/im;
+  /^[ \t]*#{0,6}[ \t]*(?:(?:worked )?solutions|answer key|answers|参考答案|答案解析|试题解析|解答集|lösungen|soluciones|corrigé|gabarito|ответы|الإجابات)[ \t]*(?:〔第 \d+ (?:章 · 第 \d+ )?段〕)?[ \t]*$/im;
 export const answerFile =
   /(?:^|[\s_.–—-])(?:worked[ _-]+solutions?|solutions?|answer[ _-]+key|answers|lösungen|soluciones|corrigé|gabarito|ответы)(?:[\s_.–—-]*\d+)?$|(?:参考答案|试题解析|答案解析|解答集?|정답|الإجابات|उत्तर|đáp án)$/i;
 export const markingGuide = /(?:\brubric\b|\bmarking[ _-]+scheme\b|评分标准|评分细则|给分标准|评分说明)/i;

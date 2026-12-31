@@ -385,6 +385,7 @@ export async function checkReviewLesson(
       },
     ];
   });
+  const figures = figureOnlyTags(prompt.evidence);
   const decisions = await checkLesson(
     candidates.map(({ task, ...item }) => item),
     prompt.evidence,
@@ -392,8 +393,9 @@ export async function checkReviewLesson(
     session.signal,
     'review',
     review.reader,
+    prompt.availableCitations,
+    figures,
   );
-  const figures = figureOnlyTags(prompt.evidence);
   for (const [i, result] of decisions.entries()) {
     const { task, body } = candidates[i]!;
     if (figures.size && result.status === 'clear') {

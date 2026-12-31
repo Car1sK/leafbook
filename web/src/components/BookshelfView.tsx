@@ -27,7 +27,8 @@ import { api, type ReviewCounts } from '../lib/api';
 import { defaultExplanationLanguage, studyText, t, uiLanguage, useLanguage, type StudyLanguages } from '../lib/language';
 import { StudyLanguageFields } from './LanguageControls';
 import { CHATGPT_LIMIT_MESSAGE, CHATGPT_LIMIT_EN, isPlanLimit, hasModelConfig, needsLocalModel } from '../../../server/src/shared/model-connection';
-import { MAX_SOURCES_PER_BOOK, sourceMatches, useSourceDraft } from '../lib/sourceFiles';
+import { MAX_SOURCES_PER_BOOK, sourceFileAccept, sourceMatches, useSourceDraft } from '../lib/sourceFiles';
+import { SourceUploadProgress } from './SourceUploadProgress';
 import { RestoreBookButton } from './RestoreBookButton';
 import { SourcePageStatus } from './SourcePageStatus';
 import type {
@@ -630,22 +631,25 @@ export function BookshelfView({
     </div>
   );
 
-  const renderUploadBlock = (compactHint: string, buttonText: string) => (
+  const renderUploadBlock = (buttonText: string) => (
     <div className="shelf-upload-block">
       <div className="shelf-upload-bar">
-        <button
-          type="button"
-          className="secondary-btn shelf-upload-btn"
-          disabled={generating || parsingFile}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          {parsingFile ? <Loader2 size={13} className="spin" /> : <Upload size={13} />}
-          {uploads.progress || buttonText}
-        </button>
-        {uploads.progress && <button type="button" className="link-btn" onClick={uploads.stop}>{t('停止导入', 'Stop import')}</button>}
-        <span className="sources-hint" role="status">
-          {draftSources.length ? t(`已导入 ${draftSources.length} / ${MAX_SOURCES_PER_BOOK} 份`, `${draftSources.length} / ${MAX_SOURCES_PER_BOOK} sources imported`) : compactHint}
-        </span>
+        {uploads.progress ? <SourceUploadProgress {...uploads} /> : <>
+          <button
+            type="button"
+            className="secondary-btn shelf-upload-btn"
+            disabled={generating || parsingFile}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {parsingFile ? <Loader2 size={13} className="spin" /> : <Upload size={13} />}
+            {buttonText}
+          </button>
+          <span className="sources-hint" role="status">
+            {draftSources.length ? t(`已导入 ${draftSources.length} / ${MAX_SOURCES_PER_BOOK} 份`, `${draftSources.length} / ${MAX_SOURCES_PER_BOOK} sources imported`)
+              : t(`支持 PDF（含扫描件）、PPTX、Word、EPUB、表格、照片、Markdown 和源码，每本最多 ${MAX_SOURCES_PER_BOOK} 份`,
+                `PDFs (including scans), PPTX, Word, EPUB, spreadsheets, photos, Markdown and code. Up to ${MAX_SOURCES_PER_BOOK} files per book.`)}
+          </span>
+        </>}
         {draftSources.length > 1 && !parsingFile && (
           <button type="button" className="link-btn" disabled={generating} onClick={() => {
             if (window.confirm(t(`取消选择这 ${draftSources.length} 份资料？本机原文件会保留。`, `Deselect all ${draftSources.length} sources? The original files will stay on this device.`))) {
@@ -762,7 +766,7 @@ export function BookshelfView({
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.pptx,.ppt,.md,.markdown,.txt,.gd,.py,.ts,.tsx,.js,.jsx,.json,.html,.css,.sql,.c,.cpp,.rs,.go,.java"
+              accept={sourceFileAccept}
               style={{ display: 'none' }}
               onChange={(e) => void handleAttachFile(e)}
             />
@@ -867,10 +871,7 @@ export function BookshelfView({
             {!manualMode && learningMode === 'review' && (
               <>
                 <div className="review-setup-strip">
-                  {renderUploadBlock(
-                    t(`支持 PDF、PPTX、Markdown 等，每本最多 ${MAX_SOURCES_PER_BOOK} 份`, `Syllabi, practice exams, notes or papers in PDF, PPTX, Markdown and more. Up to ${MAX_SOURCES_PER_BOOK} files per book.`),
-                    t('上传考纲 / 样卷 / 讲义 / 论文', 'Upload exam materials'),
-                  )}
+                  {renderUploadBlock(t('上传考纲 / 样卷 / 讲义 / 论文', 'Upload exam materials'))}
                   {renderDirectiveBlock()}
                 </div>
                 <div className="create-panel__foot create-panel__foot--quiet">
@@ -1119,7 +1120,7 @@ export function BookshelfView({
                   ) : (
                     <p className="shelf-discover-empty-note">
                       <Globe size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
-                      {discoveryResult.notice || t('暂未抓到可公开访问的网页，将按上方参照体系为你编排目录；进书后随时可以上传 PDF 或粘贴链接。', 'No public pages were found. The outline will use the references above. You can upload a PDF or paste a link after opening the book.')}
+                      {discoveryResult.notice || t('暂未抓到可公开访问的网页，将按上方参照体系为你编排目录。进书后随时可以上传文件或粘贴链接。', 'No public pages were found. The outline will use the references above. You can upload files or paste a link after opening the book.')}
                     </p>
                   )}
                 </div>
@@ -1186,10 +1187,7 @@ export function BookshelfView({
                   />
                 </div>
                 <div className="shelf-source-attach">
-                  {renderUploadBlock(
-                    t('支持 .pdf / .pptx / .md / 源码，进书后也可继续补充', 'PDF, PPTX, Markdown or source code. You can add more later.'),
-                    t('上传参考资料（可多选）', 'Upload sources'),
-                  )}
+                  {renderUploadBlock(t('上传参考资料（可多选）', 'Upload sources'))}
                 </div>
               </div>
             )}
@@ -1217,10 +1215,7 @@ export function BookshelfView({
                   onChange={(e) => setManualChaptersText(e.target.value)}
                   placeholder={t('不确定性与意外程度\n香农熵与信息量\n无损压缩的极限\n相对熵与交叉熵', 'Uncertainty and surprise\nShannon entropy and information content\nLimits of lossless compression\nRelative entropy and cross-entropy')}
                 />
-                {renderUploadBlock(
-                  t('支持 .pdf / .pptx / .md，进书后也可随时再补资料', 'PDF, PPTX or Markdown. You can add more later.'),
-                  t('上传参考资料（选填）', 'Upload sources (optional)'),
-                )}
+                {renderUploadBlock(t('上传参考资料（选填）', 'Upload sources (optional)'))}
               </div>
             )}
           </form>
@@ -1244,7 +1239,7 @@ export function BookshelfView({
                   <ExternalLink size={14} /> {t('管理套餐额度', 'Manage usage')}
                 </a>
               )}
-              {!ready && (
+              {!ready && !manualMode && (
                 <button type="button" className="secondary-btn" onClick={onOpenSettings}>
                   {t('打开连接设置', 'Connection settings')}
                 </button>

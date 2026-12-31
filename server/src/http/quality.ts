@@ -5,7 +5,7 @@ import type { CreateAppOptions } from '../app.js';
 import { forGeneration } from '../ai/generation-privacy.js';
 import { studyLanguageInstructions } from '../ai/language.js';
 import { inspectDiagrams } from '../ai/lesson-diagrams.js';
-import { checkLesson } from '../ai/lesson-check.js';
+import { checkLesson, markScanPages } from '../ai/lesson-check.js';
 import { currentQuiz, newQuizId, quizzesIn, type QuizRef } from '../ai/quiz-blocks.js';
 import { checkNewQuizzes, qualitySession, type QualitySession } from '../ai/quality.js';
 import { studyText, type StudyLanguages } from '../shared/language.js';
@@ -194,7 +194,7 @@ export function mountQuality(
           for (const [from, to] of [...blocks].reverse()) text = text.slice(0, from) + '\n' + text.slice(to);
           if (!text.trim()) throw new Error(uiText( '这段内容只有小测，答案核对结果请在题目中查看。',
             'This section contains only a quiz. Check each question for its verification result.'));
-          const source = evidence(answer.citations);
+          const source = markScanPages(book, answer.citations ?? [], evidence(answer.citations));
           const { prose, issues } = inspectDiagrams(text, study);
           const problems = [...arithmeticConflicts(prose, study), ...issues];
           const [result] = await checkLesson(
@@ -204,6 +204,7 @@ export function mountQuality(
             session.signal,
             'manual',
             { title: book.title, explanationLanguage: study.explanationLanguage, examAnswerLanguage: study.examAnswerLanguage },
+            answer.citations,
           );
           const note = problems.length
             ? { status: 'conflict', reason: problems.join(studyText(study, '。', ' ')) }

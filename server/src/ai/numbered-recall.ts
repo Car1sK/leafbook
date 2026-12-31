@@ -1,3 +1,4 @@
+import { bindPaperTitles, numericQuestions, printedOrdinals, subquestion } from './review-location.js';
 import { answerBook, answerFile, answerHeading, answerNumber, exerciseWord, ordinalDigits, printedLabel as label } from './exercise-markers.js';
 import { languageOf, studyText, type StudyLanguages } from '../shared/language.js';
 import type { BookSource, Chapter, ChapterOutline, ChapterOutlinePart, NodeCitation } from '../types.js';
@@ -13,11 +14,12 @@ export interface ChunkRow {
   text: string;
 }
 export interface ChunkReader {
+  cacheKey?: (sourceId: string) => object | undefined;
   scan: (sourceId: string, pages?: Set<number>) => Iterable<ChunkRow>;
   range: (sourceId: string, first: number, last: number) => Iterable<ChunkRow>;
 }
 
-type Selection = { kind: 'problem' | 'page'; numbers: number[]; pages?: number[] };
+type Selection = { kind: 'problem' | 'page'; numbers: number[]; pages?: number[]; part?: string; pageOnly?: boolean };
 type Hit = ExternalSourceChunkHit & { sourceIndex: number };
 
 const series = String.raw`\d{1,5}(?:(?:\s*(?:至|到|和|及|、|,|&|[-~—–−]|to\b|and\b)\s*(?:(?:第|Q|p\.?)\s*)?)\d{1,5}){0,99}`;
@@ -49,7 +51,7 @@ function expand(value: string) {
 // A count ("样卷26题") is not a request for problem 26. Never interpret
 // chapter numbers, the S in S12, or a parenthesized subquestion as an anchor.
 export function explicitSelection(raw: string): Selection | undefined {
-  const text = ordinalDigits(raw).normalize('NFKC').replace(/\s+/g, ' ')
+  const text = numericQuestions(ordinalDigits(raw)).normalize('NFKC').replace(/\s+/g, ' ')
     .replace(/(\d)\s*(页|张)(?=\s*(?:至|到|[-~—–−])\s*第?\s*\d+\s*\2)/g, '$1');
   const problems = new Set<number>(),
     pages = new Set<number>();
@@ -120,7 +122,7 @@ export function coverProblems(outline: ChapterOutline, verified: number[] | unde
 }
 
 export function printedProblemNumbers(text: string) {
-  return [...ordinalDigits(text).matchAll(label)].map((m) => Number(m[1] ?? m[2] ?? m[3]));
+  return [...printedOrdinals(ordinalDigits(text)).matchAll(label)].map((m) => Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
 }
 interface Anchor {
   n: number;
@@ -135,7 +137,27 @@ interface Anchor {
 
 // Scan the stored text in document order, recording offsets only. Unlike
 // a search for "6", this does not depend on token length or BM25 ranking.
+const problemLocations = new WeakMap<object, {title:string; byNumber:Map<number,Anchor[]>}>();
+
 function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], reader: ChunkReader, questionsOnly = false) {
+  if (mode !== 'problem' || !reader.cacheKey) return scanLocations(doc,wanted,mode,reader,questionsOnly);
+  const token = reader.cacheKey(doc.id);
+  const cache = token && problemLocations.get(token);
+  if (cache?.title === doc.title) return [...wanted].flatMap(n=>cache.byNumber.get(n) ?? []);
+  const all = scanLocations(doc,undefined,mode,reader);
+  const key = reader.cacheKey(doc.id);
+  if (key && all.length <= 10000) {
+    const byNumber = new Map<number,Anchor[]>();
+    for (const a of all) {
+      if (!byNumber.has(a.n)) byNumber.set(a.n, []);
+      byNumber.get(a.n)!.push(a);
+    }
+    problemLocations.set(key,{title:doc.title,byNumber});
+  }
+  return all.filter(a=>wanted.has(a.n));
+}
+
+function scanLocations(doc: BookSource, wanted: Set<number> | undefined, mode: Selection['kind'], reader: ChunkReader, questionsOnly = false) {
   const found: Anchor[] = [];
   const runningHeaders = new Set<string>();
   let active: Anchor | undefined;
@@ -147,7 +169,7 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
     const division = answerBook.exec(row.text);
     if (mode === 'page') {
       if (division && !row.text.slice(0, division.index).trim()) solution = true;
-      if (row.pageNum && wanted.has(row.pageNum))
+      if (row.pageNum && wanted?.has(row.pageNum))
         found.push({
           n: row.pageNum,
           first: row.chunkIndex,
@@ -161,7 +183,18 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
       continue;
     }
     if (row.chunkIndex === 0 && isSolutionBook(row.text)) solution = true;
-    const markers = [...ordinalDigits(row.text).matchAll(label)];
+    const formatted = printedOrdinals(ordinalDigits(row.text));
+    // A plain numbered list may also be the steps of a lecture. Accept
+    // lists without question words on scanned papers or numbered books.
+    const list = (row.pageNum && doc.meta?.scanPages?.includes(row.pageNum)) ||
+      /\.(docx|epub)$/i.test(doc.origin ?? '');
+    const markers = [...formatted.matchAll(label)];
+    if (list) {
+      const occupied = new Set(markers.map(m=>m.index));
+      for (const item of formatted.matchAll(/^[ \t]*(?:#{1,6}[ \t]*)?([1-9]\d{0,2})[.．、](?!\d)(?=\s*\S)/gm))
+        if (!occupied.has(item.index)) markers.push(item);
+      markers.sort((a,b)=>a.index-b.index);
+    }
     const firstLine = row.text.split('\n', 1)[0]!.trim();
     const repeated = runningHeaders.has(firstLine);
     if (row.pageNum && firstLine.length < 100) runningHeaders.add(firstLine);
@@ -174,7 +207,7 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
     const answerTo = answerNumber(row.text);
     if (!division && !markers.length && (answerTo || answerHeading.exec(row.text)?.index === 0)) {
       const n = answerTo ?? (active && (!active.page || !row.pageNum || row.pageNum <= active.page + 1) ? active.n : undefined);
-      active = n && wanted.has(n) ? {n, first:row.chunkIndex, last:row.chunkIndex, start:0,
+      active = n && (!wanted || wanted.has(n)) ? {n, first:row.chunkIndex, last:row.chunkIndex, start:0,
         page:row.pageNum, solution:true, lead:''} : undefined;
       if (active) found.push(active);
       continue;
@@ -202,9 +235,9 @@ function locate(doc: BookSource, wanted: Set<number>, mode: Selection['kind'], r
         active.last = row.chunkIndex;
         active.end = match.index;
       }
-      const n = Number(match[1] ?? match[2] ?? match[3]);
+      const n = Number(match[1] ?? match[2] ?? match[3] ?? match[4]);
       active = undefined;
-      if (!wanted.has(n)) continue;
+      if (wanted && !wanted.has(n)) continue;
       const lead = row.text
         .slice(
           match.index + match[0].length,
@@ -281,6 +314,36 @@ function readSpan(reader: ChunkReader, source: BookSource, sourceIndex: number, 
     });
   }
   return hits;
+}
+
+// Retain shared givens and earlier prerequisites, including across pages.
+// A subsequent numbered subpart is outside the question. An answer section
+// starts a fresh run of subparts and can supply the requested solution.
+function subpartSpans(hits: Hit[], part?: string) {
+  if (!part) return hits;
+  const number = (label:string) => /^\d+$/.test(label) ? +label : label.toLowerCase().charCodeAt(0)-96;
+  const target = number(part);
+  const subset: Hit[] = [];
+  let section = 0, found = false;
+  for (const hit of hits) {
+    const lines = hit.text.split('\n');
+    let start = 0;
+    for (const [i,line] of lines.entries()) {
+      if (/^[\s>#*【]*(?:参考答案|答案|解析|解答|解法|答[:：]|answers?\b|solutions?\b)/i.test(line)) section=0;
+      const m = /^\s*(?:[（(]([a-z]|\d{1,2})[）)]|第(\d{1,2})小?问)/i.exec(numericQuestions(line));
+      if (m) {
+        section = number(m[1] ?? m[2]!);
+        if (section===target) found=true;
+      }
+      if (section>target || i===lines.length-1) {
+        const end=i+Number(section<=target);
+        const text=lines.slice(start,end).join('\n').trimEnd();
+        if (text) subset.push({...hit, text, lineStart:hit.lineStart!+start, lineEnd:hit.lineStart!+end-1});
+        start=i+1;
+      }
+    }
+  }
+  return found ? subset : hits;
 }
 
 export function numberedSpans(doc: BookSource, numbers: Set<number>, reader: ChunkReader) {
@@ -389,6 +452,7 @@ interface PageContext {
   pagesOnly?: boolean;
   selectedText?: string;
   previous?: NodeCitation[];
+  priorFocus?: import('../types.js').ReviewFocus[];
   refs?: string[];
   restricted?: boolean;
   neighbor?: Neighbor;
@@ -441,9 +505,24 @@ export function explicitDocumentRequest(
   study?: StudyLanguages,
   context: PageContext = {},
 ): GroundedSourceContext | undefined {
-  const {text, requested: named, omitted, only, mentions} = readerSelection(sources, question);
+  const direct = readerSelection(sources, question);
+  const title = !context.pagesOnly && explicitSelection(question)
+    ? bindPaperTitles(sources,question) : undefined;
+  function unavailable(zh:string,en:string): GroundedSourceContext {
+    const note = studyText(study,zh,en);
+    return { citations:[], promptText:note, locationNotes:[note], usedFts:false };
+  }
+  if (title?.missing) return unavailable('未找到指定年份的试卷，请核对年份和资料编号。','No matching paper. Check the year and source ID.');
+  if (title?.ambiguous) {
+    const note = studyText(study,'有多份同名资料，请指定编号。','Several sources have this title. Ask for the source ID. ') +
+      title.ambiguous.map(n=>'S'+n).join(', ');
+    return {citations:[],promptText:note,locationNotes:[note],usedFts:false};
+  }
+  const {text, requested: named, omitted, only, mentions} = title?.text ? readerSelection(sources,title.text) : direct;
   const remaining = /剩余|其余|余下|未讲|还没讲|没讲过|剩下|\b(?:remaining|uncovered|not (?:yet )?covered|rest of)\b/i.test(text);
-  const compare = /结合|对比|对照|比较|配对|对应|参考答案|解答|\b(?:compare|contrast|corresponding|answer key)\b/i.test(text);
+  const partNumber = subquestion(text);
+  const targetQuestion = explicitSelection(text);
+  const sole = mentions.filter(m=>!m.excluding).length === 1;
   const bySource: {doc:BookSource; selection:Selection}[] = [];
   const pages = (doc: BookSource, numbers: number[]) => {
     const existing = bySource.find(r => r.doc === doc && r.selection.kind === 'page');
@@ -465,6 +544,11 @@ export function explicitDocumentRequest(
       if (selection?.kind === 'page') skipped.set(doc,new Set([...(skipped.get(doc) ?? []),...selection.numbers]));
       continue;
     }
+    if (!selection && sole && !omitted.size && targetQuestion) selection = targetQuestion;
+    if (selection?.kind==='problem') {
+      selection.part = subquestion(part) ?? (sole ? partNumber : undefined);
+      if (selection.pages && only) selection.pageOnly=true;
+    }
     if (!selection && remaining && chapter) {
       const seen = new Set(
         Object.values(chapter.nodes)
@@ -485,8 +569,41 @@ export function explicitDocumentRequest(
     else bySource.push({doc,selection});
   }
   const next = nextPage.test(text), prev = previousPage.test(text);
-  const current = thisPage.test(text);
   const focus = selectedPage(sources, context);
+  const ordinal = numericQuestions(text).match(/第(\d+)道(?!路)|\b(first|second|third) (?:one|problem|question)\b/i);
+  const order = ordinal && (ordinal[1] ? Number(ordinal[1]) : ['first','second','third'].indexOf(ordinal[2]!.toLowerCase())+1);
+  const continuing = partNumber || order || /这(?:道|一)?题|这(?:个|一步|一问|里|个条件|种解法)|上(?:一题|一问|面|一步)|刚才|前面|本题|同一题|接着|再讲|没懂|第\s*[\d一二三四五六七八九十]+\s*小?问|第[（(][a-z\d]+[)）]问|(?:^|\s)[(（][a-z\d]+[)）]|为什么(?:不|要|是|呢|这样|这么|[？?]|$)|怎么算|只(?:要|看|给我)(?:原题|题面|题干)|\b(?:this (?:question|problem|answer|step)|that step|part [a-z\d]|second part|first part|explain it|why (?:is|does|did|not)|continue)\b/i.test(text);
+  if (!context.pagesOnly && !named.size && !omitted.size && !next && !prev && !remaining &&
+      !focus && !/这页|这一页|本页|当前页|\bthis page\b/i.test(text) &&
+      (targetQuestion?.kind === 'problem' || !targetQuestion && continuing) &&
+      !/其他(?:卷|试卷)|别的(?:卷|试卷)|各(?:卷|年)|历年|所有|全部|换(?:成|到|一份)|对比|比较|今年|去年|\d{4}\s*年|试卷|课件|讲义|课堂|老师|\b(?:each|compare|all|lecture|paper)\b/i.test(text)) {
+    let prior: import('../types.js').ReviewFocus[] = context.priorFocus ?? (context.previous ?? []).flatMap(c => {
+      const numbers = printedProblemNumbers(c.snippet);
+      return numbers.map(number=>({sourceId:c.sourceId,sourceHash:c.sourceHash,number,pages:undefined}));
+    });
+    if (prior.length && order) {
+      const chosen = prior[order-1];
+      if (!chosen) return unavailable('未定位到所指的那道题，请提供卷名和题号。','Which question do you mean? Please name the paper and number.');
+      prior = [chosen];
+    }
+    if (prior.length) {
+      const choices = [...new Set(prior.map(p=>p.number))];
+      const files = new Set(prior.map(p=>p.sourceId));
+      const ambiguous = files.size > 1 || (!targetQuestion && choices.length !== 1);
+      const doc = sources.find(s=>s.id===prior[0]!.sourceId);
+      const stale = !doc || doc.kind==='local-file' || (context.restricted && !context.refs?.includes(doc.id)) ||
+        prior.some(p=>p.sourceHash && p.sourceHash!==doc.meta?.contentHash);
+      if (ambiguous || stale) {
+        const note = studyText(study, stale ? '原题资料已变化，请重新指定资料和题号。' : '上次涉及多道题或多份资料，请先确认哪份资料的哪一道题。',
+          stale ? 'The original source changed. Ask for the paper and question number.' : 'Several problems or sources were used. Ask which one the reader means.');
+        return {citations:[],promptText:note,locationNotes:[note],usedFts:false};
+      }
+      const selection = targetQuestion ?? {kind:'problem' as const,numbers:choices};
+      const same = prior.find(p=>selection.numbers.length===1 && selection.numbers[0]===p.number);
+      bySource.push({doc,selection:{...selection,pages:selection.pages ?? same?.pages,pageOnly:same?.pageOnly,part:partNumber ?? (targetQuestion ? undefined : same?.part)}});
+    }
+  }
+  const current = thisPage.test(text);
   const absolute = !named.size && !omitted.size ? explicitSelection(text) : undefined;
   if (absolute?.kind === 'page' && !current && !next && !prev && !remaining) {
     const from = focus ?? citedPage(sources, context, 0);
@@ -500,7 +617,7 @@ export function explicitDocumentRequest(
     if (direct && (prev || next) && joint.test(text)) {
       const ns = direct.selection.numbers;
       pages(direct.doc,[...(prev?[Math.min(...ns)-1]:[]),...(next?[Math.max(...ns)+1]:[])]);
-    } else if (target && !named.size) {
+    } else if (target && !named.size && !bySource.length) {
       if (absolute?.kind !== 'problem' && (!absolute || joint.test(text))) {
         const ns = [...(absolute?.numbers ?? [])];
         if (current || (!prev && !next)) ns.push(target.page);
@@ -521,14 +638,24 @@ export function explicitDocumentRequest(
     if (blocked && selection.kind === 'page') selection.numbers = selection.numbers.filter(n=>!blocked.has(n));
     else if (omitted.has(sources.indexOf(doc)+1)) return;
   }
-  if (!bySource.length || (context.pagesOnly && (remaining || bySource.some(b => b.selection.kind !== 'page'))) ||
-      (compare && bySource.length < 2 && bySource[0]!.selection.kind !== 'page' && !bySource[0]!.selection.pages)) return;
+  if (!bySource.length || (context.pagesOnly && (remaining || bySource.some(b => b.selection.kind !== 'page')))) return;
   const room = Math.floor((budget - 2 * bySource.length) / bySource.length);
   if (room < 180) return;
   const allowRelated = !only && !remaining && !omitted.size && bySource.length === 1 && canLinkPages(text);
-  const contexts = bySource.map(({ doc, selection }) =>
-    numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly, study, allowRelated ? context : undefined),
-  );
+  const contexts = bySource.map(({ doc, selection }) => {
+    const result = numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly, study, allowRelated ? context : undefined);
+    if (!result || questionsOnly || !allowRelated || selection.kind!=='problem' || selection.pages ||
+        isSolutionBook('',doc.title) || !/答案|解答|解法|\b(?:solutions?|answers?)\b/i.test(text)) return result;
+    // A separately uploaded answer key has to match the entire file stem,
+    // not just a year, a shared question number or a lecture keyword.
+    const keys=sources.filter(other => other!==doc && other.kind!=='local-file' && isSolutionBook('',other.title) &&
+      (!context.restricted || context.refs?.includes(other.id)) && sheetName(other.title)===sheetName(doc.title));
+    if (keys.length!==1) return result;
+    const paired = numberedRecall(sources,[doc.id,keys[0]!.id],selection,room,reader,false,study);
+    if (!paired) return result;
+    paired.reviewFocus=result.reviewFocus;
+    return paired;
+  });
   const texts = contexts.map(
     (c, i) =>
       c?.promptText ??
@@ -540,6 +667,7 @@ export function explicitDocumentRequest(
   );
   return {
     promptText: texts.join('\n\n'),
+    reviewFocus: contexts.flatMap(c=>c?.reviewFocus ?? []),
     locationNotes: contexts.flatMap((c, i) => (c ? (c.locationNotes ?? []) : [texts[i]!])),
     citations: contexts.flatMap((c) => c?.citations ?? []),
     usedFts: false,
@@ -563,7 +691,11 @@ export function numberedRecall(
     let anchors = locate(s, wanted, selection.kind, reader, questionsOnly).filter((a) => !questionsOnly || !a.solution);
     // Numbers can restart in each unit. A page plus an exercise number
     // selects their intersection; don't import every identically numbered item.
-    if (selection.pages) anchors = anchors.flatMap(a =>
+    if (selection.pages && !selection.pageOnly && selection.part) {
+      // Use the page to disambiguate the problem, then follow that same
+      // problem across a page break to find the requested subquestion.
+      anchors = anchors.filter(a=>[...reader.range(s.id,a.first,a.last)].some(r=>r.pageNum && selection.pages!.includes(r.pageNum)));
+    } else if (selection.pages) anchors = anchors.flatMap(a =>
       [...reader.range(s.id, a.first, a.last)].filter(r => r.pageNum && selection.pages!.includes(r.pageNum)).map(r => ({
         ...a, first:r.chunkIndex, last:r.chunkIndex, page:r.pageNum,
         start:r.chunkIndex === a.first ? a.start : 0, end:r.chunkIndex === a.last ? a.end : undefined,
@@ -598,7 +730,7 @@ export function numberedRecall(
   const catalog = matched.map((n) => {
     const entries = groups.get(n)!;
     const primary = entries.find((e) => !e.anchor.solution) ?? entries[0]!;
-    return (en ? unit + ' ' + n : '第' + n + kind) + ' ' + entries.map(labelFor).join(' / ') + ' ' + primary.anchor.lead;
+    return (en ? unit + ' ' + n : '第' + n + kind) + ' ' + entries.map(labelFor).join(' / ') + (selection.part ? '' : ' ' + primary.anchor.lead);
   });
   const groupsText = catalog.join('\n');
   if (groupsText.length < budget * 0.37) note.push(groupsText);
@@ -608,18 +740,20 @@ export function numberedRecall(
   // Include complete question/solution pairs before spending space on the
   // next one. Headers are navigation only and never generate citation tags.
   const selected: Hit[] = [];
+  const included = new Set<number>();
   let room = budget - header.length - 180;
   let count = 0;
   for (const n of matched) {
     const entries = groups.get(n)!;
     if (docs.length > 1) entries.sort((a,b) => Number(a.anchor.solution) - Number(b.anchor.solution));
-    const hits = entries.flatMap((e) => readSpan(reader, e.src, e.index, e.anchor));
+    const hits = entries.flatMap((e) => subpartSpans(readSpan(reader, e.src, e.index, e.anchor),selection.part));
     const cost = hits.reduce(
       (size, h) => size + h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + 44,
       0,
     );
     if (cost > room && selected.length) break;
     selected.push(...hits);
+    included.add(n);
     room -= cost;
     if (room < 0) break;
     count++;
@@ -629,7 +763,7 @@ export function numberedRecall(
     '\n上方是定位目录，只有下方带引用标签的段落是实际原文。本节只讲下方已取齐的' + kind + '，其余按原编号安排在后续小节中逐项回读。',
     '\nThe list above is an index. Only tagged excerpts below are evidence. Cover only complete items here and retrieve the rest by number in later sections.',
   ) : '';
-  if ((selection.kind === 'page' || selection.pages) && !questionsOnly && !partial && !missing.length &&
+  if ((selection.kind === 'page' || selection.pages) && !selection.pageOnly && !questionsOnly && !partial && !missing.length &&
       docs.length === 1 && context?.neighbor && selected.length) {
     // Reserve all requested pages before adding anything. Read the statement
     // first, then complete continuation pages in document order.
@@ -660,6 +794,15 @@ export function numberedRecall(
   }
   const result = renderExcerpts(sources, selected, budget, false, header + notice);
   if (missing.length) result.locationNotes = [note[1]!];
-  if (selection.kind === 'problem') result.problemNumbers = matched;
+  if (selection.kind === 'problem') {
+    result.problemNumbers = matched;
+    const focus = docs.flatMap(({s,anchors}) => {
+      if (!result.citations.some(c=>c.sourceId===s.id)) return [];
+      return [...new Set(anchors.map(a=>a.n))].filter(n=>included.has(n)).map(number=>({
+        sourceId:s.id, sourceHash:s.meta?.contentHash, number, pages:selection.pages, part:selection.part, pageOnly:selection.pageOnly,
+      }));
+    });
+    if (focus.length && focus.length<=300) result.reviewFocus=focus;
+  }
   return result;
 }

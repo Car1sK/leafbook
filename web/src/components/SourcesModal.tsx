@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
-import { pageWarnings, sourcePageCount, SourcePageStatus } from './SourcePageStatus';
+import { pageWarnings, scanPageWarning, sourcePageCount, SourcePageStatus } from './SourcePageStatus';
+import { SourceUploadProgress } from './SourceUploadProgress';
+import { DOCUMENT_UPLOAD_MB, TEXT_UPLOAD_MB } from '../../../server/src/source-limits';
 import { uploadedDocumentFormat } from '../../../server/src/shared/document-format';
-import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, sourceKindLabel, sourceLineCount, sourceMatches, sourceProvenanceLabel, unassignedSources, uploadFormat, useSourceBatch, useSourceDocument, useSourceIndex } from '../lib/sourceFiles';
+import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, sourceFileAccept, sourceKindLabel, sourceLineCount, sourceMatches, sourceProvenanceLabel, unassignedSources, uploadFormat, useSourceBatch, useSourceDocument, useSourceIndex } from '../lib/sourceFiles';
 import { useEscapeStack } from '../lib/useEscapeStack';
 import type { Book, BookSource, LocalFilePreviewItem } from '../types';
 
@@ -164,8 +166,8 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
     let imported = 0;
     let warnings = 0;
     try {
-      const problem = await batch.process(files, remaining, f => f.name, async file => {
-        const result = await api.uploadBookFile(book.id, file, uploadFormat(file));
+      const problem = await batch.process(files, remaining, f => f.name, async (file, monitor) => {
+        const result = await api.uploadBookFile(book.id, file, uploadFormat(file), monitor);
         onAdded(result);
         if (pageWarnings(result.source).length) warnings++;
         imported++;
@@ -294,7 +296,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
           <div>
             <h2>{t('参考资料与本地源码', 'Sources')}</h2>
             <p className="sources-modal__sub">
-              {t('导入课件、PDF、网页或勾选本地代码后，讲解会优先依据这些材料，点正文引文可直接核对原页。', 'Lessons prioritize the slides, PDFs, web pages and local code you add. Click a citation to check the original.')}
+              {t('讲解会优先使用你添加的资料。点击正文引文可核对原页或提取的文字。', 'Lessons prioritize the sources you add. Click a citation to check the original page or extracted text.')}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={close} disabled={busy} aria-label={t('关闭', 'Close')}>
@@ -309,7 +311,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                 {t('粘贴文本', 'Paste text')}
               </button>
               <button type="button" className={mode === 'file' ? 'is-active' : ''} onClick={() => { setMode('file'); setError(null); }}>
-                {t('上传 PDF / PPTX', 'Upload PDF / PPTX')}
+                {t('上传文件', 'Upload files')}
               </button>
               <button type="button" className={mode === 'local' ? 'is-active' : ''} onClick={() => { setMode('local'); setError(null); }}>
                 {t('关联本地代码', 'Link code')}
@@ -355,22 +357,27 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.pptx,.ppt,.md,.markdown,.txt,.gd,.py,.ts,.tsx,.js,.jsx,.json,.html,.css,.sql,.c,.cpp,.rs,.go,.java,.yaml,.yml,.toml,.csv,.tex"
+                  accept={sourceFileAccept}
                   style={{ display: 'none' }}
                   onChange={(e) => void handleFileSelected(e)}
                 />
-                <button
+                {batch.progress ? <SourceUploadProgress {...batch} /> : <button
                   type="button"
                   className="secondary-btn"
                   style={{ padding: '10px 18px' }}
                   disabled={busy}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  {busy ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
-                  {busy ? t('正在解析并建索引…', 'Reading and indexing…') : t('选择 PDF / PPTX / Markdown / 代码（可多选）', 'Choose PDFs, slides, Markdown or code files')}
-                </button>
+                  <Upload size={15} />
+                  {t('选择文件（可多选）', 'Choose files')}
+                </button>}
                 <p className="sources-hint" style={{ marginTop: 8 }}>
-                  {t('PDF 和 PPTX 单份上限 30 MiB，原件留在本机，点正文引文可直达原页。也支持 Markdown、文本和源码。在线模型会收到摘要或相关片段，较短的资料可能发送全文。', 'PDF and PPTX files can be up to 30 MiB each. Originals stay on this device. Click a citation to open the page. Markdown, text and code are also supported. The online model receives summaries or relevant excerpts and may receive short sources in full.')}
+                  {t(`PDF（含扫描件）、PPTX、DOCX、EPUB、XLSX 和照片（PNG、JPEG）每份最多 ${DOCUMENT_UPLOAD_MB} MiB。CSV、TSV、Markdown、文本和源码每份最多 ${TEXT_UPLOAD_MB} MiB。`,
+                    `PDFs (including scans), PPTX, DOCX, EPUB, XLSX and photos (PNG, JPEG) up to ${DOCUMENT_UPLOAD_MB} MiB each. CSV, TSV, Markdown, text and code up to ${TEXT_UPLOAD_MB} MiB each.`)}
+                </p>
+                <p className="sources-hint" style={{ marginTop: 4 }}>
+                  {t('照片存为单页 PDF，Word、电子书和表格只保留文字和行号。原件留在本机，在线模型会收到摘要或相关片段，短资料可能发送全文。',
+                    'Photos become single-page PDFs. Only text and line numbers are saved for Word files, ebooks and spreadsheets. Originals stay on this device. Online models receive summaries or excerpts and may receive short sources in full.')}
                 </p>
                 {sources.some(s => uploadedDocumentFormat(s) && !hasOriginal(s)) && (
                   <p className="sources-hint" style={{ marginTop: 4 }}>
@@ -479,9 +486,7 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
               </form>
             )}
 
-            {batch.progress && <div className="source-progress" role="status">{batch.progress}
-              <button type="button" className="link-btn" onClick={batch.stop}>{t('停止导入', 'Stop import')}</button>
-            </div>}
+            {mode !== 'file' && batch.progress && <SourceUploadProgress {...batch} />}
             {error && <div className="inline-banner is-error" style={{ marginTop: 10 }}>{typeof error === 'string' ? error : t(...error)}</div>}
           </div>
 
@@ -596,7 +601,9 @@ export function SourcesModal({ book, open, onUpdated, onAdded, onOriginalAttache
                     ) : (
                       <pre className="source-item__preview">
                         {preview.error ? <>{preview.error} <button type="button" className="link-btn" onClick={preview.retry}>{t('重试', 'Retry')}</button></>
-                          : preview.value ? preview.value.content.slice(0, 1600) + (preview.value.content.length > 1600 ? t('\n\n…（仅显示前 1600 字）', '\n\n… (First 1,600 characters only)') : '')
+                          : preview.value ? preview.value.content.slice(0, 1600).replace(/<!--\s*page:(\d+)\s*-->/g, (marker, page) =>
+                            t('第 ' + page + ' 页', 'Page ' + page) + (preview.value?.meta?.scanPages?.includes(Number(page)) ? '\n' + scanPageWarning() : '')
+                          ) + (preview.value.content.length > 1600 ? t('\n\n…（仅显示前 1600 字）', '\n\n… (First 1,600 characters only)') : '')
                           : t('正在读取原文…', 'Loading source…')}
                       </pre>
                     ))}

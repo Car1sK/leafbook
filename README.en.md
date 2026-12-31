@@ -2,7 +2,7 @@
 
 **Ask a side question without losing your place.**
 
-LeafBook is an open-source study app for your PDFs, slides and notes. Pick a sentence, explore it in a separate conversation, then return to the section you were reading.
+LeafBook is an open-source study app for your PDFs, slides, photos of exam papers and notes. Pick a sentence, explore it in a separate conversation, then return to the section you were reading.
 
 [**Start**](#install-leafbook) · [Quick quiz](#quick-quiz) · [Guide](docs/guide.en.md) · [简体中文](README.md)
 
@@ -44,7 +44,7 @@ In chapter 2 of the new offline sample, check the goal and constraints under **K
 ## Ways to study
 
 - **Explore a detour.** Select text to ask about it. Revisit the conversation in the knowledge tree or follow another question inside it. To try a different solution, start a parallel path between sections. The original path stays available.
-- **Prepare for an exam.** Exam review groups problems from syllabi, past papers and slides by how to solve them. Ask in Chinese about an English handout, choose the language for your exam answer and open citations at the relevant PDF page or PowerPoint slide.
+- **Prepare for an exam.** In Exam review, ask “Explain S2 page 3 Question 4”, then “Why does part b work?” You can also ask for just the original question and open its citation to check the page. [Find a question by paper, page or number](docs/guide.en.md#find-a-question).
 - **Work through a course.** Deep study covers one section at a time with diagrams, recall checks and spaced review. For a single question, use Quick lookup.
 - **Get more out of AI.** In [Learn by doing](docs/guide.en.md#learn-by-doing), **Discover** compares your request with the AI’s plan and gives you a prompt to correct it. **Explore** uses selected messages or agent notes to suggest another task you could delegate.
 
@@ -69,14 +69,16 @@ In chapter 2 of the new offline sample, check the goal and constraints under **K
 
 ### Install LeafBook
 
-All installers include both sample languages, local search and a bundled Node.js runtime. To switch languages, use the globe in the top bar or open Settings.
+All installers include both sample languages, local search, Node.js and RapidOCR (PP-OCRv6). Scanned PDFs and photos are read offline on your CPU. Check numbers and symbols against the original. Word, EPUB, Excel, CSV and TSV imports keep only text and chapter or row references. [File types and limits](docs/guide.en.md#import-scans-and-other-files).
 
-[Version 0.6.6](https://github.com/Car1sK/leafbook/releases/tag/v0.6.6) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
+To switch languages, use the globe in the top bar or open Settings.
 
-- **Windows** [x64 installer](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Windows-x64-Setup.exe) · Open LeafBook from Start.
-- **macOS** [Apple silicon and Intel](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-macOS-universal.pkg) · Open it from Applications.
-- **Ubuntu / Debian** [amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-arm64.deb)
-- **Fedora / RPM** [x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-aarch64.rpm)
+[Version 0.7.0](https://github.com/Car1sK/leafbook/releases/tag/v0.7.0) · [Checksums](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/SHA256SUMS.txt) · [All releases](https://github.com/Car1sK/leafbook/releases)
+
+- **Windows** [x64 installer](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Windows-x64-Setup.exe) · Open LeafBook from Start.
+- **macOS** [Apple silicon and Intel](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-macOS-universal.pkg) · Open it from Applications.
+- **Ubuntu / Debian** [amd64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-arm64.deb)
+- **Fedora / RPM** [x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-aarch64.rpm)
 
 The Windows and macOS installers are unsigned. The Mac package is also unnotarized. If installation is blocked, you can [run from source](#run-from-source). Linux supports offline reading and local Ollama. Encrypted API key storage and account sign-in require Windows or macOS.
 
@@ -98,14 +100,16 @@ In Settings, choose local Ollama with an installed model. On Windows or macOS yo
 
 [Build with Node.js 24](docs/guide.en.md#run-from-source) · [Set up local semantic search](docs/guide.en.md#local-search)
 
+Source builds use Tesseract by default. To use the same RapidOCR (PP-OCRv6) models as the installers, run `npm run prepare:scans` after building. This downloads and verifies the models. Restart LeafBook to use them.
+
 ### Optional ChatGPT sign-in
 
 [Install the separate component](docs/guide.en.md#optional-chatgpt-sign-in) on Windows or macOS for eligible noncommercial use. The sample and local Ollama work without it.
 
 ## Data & privacy
 
-- Your library, notes, index and original files stay on your computer. LeafBook does not send original PDF or PowerPoint files to models. Review extracted text and notes before sharing an export.
-- A remote model may receive relevant text, including text recognized in diagrams, and source summaries for outlines. **Short sources or selected code may be sent in full.** Cross-book references share only the concept names you select for that question. They exclude the other book’s highlights, quiz questions and answers.
+- Your library, notes, index and original files stay on your computer. LeafBook does not send PDFs, PowerPoint files or photos to models. Review extracted text and notes before sharing an export.
+- A remote model may receive relevant text, including text recognized in scans, photos and diagrams, and source summaries for outlines. **Short sources or selected code may be sent in full.** Cross-book references share only the concept names you select for that question. They exclude the other book’s highlights, quiz questions and answers.
 - Local Ollama runs inference on your device. Optional web lookup is off by default. Enabling it can send book or chapter titles to external services. [See data flow and storage locations](docs/guide.en.md#data-and-network-access).
 
 ## Help and contributions

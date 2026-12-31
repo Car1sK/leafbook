@@ -1,6 +1,6 @@
 {
   "name": "study-book",
-  "version": "0.6.6",
+  "version": "0.7.0",
   "chatgptComponentVersion": "0.3.4",
   "private": true,
   "type": "module",
@@ -13,6 +13,7 @@
   ],
   "scripts": {
     "enable:chatgpt": "node scripts/select-login.mjs enable",
+    "prepare:scans": "node scripts/prepare-scan-models.mjs",
     "prepare:semantic": "node scripts/semantic-model.mjs",
     "check:semantic": "node scripts/check-semantic.mjs",
     "check:semantic-runtime": "node scripts/check-semantic-runtime.mjs",
@@ -38,6 +39,7 @@
     "katex": "0.18.10"
   },
   "devDependencies": {
+    "fflate": "0.8.4",
     "playwright-core": "1.64.1",
     "typescript": "^5.9.3"
   },

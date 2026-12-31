@@ -4,6 +4,12 @@
 
 The root MIT license covers original LeafBook code, documentation and examples. Each dependency, font and separately distributed component retains its own terms. Check the installed package and its notices before redistributing a build. This project does not grant rights to third-party services or materials uploaded by readers.
 
+## 扫描识别 · Local scan recognition
+
+安装包使用 [RapidOCR 3.10.1](https://pypi.org/project/rapidocr/3.10.1/) 随附的两份 PaddleOCR PP-OCRv6 small 模型。模型在本机运行。字表从识别模型的元数据提取。
+
+The unmodified ONNX detection and recognition models distributed by RapidOCR are derived from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR). Both are licensed under Apache 2.0. The character list is extracted from the recognition model metadata. See `server/dist/models/rapidocr/LICENSE` and `MODEL_LICENSES.md` in the distribution for the license and model credits.
+
 ## 本地语义检索 · Local semantic retrieval
 
 安装包包含 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) 的[量化 ONNX 文件和分词器](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)。源码用户单独下载这些文件。LeafBook 从这些文件生成紧凑词表，并将词向量查表移到模型计算图外，按需读取原始权重。模型仅在本机运行。

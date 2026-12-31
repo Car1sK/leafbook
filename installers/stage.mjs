@@ -114,6 +114,7 @@ assert(!existsSync(target), 'Please start from an empty dist/payload directory.'
 mkdirSync(join(root, 'dist', 'out'), { recursive: true });
 copy('installers/art', join(root, 'dist', 'art'));
 run(process.execPath, ['scripts/semantic-model.mjs']);
+run(process.execPath, ['scripts/prepare-scan-models.mjs']);
 copy('server/dist', join(app, 'server', 'dist'));
 writeFileSync(join(app, 'server', 'package.json'), JSON.stringify({ type: 'module', version, private: true }));
 copy('web/dist', join(app, 'web', 'dist'));

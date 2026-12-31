@@ -94,6 +94,19 @@ async function launch(previous) {
       const original = await get(path + '/original.pdf');
       assert(Buffer.from(await original.arrayBuffer()).equals(pdf));
     }
+    if (!previous) {
+      const png = execFileSync(node, [join(import.meta.dirname,'../scripts/check-scans.mjs'),
+        join(root,'app','server','dist')], { ...options, timeout: 90_000 });
+      const response = await fetch(url + '/api/source-drafts/png', {
+        method:'POST', headers:{'Content-Type':'application/octet-stream','X-File-Name':'paper.png', Origin:url},
+        body:png, signal:AbortSignal.timeout(90_000),
+      });
+      assert.equal(response.status,201);
+      const draft = await response.json();
+      assert.deepEqual(draft.source.meta.scanPages,[1]);
+      const { sources } = await json('/api/source-drafts/' + draft.draftId);
+      assert.equal(sources[0].id,draft.source.id);
+    }
     const again = await get('/api/books/example', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
     });

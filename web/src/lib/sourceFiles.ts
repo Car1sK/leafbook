@@ -1,20 +1,39 @@
 import { t, useLanguage } from './language';
 import { useEffect, useRef, useState } from 'react';
 import { DOCUMENT_UPLOAD_MB, MAX_SOURCES_PER_BOOK, TEXT_UPLOAD_MB } from '../../../server/src/source-limits';
-import { api, ApiError } from './api';
+import { originalFormats } from '../../../server/src/shared/document-format';
+import { imageFormats, mediaTypes, studyFormats, type UploadFormat } from '../../../server/src/shared/upload-format';
+import { api, ApiError, type UploadMonitor, type UploadProgress } from './api';
 import type { Book, BookSource, SourceDocument, SourceDraft } from '../types';
 import type { SourceIndexStatus } from '../../../server/src/types';
 
 export { MAX_SOURCES_PER_BOOK, MAX_AUTO_SOURCES_PER_BOOK } from '../../../server/src/source-limits';
 
-export function uploadFormat(file: File) {
-  const name = file.name.toLowerCase();
-  if (name.endsWith('.ppt')) throw new Error(t('请另存为 PPTX 或 PDF 后再上传。', 'Save the presentation as a PPTX or PDF, then upload it.'));
-  const format = file.type === 'application/pdf' || name.endsWith('.pdf') ? 'pdf'
-    : file.type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' || name.endsWith('.pptx') ? 'pptx'
-    : 'text';
-  const limit = format === 'text' ? TEXT_UPLOAD_MB : DOCUMENT_UPLOAD_MB;
-  if (file.size > limit * 1024 * 1024) throw new Error(t(`文件超过 ${limit} MB，请拆分后再导入。`, `This file exceeds ${limit} MB. Split it into smaller files before importing.`));
+const formats = [...originalFormats, ...studyFormats, ...imageFormats];
+const textExtensions = ['md', 'markdown', 'txt', 'gd', 'py', 'ts', 'tsx', 'js', 'jsx', 'json', 'html', 'css',
+  'sql', 'c', 'cpp', 'rs', 'go', 'java', 'yaml', 'yml', 'toml', 'tex'];
+const byExtension = new Map<string, UploadFormat>([
+  ...formats.map(format => [format, format] as const),
+  ['jpg', 'jpeg'],
+  ...textExtensions.map(ext => [ext, 'text'] as const),
+]);
+export const sourceFileAccept = [
+  ...Array.from(byExtension.keys(), ext => '.' + ext),
+  ...Object.values(mediaTypes),
+].join(',');
+
+export function uploadFormat(file: File): UploadFormat {
+  const ext = /\.([^.]+)$/.exec(file.name)?.[1]?.toLowerCase() ?? '';
+  if (ext === 'ppt') throw new Error(t('请另存为 PPTX 或 PDF 后再上传。', 'Save the presentation as a PPTX or PDF, then upload it.'));
+  if (ext === 'doc') throw new Error(t('请另存为 DOCX 或 PDF 后再上传。', 'Save the document as a DOCX or PDF, then upload it.'));
+  if (ext === 'xls') throw new Error(t('请另存为 XLSX 或 CSV 后再上传。', 'Save the spreadsheet as an XLSX or CSV, then upload it.'));
+  // Browsers may label spreadsheets as generic text and Office files as ZIP archives.
+  const format = byExtension.get(ext) ?? formats.find(f => mediaTypes[f] === file.type)
+    ?? (file.type.startsWith('text/') ? 'text' : undefined);
+  if (!format) throw new Error(t('不支持此格式，请转成 PDF 或 UTF-8 文本后再上传。', 'Unsupported format. Convert the file to PDF or UTF-8 text first.'));
+  if (!file.size) throw new Error(t('文件为空。', 'The file is empty.'));
+  const limit = format === 'text' || format === 'csv' || format === 'tsv' ? TEXT_UPLOAD_MB : DOCUMENT_UPLOAD_MB;
+  if (file.size > limit * 1024 * 1024) throw new Error(t(`文件超过 ${limit} MiB，请减小文件后再导入。`, `This file exceeds ${limit} MiB. Reduce its size and try again.`));
   return format;
 }
 
@@ -119,35 +138,49 @@ export function useSourceDocument(bookId: string, source?: BookSource, requestId
   };
 }
 
+type BatchStep = { current: number; total: number; reading?: UploadProgress };
+
+export function importProgress(step: BatchStep) {
+  const { current, total, reading } = step;
+  if (!reading?.total) return t(`正在导入 ${current} / ${total}`, `Importing ${current} of ${total}`);
+  const file = total > 1 ? t(`第 ${current}/${total} 份 · `, `File ${current}/${total} · `) : '';
+  return file + t(`解析 ${reading.completed}/${reading.total}`, `Reading ${reading.completed}/${reading.total}`);
+}
+
 export function useSourceBatch() {
   useLanguage();
-  const [step, setStep] = useState<{ current: number; total: number } | 'stopping'>();
+  const [step, setStep] = useState<BatchStep | 'stopping'>();
   const progress = step === 'stopping' ? t('完成当前文件后停止', 'Stopping after this file…')
-    : step ? t(`正在导入 ${step.current} / ${step.total}`, `Importing ${step.current} of ${step.total}`) : '';
-  const run = useRef<{stop: boolean} | null>(null);
-  useEffect(() => () => { if (run.current) run.current.stop = true; }, []);
+    : step ? importProgress(step) : '';
+  const run = useRef<AbortController | null>(null);
+  useEffect(() => () => run.current?.abort(), []);
   function stop() {
     if (run.current) {
-      run.current.stop = true;
+      run.current.abort();
       setStep('stopping');
     }
   }
-  async function process<T>(items: T[], remaining: number, name: (t: T) => string, add: (item: T) => Promise<void>) {
+  async function process<T>(items: T[], remaining: number, name: (t: T) => string, add: (item: T, monitor: UploadMonitor) => Promise<void>) {
     if (run.current || !items.length) return '';
     if (items.length > remaining) return t(
       `本书还可添加 ${remaining} 份资料。这次选了 ${items.length} 份，请减少后重试。`,
       `You selected ${items.length}. This book has room for ${remaining} more. Select fewer sources and try again.`,
     );
-    const current = { stop: false };
+    const current = new AbortController();
     run.current = current;
     const errors: string[] = [];
     let completed = 0;
     try {
       for (const item of items) {
-        if (current.stop) break;
-        setStep({ current: completed + 1, total: items.length });
-        try { await add(item); }
-        catch (error) {
+        if (current.signal.aborted) break;
+        const position = { current: completed + 1, total: items.length };
+        setStep(position);
+        try {
+          await add(item, {
+            signal: current.signal,
+            update: reading => setStep(reading?.total ? { ...position, reading } : position),
+          });
+        } catch (error) {
           const file = name(item);
           const reason = error instanceof Error ? error.message : t('导入失败。', 'Import failed.');
           errors.push(t(`「${file}」${reason}`, `“${file}” · ${reason}`));
@@ -158,13 +191,13 @@ export function useSourceBatch() {
       run.current = null;
       setStep(undefined);
     }
-    if (current.stop && completed < items.length) {
+    if (current.signal.aborted && completed < items.length) {
       const left = items.length - completed;
       errors.push(t(`已停止，剩余 ${left} 份未导入。`, `Stopped with ${left === 1 ? '1 file' : `${left} files`} left to import.`));
     }
     return errors.join('\n');
   }
-  return { progress, process, stop };
+  return { progress, process, stop, stopping: step === 'stopping' };
 }
 
 const SESSION_KEY = 'study-book:source-draft';
@@ -223,8 +256,8 @@ export function useSourceDraft(setError: (message: string | null) => void) {
   async function upload(files: File[]) {
     setError(null);
     setPrevious(undefined);
-    const problem = await batch.process(files, MAX_SOURCES_PER_BOOK - sources.length, f => f.name, async file => {
-      const result = await api.stageFile(file, uploadFormat(file), id.current).catch(async err => {
+    const problem = await batch.process(files, MAX_SOURCES_PER_BOOK - sources.length, f => f.name, async (file, monitor) => {
+      const result = await api.stageFile(file, uploadFormat(file), id.current, monitor).catch(async err => {
         if (err instanceof ApiError && err.code === 'draft_expired') {
           batch.stop();
           await handleDraftChange(err);
@@ -252,5 +285,5 @@ export function useSourceDraft(setError: (message: string | null) => void) {
   const sourceDraft: SourceDraft | undefined = id.current && sources.length
     ? { id: id.current, sourceIds: sources.map(s => s.id) } : undefined;
   return { sources, sourceDraft, upload, remove, clear, resume, handleDraftChange, pending: previous?.files.length,
-    progress: batch.progress, stop: batch.stop, busy: removing || !!batch.progress };
+    progress: batch.progress, stop: batch.stop, stopping: batch.stopping, busy: removing || !!batch.progress };
 }

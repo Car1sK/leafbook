@@ -1,5 +1,6 @@
 import express, { type Express, type Request, type RequestHandler, type Response } from 'express';
-import { extractPdfTextWithMeta } from '../ai/pdf-parser.js';
+import { parseDocument } from '../ai/document-parser.js';
+import { imageFormats, mediaTypes, studyFormats, type UploadFormat as Format } from '../shared/upload-format.js';
 import { extractPptxTextWithMeta } from '../ai/pptx-parser.js';
 import { decodedSourceName, sourceTitle } from '../ai/source-name.js';
 import { cleanPagedText } from '../ai/source-text.js';
@@ -10,18 +11,13 @@ import type { BookStore } from '../storage/book-store.js';
 import type { NewSource } from '../storage/source-library.js';
 import { MissingOriginalError } from '../storage/source-originals.js';
 
-type Format = OriginalFormat | 'text';
 type SourceParams = { bookId: string; sourceId: string };
 const originalPath = (format: OriginalFormat) => '/api/books/:bookId/sources/:sourceId/original.' + format;
-const mediaTypes = {
-  pdf: 'application/pdf',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
 
 function upload(format: Format): RequestHandler {
   const types = ['application/octet-stream'];
   if (format !== 'text') types.push(mediaTypes[format]);
-  const limit = format === 'text' ? TEXT_UPLOAD_MB : DOCUMENT_UPLOAD_MB;
+  const limit = ['text','csv','tsv'].includes(format) ? TEXT_UPLOAD_MB : DOCUMENT_UPLOAD_MB;
   const raw = express.raw({ type: types, limit: limit + 'mb', inflate: false });
   return (req, res, next) => raw(req, res, error => {
     if (error) return next(error);
@@ -34,13 +30,22 @@ function upload(format: Format): RequestHandler {
   });
 }
 
-async function readUpload(req: Request, format: Format): Promise<NewSource> {
+export async function readLocalPdf(store: BookStore, bytes: Buffer, title: string, signal: AbortSignal, id?: string) {
+  const parsed = await parseDocument({format:'pdf',bytes,title,localScan:true},signal);
+  if (!parsed.scanPages?.length) return parsed;
+  return store.scans.read({
+    bytes,title,pages:parsed.scanPages,meta:parsed.meta,content:parsed.content,signal,
+    id:id && /^[a-zA-Z0-9_-]{8,80}$/.test(id) ? id : undefined,
+  });
+}
+
+async function readUpload(req: Request, format: Format, store:BookStore, signal:AbortSignal): Promise<NewSource> {
   const origin = decodedSourceName(req.get('x-file-name'), format === 'text' ? 'document.txt' : 'document.' + format);
   const title = sourceTitle(origin.replace(/\.[^.]+$/, ''), '文档');
   const bytes = req.body;
   if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error(uiText('文件为空或格式不支持。', 'The file is empty or its format is unsupported.'));
   if (format === 'text') {
-    const invalid = () => new Error(uiText('请用 UTF-8 文本、PDF 或 PPTX 格式导入。', 'Choose a UTF-8 text file, PDF or PPTX.'));
+    const invalid = () => new Error(uiText('请将文本另存为 UTF-8 编码后上传。', 'Save this text file as UTF-8 before uploading.'));
     if (bytes.includes(0)) throw invalid();
     let text: string;
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
@@ -49,32 +54,54 @@ async function readUpload(req: Request, format: Format): Promise<NewSource> {
     if (content.length < 10) throw new Error(uiText('文件文字太少，请确认内容。', 'The file contains too little text. Check its contents and try again.'));
     return { title, kind: 'file', origin, content, meta: { lineCount: content.split('\n').length } };
   }
-  const parse = format === 'pdf' ? extractPdfTextWithMeta : extractPptxTextWithMeta;
-  const { content, meta } = await parse(bytes, title);
+  if (format === 'pdf' || format === 'png' || format === 'jpeg') {
+    const photo = format !== 'pdf';
+    const pdf = photo ? Buffer.from((await parseDocument({format,bytes,title},signal)).pdf) : bytes;
+    req.body=pdf;
+    const {content,meta}=await readLocalPdf(store, pdf, title, signal, req.get('x-upload-id'));
+    return { title, kind:'file', origin, content, meta };
+  }
+  const { content, meta } = format==='pptx' ? await extractPptxTextWithMeta(bytes,title)
+    : await parseDocument({format,bytes,title},signal);
+  if (format!=='pptx') meta.lineCount=content.split('\n').length;
   return { title, kind: 'file', origin, content, meta };
 }
 
 export function mountSourceUploads(app: Express, store: BookStore, fail: (res: Response, error: unknown) => void) {
-  for (const format of [...originalFormats, 'text'] as const) {
+  app.get('/api/source-progress/:id', (req,res)=>{
+    res.set('Cache-Control','no-store').json(store.scans.status(req.params.id));
+  });
+  const read = async (req:Request,res:Response,format:Format) => {
+    const controller=new AbortController();
+    const abort=()=>controller.abort();
+    res.once('close',abort);
+    try { return await readUpload(req,format,store,controller.signal); }
+    finally { res.off('close',abort); }
+  };
+  for (const format of [...originalFormats,...studyFormats,...imageFormats, 'text'] as const) {
     const raw = upload(format);
     app.post('/api/source-drafts/' + format, raw, async (req, res) => {
       try {
-        const input = await readUpload(req, format);
+        const input = await read(req,res,format);
         if (res.destroyed) return;
-        res.status(201).json(await store.stageSource(req.get('x-source-draft'), input, format === 'text' ? undefined : req.body));
+        const saved=await store.stageSource(req.get('x-source-draft'), input, ['pdf','pptx'].includes(input.meta?.docFormat ?? '') ? req.body : undefined);
+        store.scans.committed(input.meta);
+        res.status(201).json(saved);
       } catch (error) { fail(res, error); }
     });
     app.post<{ bookId: string }>(`/api/books/:bookId/sources/upload-${format}`, raw, async (req, res) => {
       try {
-        const input = await readUpload(req, format);
+        const input = await read(req,res,format);
         if (res.destroyed) return;
-        res.status(201).json(await store.addBookSource(req.params.bookId, input, format === 'text' ? undefined : req.body));
+        const saved=await store.addBookSource(req.params.bookId, input, ['pdf','pptx'].includes(input.meta?.docFormat ?? '') ? req.body : undefined);
+        store.scans.committed(input.meta);
+        res.status(201).json(saved);
       } catch (error) { fail(res, error); }
     });
-    if (format === 'text') continue;
+    if (format!=='pdf' && format!=='pptx') continue;
     app.post('/api/sources/extract-' + format + '-raw', raw, async (req, res) => {
       try {
-        const { title, content, meta } = await readUpload(req, format);
+        const { title, content, meta } = await read(req,res,format);
         res.json({ title, content, charCount: content.length, meta });
       } catch (error) { fail(res, error); }
     });

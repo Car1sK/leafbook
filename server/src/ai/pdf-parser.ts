@@ -238,7 +238,7 @@ async function pageItems(page: PDFPageProxy, n: number, budget: Budget) {
   return raw;
 }
 
-export async function parsePdf(bytes: Uint8Array, title: string, original?: ParseJob['original']) {
+export async function parsePdf(bytes: Uint8Array, title: string, original?: ParseJob['original'], localScan = false) {
   if (!bytes.length) throw new SourceError('PDF 文件为空。', 'The PDF is empty.');
   const { getDocumentProxy, registerImageDecoders } = await import('unpdf');
   registerImageDecoders();
@@ -255,6 +255,8 @@ export async function parsePdf(bytes: Uint8Array, title: string, original?: Pars
     );
     if (original?.meta?.pageCount && original.meta.pageCount !== totalPages) throw mismatch();
 
+    const scanPages: number[] = [];
+    const { OPS } = await import('unpdf/pdfjs');
     const sizes: PageSize[] = [];
     const pages: Line[][] = [], prior: Line[][] = [];
     const plain: string[] = [];
@@ -265,6 +267,11 @@ export async function parsePdf(bytes: Uint8Array, title: string, original?: Pars
       try {
         const raw = await pageItems(page, n, budget);
         const text = raw.map(item => item.str + (item.hasEOL ? '\n' : '')).join('');
+        if (localScan && text.replace(/\s/g,'').length < 64) {
+          const ops = await page.getOperatorList();
+          if (ops.fnArray.some(op => op===OPS.paintImageXObject || op===OPS.paintInlineImageXObject || op===OPS.paintImageMaskXObject))
+            scanPages.push(n);
+        }
         plain.push(text);
         const size = page.getViewport({ scale: 1 });
         sizes.push({ width: size.width, height: size.height });
@@ -284,7 +291,7 @@ export async function parsePdf(bytes: Uint8Array, title: string, original?: Pars
         page.cleanup();
       }
     }
-    if (plain.join('').replace(/\s/g, '').length < MIN_TEXT_CHARS) {
+    if (!scanPages.length && plain.join('').replace(/\s/g, '').length < MIN_TEXT_CHARS) {
       // Only textless documents need the scan diagnostic. Stop at the first
       // image instead of computing overlapping image areas on every page.
       const { OPS } = await import('unpdf/pdfjs');
@@ -325,12 +332,12 @@ export async function parsePdf(bytes: Uint8Array, title: string, original?: Pars
       if (!samePages(original.content, text)) throw mismatch();
     }
     const plainChars = content.replace(/<!--\s*(?:page:\d+|ref-section:(?:start|end))\s*-->/g, '').trim().length;
-    if (plainChars < MIN_TEXT_CHARS) {
+    if (plainChars < MIN_TEXT_CHARS && !scanPages.length) {
       throw new SourceError('检测到该 PDF（共 ' + totalPages + ' 页）几乎没有可提取文字（可能是纯图片扫描件），建议先用 MinerU 或 Doc2X 转为 Markdown 后导入。',
         `This ${totalPages}-page PDF has very little readable text. It may be a scan. Try converting it to Markdown with MinerU or Doc2X before importing.`);
     }
     const meta: BookSourceMeta = { docFormat: 'pdf', pageCount: totalPages, referencesExcludedCount };
-    return { content, pageCount: totalPages, meta: sourceMetaWithSkeleton({ title, content, meta }) };
+    return { content, pageCount: totalPages, ...(scanPages.length ? {scanPages} : {}), meta: sourceMetaWithSkeleton({ title, content, meta }) };
   } finally {
     await doc.loadingTask.destroy();
   }

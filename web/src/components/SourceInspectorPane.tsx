@@ -6,7 +6,7 @@ import { sourceKindLabel, sourceLineCount, sourceMatches, sourceProvenanceLabel,
 import { formatCitationPillLabel } from '../lib/remark-study';
 import { AttachOriginal, hasOriginal, DocumentOriginal } from './DocumentOriginal';
 import { withoutPagePlaceholders } from '../../../server/src/shared/page-text';
-import { sourcePageCount, SourcePageStatus } from './SourcePageStatus';
+import { scanPageWarning, sourcePageCount, SourcePageStatus } from './SourcePageStatus';
 import { documentFormat, uploadedDocumentFormat } from '../../../server/src/shared/document-format';
 import type { Book, BookSource, NodeCitation } from '../types';
 
@@ -260,6 +260,13 @@ export function SourceInspectorPane({
 
           <SourcePageStatus source={doc ?? activeSource} status={status} />
 
+          {original && activeCitation?.pageNum !== undefined && activeSource.meta?.scanPages?.includes(activeCitation.pageNum) &&
+            activeCitation.sourceHash === activeSource.meta.contentHash && (
+            <div className="source-inspector__cite-banner">
+              {formatCitationPillLabel(activeCitation.tag)} · {scanPageWarning()}
+            </div>
+          )}
+
           {citeMatchesCurrent && activeCitation && (
             <div className="source-inspector__cite-banner">
               <Sparkles size={13} />
@@ -290,6 +297,7 @@ export function SourceInspectorPane({
                     >
                       <div className="source-inspector__page-tag">
                         {t(activeSource.meta?.docFormat === 'pptx' ? `第 ${p.pageNum} 张` : `第 ${p.pageNum} 页`, slides ? `Slide ${p.pageNum}` : `Page ${p.pageNum}`)}
+                        {doc?.meta?.scanPages?.includes(p.pageNum) && ' · ' + scanPageWarning()}
                       </div>
                       {p.text && <div className="source-inspector__page-text">{p.text}</div>}
                       {p.figure && (

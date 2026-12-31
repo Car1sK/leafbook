@@ -1,4 +1,5 @@
 import type { OriginalFormat } from '../../../server/src/shared/document-format';
+import type { UploadFormat } from '../../../server/src/shared/upload-format';
 import type { DeleteConfirmation } from '../../../server/src/outline-snapshot';
 import type {
   AnchorQuote,
@@ -207,6 +208,44 @@ async function consumeSse(
 
 function fileHeaders(file: File) {
   return { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) };
+}
+
+export type UploadProgress = { completed: number; total: number };
+export type UploadMonitor = { signal: AbortSignal; update: (progress?: UploadProgress) => void };
+
+async function uploadSource<T>(url: string, file: File, monitor?: UploadMonitor, draftId?: string) {
+  const id = crypto.randomUUID();
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Stopping a batch leaves the current POST intact. Only the progress requests are cancelled.
+  function stopPolling() {
+    clearTimeout(timer);
+    controller.abort();
+  }
+  async function poll() {
+    if (signal.aborted) return;
+    // If progress becomes unavailable, return to the file count and await the upload result.
+    const progress = await requestJson<UploadProgress>(`/api/source-progress/${id}`, { signal, cache: 'no-store' })
+      .catch(() => undefined);
+    if (signal.aborted) return;
+    monitor?.update(progress);
+    if (progress) timer = setTimeout(poll, 1000);
+  }
+  if (monitor && !monitor.signal.aborted) {
+    timer = setTimeout(poll, 1500);
+    monitor.signal.addEventListener('abort', stopPolling, { once: true });
+  }
+  try {
+    return await requestJson<T>(url, {
+      method: 'POST',
+      headers: { ...fileHeaders(file), 'x-upload-id': id, ...(draftId ? { 'x-source-draft': draftId } : {}) },
+      body: file,
+    });
+  } finally {
+    monitor?.signal.removeEventListener('abort', stopPolling);
+    stopPolling();
+  }
 }
 
 function originalUrl(bookId: string, sourceId: string, format: OriginalFormat) {
@@ -433,10 +472,8 @@ export const api = {
       signal,
     }),
 
-  stageFile: (file: File, format: 'pdf' | 'pptx' | 'text', draftId?: string) =>
-    requestJson<{ draftId: string; source: BookSource }>('/api/source-drafts/' + format, {
-      method: 'POST', headers: { ...fileHeaders(file), ...(draftId ? { 'x-source-draft': draftId } : {}) }, body: file,
-    }),
+  stageFile: (file: File, format: UploadFormat, draftId?: string, monitor?: UploadMonitor) =>
+    uploadSource<{ draftId: string; source: BookSource }>('/api/source-drafts/' + format, file, monitor, draftId),
 
   getSourceDraft: (draftId: string) =>
     requestJson<{ sources: BookSource[] }>('/api/source-drafts/' + encodeURIComponent(draftId)),
@@ -446,10 +483,10 @@ export const api = {
       method: 'DELETE',
     }),
 
-  uploadBookFile: (bookId: string, file: File, format: 'pdf' | 'pptx' | 'text') =>
-    requestJson<{ updatedAt: string; source: BookSource }>(`/api/books/${encodeURIComponent(bookId)}/sources/upload-${format}`, {
-      method: 'POST', headers: fileHeaders(file), body: file,
-    }),
+  uploadBookFile: (bookId: string, file: File, format: UploadFormat, monitor?: UploadMonitor) =>
+    uploadSource<{ updatedAt: string; source: BookSource }>(
+      `/api/books/${encodeURIComponent(bookId)}/sources/upload-${format}`, file, monitor,
+    ),
 
   originalUrl,
 

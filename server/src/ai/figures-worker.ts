@@ -1,16 +1,17 @@
 import { parentPort } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { posix } from 'node:path';
 import { PDFiumLibrary } from '@hyzyla/pdfium';
-import { croppedRegion, visibleFigures, visibleBands } from './visible-figures.js';
-import { createWorker, OEM, PSM, type Worker as Ocr } from 'tesseract.js';
+import { croppedRegion, renderVisiblePage, visibleFigures, visibleBands } from './visible-figures.js';
+import { PSM, type Worker as Ocr } from 'tesseract.js';
+import { createLocalOcr } from './scan-ocr.js';
 import { elements, presentationSlides, relationships, type Xml } from '../shared/pptx-parts.js';
 import { openArchive } from './pptx-parser.js';
 import { positionedText, rasterSize } from './figure-layout.js';
 import type { PageFigure } from '../types.js';
 import type { FigureFile } from '../storage/source-figures.js';
-import { DOCUMENT_UPLOAD_MB } from '../source-limits.js';
+import { DOCUMENT_UPLOAD_MB, MAX_SOURCE_CHARS } from '../source-limits.js';
 
 let reader: Ocr | undefined;
 const cache = new Map<string, string>();
@@ -21,14 +22,7 @@ async function recognize(bytes: Buffer, cropped?: Xml) {
   if (cropped && !rectangle) return '';
   const key = createHash('sha256').update(bytes).digest('hex') + (rectangle ? JSON.stringify(rectangle) : '');
   if (cache.has(key)) return cache.get(key)!;
-  reader ??= await createWorker('eng+chi_sim', OEM.LSTM_ONLY, {
-    langPath: import.meta.url.endsWith('.ts')
-      ? join(import.meta.dirname, '..', '..', 'dist', 'ocr')
-      : join(import.meta.dirname, '..', 'ocr'),
-    cacheMethod: 'none',
-    gzip: true,
-    errorHandler: () => {},
-  });
+  reader ??= await createLocalOcr();
   async function decode(mode: PSM) {
     await reader!.setParameters({
       tessedit_pageseg_mode: mode,
@@ -120,19 +114,17 @@ async function* pptxFigures(bytes: Buffer) {
   }
 }
 
-async function* pdfFigures(bytes: Buffer) {
+async function* pdfFigures(bytes: Buffer, scanPages?: number[]) {
+  const skipped = new Set(scanPages);
   const library = await PDFiumLibrary.init();
   try {
     const doc = await library.loadDocument(bytes);
     try {
       for (let i = 0; i < doc.getPageCount(); i++) {
+        if (skipped.has(i + 1)) continue;
         const page = doc.getPage(i);
         const parts: string[] = [];
         try {
-          const { originalWidth: w, originalHeight: h } = page.getOriginalSize();
-          const scale = Math.min(5, 4000 / Math.max(w, h), Math.sqrt(11000000 / (w * h)));
-          // Render the visible page after clipping/overlays, never recover
-          // embedded image bytes from underneath an annotation or cover.
           let image = false,
             form = false;
           if (page.getObjectCount() < 20000)
@@ -146,13 +138,8 @@ async function* pdfFigures(bytes: Buffer) {
           // A running header, watermark or pagination can be a Form XObject
           // on every page of a long text book. Retain form-only pages where
           // little selectable text exists, but do not OCR the entire book twice.
-          if (w > 0 && h > 0 && Number.isFinite(scale) && (image || (form && page.getText().trim().length < 160))) {
-            const frame = await page.render({
-              render: 'bitmap',
-              scale,
-              colorSpace: 'Gray',
-              renderFormFields: true,
-            });
+          if (image || (form && page.getText().trim().length < 160)) {
+            const frame = await renderVisiblePage(page);
             for (const band of visibleBands(frame.data, frame.width, frame.height))
               parts.push(await recognize(band));
           }
@@ -176,7 +163,7 @@ async function extract(file: FigureFile) {
   const bytes = await readFile(file.path);
   if (bytes.length !== file.size || createHash('sha256').update(bytes).digest('hex') !== file.digest) throw Error();
   const results: PageFigure[] = [];
-  const pages = file.format === 'pptx' ? pptxFigures(bytes) : pdfFigures(bytes);
+  const pages = file.format === 'pptx' ? pptxFigures(bytes) : pdfFigures(bytes, file.scanPages);
   let chars = 0;
   for await (const { page, parts } of pages) {
     const text = [...new Set(parts.filter(Boolean))]
@@ -188,7 +175,7 @@ async function extract(file: FigureFile) {
       results.push({ page, text });
       chars += text.length;
     }
-    if (chars >= 2_000_000) break;
+    if (chars >= MAX_SOURCE_CHARS) break;
     parentPort!.postMessage({ progress: page });
   }
   return results;

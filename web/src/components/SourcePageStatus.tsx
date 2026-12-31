@@ -3,6 +3,11 @@ import { documentFormat } from '../../../server/src/shared/document-format';
 import type { BookSource } from '../types';
 import type { SourceIndexStatus } from '../../../server/src/types';
 
+export function scanPageWarning() {
+  return t('扫描文字为自动识别结果，请对照原页核对数字和公式。',
+    'Scan text was read automatically. Check numbers and formulas against the original page.');
+}
+
 export function sourcePageCount(count: number, slides: boolean) {
   return slides
     ? t(`${count} 张`, count === 1 ? '1 slide' : `${count} slides`)

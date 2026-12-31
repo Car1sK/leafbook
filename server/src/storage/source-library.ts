@@ -15,6 +15,8 @@ import type { OriginalFormat } from '../shared/document-format.js';
 import type { Book, BookSource, BookSourceMeta, SourceDocument, SourceDraft, SourceIndexStatus } from '../types.js';
 import { originalBytes } from './source-originals.js';
 import { isPaged, SourcePageChecks } from './source-page-check.js';
+import { sourceContentHash } from '../ai/local-files.js';
+import { ProblemChunks } from './problem-chunks.js';
 
 export class SourceDraftError extends Error {
   constructor(readonly code: 'draft_changed' | 'draft_expired') {
@@ -63,7 +65,8 @@ export function newDocument(input: NewSource, now: string): SourceDocument {
     kind: input.kind, provenance: input.provenance ?? 'user',
     ...(origin ? { origin } : {}),
     content, charCount: content.length, addedAt: now,
-    meta: meta?.skeletonSummary !== undefined ? meta : sourceMetaWithSkeleton({ ...input, title, origin, content, meta }),
+    meta: { ...(meta?.skeletonSummary !== undefined ? meta : sourceMetaWithSkeleton({ ...input, title, origin, content, meta })),
+      ...(input.kind==='file' ? {contentHash:sourceContentHash(content)} : {}) },
   };
 }
 
@@ -71,9 +74,11 @@ export function newDocument(input: NewSource, now: string): SourceDocument {
 // the book row and adding the outline. Check the ordered IDs again after a slow model call.
 export class SourceLibrary {
   readonly pageChecks: SourcePageChecks;
+  private readonly problemChunks: ProblemChunks;
 
   constructor(private readonly db: DatabaseSync) {
     this.pageChecks = new SourcePageChecks(db);
+    this.problemChunks = new ProblemChunks(db);
   }
 
   // A single bounded query per open side panel, without loading the book,
@@ -231,17 +236,7 @@ export class SourceLibrary {
   }
 
   chunks(bookId: string): ChunkReader {
-    const sql = 'SELECT chunk_index, page_num, line_start, line_end, text FROM source_chunks WHERE book_id=? AND source_id=? AND ';
-    const interval = this.db.prepare(sql + 'chunk_index BETWEEN ? AND ? ORDER BY chunk_index');
-    const onPages = this.db.prepare(sql + 'page_num IN (SELECT value FROM json_each(?)) ORDER BY chunk_index');
-    function* range(id:string, first:number, last:number, pages?:Set<number>) {
-      const rows = pages ? onPages.iterate(bookId,id,JSON.stringify([...pages])) : interval.iterate(bookId,id,first,last);
-      for(const r of rows) yield {
-        chunkIndex:Number(r.chunk_index),pageNum:r.page_num?Number(r.page_num):undefined,
-        lineStart:Number(r.line_start),lineEnd:Number(r.line_end),text:String(r.text),
-      };
-    }
-    return {range,scan:(id,pages)=>range(id,0,Number.MAX_SAFE_INTEGER,pages)};
+    return this.problemChunks.reader(bookId);
   }
 
   reviewIndex(bookId: string, search: ReviewIndex['search']): ReviewIndex {

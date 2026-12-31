@@ -36,7 +36,7 @@ import {
   parseNextChapterResponse,
   parseOutlineResponse,
 } from './ai/prompts.js';
-import { mountSourceFiles, mountSourceUploads } from './http/source-files.js';
+import { mountSourceFiles, mountSourceUploads, readLocalPdf } from './http/source-files.js';
 import { discoverAuthoritativeSources } from './ai/source-discovery.js';
 import { selectedSearch } from './ai/web-search.js';
 import { mountQuality } from './http/quality.js';
@@ -49,7 +49,7 @@ import { createSearchRewrite, type SearchRewrite } from './ai/search-rewrite.js'
 import { checkReviewLesson, localReviewGaps, markPendingSources, ReviewDraftError, type ReviewLesson } from './ai/review-lesson.js';
 import { improvesCoverage, rememberQuestions, reviewNeeds, supplementReview, supplementRoom, type MissingEvidence } from './ai/review-coverage.js';
 import { requestsQuestionsOnly } from './ai/review-paper.js';
-import { coverProblems, partQuery } from './ai/numbered-recall.js';
+import { coverProblems, explicitSelection, partQuery } from './ai/numbered-recall.js';
 import { recoverReviewGuide } from './ai/review-recovery.js';
 import { reviewInventory } from './ai/review-materials.js';
 import { generateReviewOutline } from './ai/outline-coverage.js';
@@ -62,7 +62,6 @@ import {
   assertSourceCapacity,
   MAX_AUTO_SOURCES_PER_BOOK,
   MAX_SOURCES_PER_BOOK,
-  extractPdfTextWithMeta,
   fetchWebSource,
   MAX_SOURCE_CHARS,
   type GroundedSourceContext,
@@ -220,6 +219,8 @@ const askFollowupSchema = z.object({
   customTitle: z.string().trim().max(80).optional(),
   anchor: z
     .object({
+      sourceTurnId: z.string().max(80).optional(),
+      sourceVersion: z.number().int().positive().optional(),
       quote: z.string().trim().min(1).max(800),
       prefix: z.string().max(200).default(''),
       suffix: z.string().max(200).default(''),
@@ -458,20 +459,28 @@ export function createApp(options: CreateAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
 
-  function priorCitations(node?: KnowledgeNode, before?: { turnId: string } | { childCreatedAt: string }) {
-    if (!node) return;
+  function previousAnswer(node?: KnowledgeNode, before?: { turnId: string } | { childCreatedAt: string }, anchor?: KnowledgeNode['anchor']) {
+    if (!node) return {};
     const turns = node.turns ?? [];
     const stop = before && turns.findIndex(turn => 'turnId' in before
       ? turn.id === before.turnId : turn.createdAt > before.childCreatedAt);
-    const end = stop === undefined || stop < 0 ? turns.length : stop;
-    return end > 0 ? turns[end - 1]!.citations : node.citations;
+    let end = stop === undefined || stop < 0 ? turns.length : stop;
+    if (anchor?.sourceTurnId !== undefined) {
+      const i = anchor.sourceTurnId ? turns.findIndex(t=>t.id===anchor.sourceTurnId) : -1;
+      if ((i<0 && anchor.sourceTurnId) || i>=end) throw new MissingItemError('划词的原回答已变化，请重新选择。','Select the passage again in the original reply.');
+      end=i+1;
+    }
+    const answer = end > 0 ? turns[end - 1]! : node;
+    if (anchor?.sourceVersion && anchor.sourceVersion!==(answer.version ?? 1))
+      throw new MissingItemError('划词的原回答版本已变化，请切回原版或重新选择。','Return to the original reply version or select the passage again.');
+    return { previous: answer.citations, priorFocus: answer.reviewFocus, beforeTurnId: turns[end]?.id };
   }
 
   async function prepareGroundedSourcesForBook(
     book: Book,
     queryText: string,
     chapter?: Chapter,
-    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string; part?: ChapterOutlinePart; selectedText?: string; previous?: NodeCitation[] } = {},
+    usage: { maxChars?: number; lesson?: boolean; question?: string; rewrite?: SearchRewrite; topic?: string; part?: ChapterOutlinePart; selectedText?: string; previous?: NodeCitation[]; priorFocus?: KnowledgeNode['reviewFocus'] } = {},
   ): Promise<{ book: Book; grounded: GroundedSourceContext }> {
     let activeBook = book;
     if (book.sources?.some(s => s.kind === 'local-file' && s.origin)) {
@@ -494,7 +503,7 @@ export function createApp(options: CreateAppOptions): Express {
       usage.question,
       chapter,
       usage.lesson && chapter && needsReviewLookup(chapter) ? undefined : usage.rewrite,
-      usage.topic, usage.selectedText, usage.previous,
+      usage.topic, usage.selectedText, usage.previous, usage.priorFocus,
     );
     return { book: activeBook, grounded };
   }
@@ -1169,6 +1178,7 @@ export function createApp(options: CreateAppOptions): Express {
     instructions: string;
     messages: { role: 'user' | 'assistant' | 'developer'; content: string }[];
     availableCitations: NodeCitation[];
+    reviewFocus?: KnowledgeNode['reviewFocus'];
     evidence: string;
     review?: ReviewLesson;
     problemNumbers?: number[];
@@ -1399,7 +1409,8 @@ export function createApp(options: CreateAppOptions): Express {
       const root = initialChapter.rootNodeId && initialChapter.nodes[initialChapter.rootNodeId];
       const hasGap = (text: string) => hasReviewHeading(text, 'gap');
       let promptJob = job;
-      if (!isRootLecture && !job.resume && book.learningMode === 'review' &&
+      const directQuestion = (turnId ? initialNode.turns?.find(t=>t.id===turnId)?.question : initialNode.question) ?? '';
+      if (!isRootLecture && !explicitSelection(directQuestion) && !requestsQuestionsOnly(book,initialChapter,directQuestion) && !job.resume && book.learningMode === 'review' &&
           (turnId || initialNode.question) && root && hasGap(root.content) && needsReviewLookup(initialChapter)) {
         const review = await Promise.race([locateMaterials(), cancelled]);
         if (review) promptJob = { ...job, chapter: { ...initialChapter, outline: { ...initialChapter.outline!, review } } };
@@ -1605,6 +1616,8 @@ export function createApp(options: CreateAppOptions): Express {
         answer.modelUsed = result.modelUsed;
         answer.providerUsed = result.providerUsed;
         answer.citations = verifiedCitations;
+        if (prompt.reviewFocus?.length) answer.reviewFocus=prompt.reviewFocus;
+        else delete answer.reviewFocus;
         if (quality.quizzes || quality.review) answer.quality = quality;
         else delete answer.quality;
         if (usage) answer.usage = usage;
@@ -1950,6 +1963,7 @@ export function createApp(options: CreateAppOptions): Express {
         return { node, chapter };
       }, async (book, result, rewrite) => {
         const learnerProfile = bookStore.reviewEngine.getBookProfile(bookId);
+        const prior = previousAnswer(result.chapter.nodes[parentNodeId], undefined, body.anchor);
         const queryForSources =
           effectiveRole === 'trunk'
             ? `${result.chapter.title} ${body.question}`
@@ -1959,7 +1973,7 @@ export function createApp(options: CreateAppOptions): Express {
             ? { book, grounded: { promptText: '', citations: [], usedFts: false } }
             : await prepareGroundedSourcesForBook(book, queryForSources, result.chapter, {
                 question: body.question, rewrite, selectedText: body.anchor?.quote,
-                previous: priorCitations(result.chapter.nodes[parentNodeId]),
+                ...prior,
               });
 
         const prompt =
@@ -1980,10 +1994,11 @@ export function createApp(options: CreateAppOptions): Express {
                 question: body.question,
                 anchor: body.anchor,
                 branchStyle: body.branchStyle,
+                beforeTurnId: prior.beforeTurnId,
                 groundedSources: grounded,
                 learnerProfile,
               });
-        return prompt;
+        return { ...prompt, reviewFocus: (grounded as GroundedSourceContext).reviewFocus };
       }, body.concepts);
     } catch (error) {
       if (!res.headersSent) sendHttpError(res, error);
@@ -2037,16 +2052,16 @@ export function createApp(options: CreateAppOptions): Express {
         return { node, chapter, turnId: turn.id, question: turn.question, resume: retry && input.resume, regenerate: retry && input.regenerate };
       },
       async (book, job, rewrite) => {
-        const previous = priorCitations(job.node, {turnId:job.turnId});
+        const prior = previousAnswer(job.node, {turnId:job.turnId});
         const { book: active, grounded } = await prepareGroundedSourcesForBook(
           book,
           [job.question, job.node.anchor?.quote, job.node.title, job.chapter.title].filter(Boolean).join(' '),
           // The branch's original highlight is background, not a fresh
           // selection. "Next page" follows the immediately preceding reply.
-          job.chapter, { question:job.question, rewrite, previous,
-            selectedText: previous?.some(c => c.pageNum) ? undefined : job.node.anchor?.quote },
+          job.chapter, { question:job.question, rewrite, ...prior,
+            selectedText: prior.priorFocus?.length || prior.previous?.some(c => c.pageNum) ? undefined : job.node.anchor?.quote },
         );
-        return buildFollowupPrompt({
+        return {reviewFocus:grounded.reviewFocus, ...buildFollowupPrompt({
           book: active,
           chapter: job.chapter,
           parentNodeId: nodeId,
@@ -2054,7 +2069,7 @@ export function createApp(options: CreateAppOptions): Express {
           beforeTurnId: job.turnId,
           groundedSources: grounded,
           learnerProfile: bookStore.reviewEngine.getBookProfile(bookId),
-        });
+        })};
       },
     );
   }
@@ -2113,6 +2128,7 @@ export function createApp(options: CreateAppOptions): Express {
             ? retryOutline.parts.findIndex((p) => p.id === result.node.outlinePartId)
             : -1;
         const retryPart = retryOutline?.parts[retryPartIdx];
+        const prior = previousAnswer(result.chapter.nodes[result.node.parentId!], {childCreatedAt: result.node.createdAt}, result.node.anchor);
         const retryQuery = retryPart && book.learningMode !== 'fast' ? plannedPartQuery(book, result.chapter, retryPart)
           : result.isRoot ? partQuery(result.chapter)
           : `${result.node.anchor?.quote ?? ''} ${result.node.question ?? result.node.title} ${result.chapter.title}`;
@@ -2122,7 +2138,7 @@ export function createApp(options: CreateAppOptions): Express {
             : await prepareGroundedSourcesForBook(book, retryQuery, result.chapter,
               result.isRoot || retryPart ? {lesson:true,rewrite,part:retryPart,topic:retryPart?.title} : {
                 question:result.node.question,rewrite,selectedText:result.node.anchor?.quote,
-                previous: priorCitations(result.chapter.nodes[result.node.parentId!], {childCreatedAt: result.node.createdAt}),
+                ...prior,
               });
 
         const prompt =
@@ -2158,6 +2174,7 @@ export function createApp(options: CreateAppOptions): Express {
                     question: result.node.question ?? result.node.title,
                     anchor: result.node.anchor,
                     branchStyle: result.node.branchStyle,
+                    beforeTurnId: prior.beforeTurnId,
                     groundedSources: grounded,
                     learnerProfile,
                   });
@@ -2167,7 +2184,7 @@ export function createApp(options: CreateAppOptions): Express {
           retryPartIdx < 0 &&
           (!retryOutline || retryOutline.parts.length === 0) &&
           groundedBook.learningMode !== 'fast';
-        return { ...prompt, problemNumbers: grounded.problemNumbers, planOutline: shouldParseInlineOutline };
+        return { ...prompt, reviewFocus:grounded.reviewFocus, problemNumbers: grounded.problemNumbers, planOutline: shouldParseInlineOutline };
       });
     } catch (error) {
       if (!res.headersSent) sendHttpError(res, error);
@@ -2187,11 +2204,13 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   app.post('/api/sources/extract-pdf', async (req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
     try {
       const body = extractStandaloneFileSchema.parse(req.body ?? {});
       const buffer = Buffer.from(body.base64Pdf, 'base64');
       const title = body.fileName.replace(/\.pdf$/i, '').slice(0, 100) || uiText('PDF 文档', 'PDF document');
-      const { content, meta } = await extractPdfTextWithMeta(buffer, title);
+      const { content, meta } = await readLocalPdf(bookStore, buffer, title, controller.signal);
       res.json({ title, content, charCount: content.length, meta });
     } catch (error) {
       sendHttpError(res, error);
@@ -2223,7 +2242,7 @@ export function createApp(options: CreateAppOptions): Express {
         title = body.title?.trim() || baseName;
         if (body.base64Pdf) {
           originalPdf = Buffer.from(body.base64Pdf, 'base64');
-          const pdf = await extractPdfTextWithMeta(originalPdf, title);
+          const pdf = await readLocalPdf(bookStore, originalPdf, title, controller.signal);
           content = pdf.content;
           meta = pdf.meta;
         } else if (body.content?.trim()) {
@@ -2254,6 +2273,7 @@ export function createApp(options: CreateAppOptions): Express {
         content,
         meta,
       }, originalPdf);
+      bookStore.scans.committed(meta);
       res.status(201).json(added);
     } catch (error) {
       sendHttpError(res, error);

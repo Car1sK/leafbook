@@ -6,7 +6,8 @@ import type { BookBackup, LearningHistory } from './backup-schema.js';
 import { protectSharedCopy, sharedLabel, sharedOrigin } from './sharing-privacy.js';
 import { mkdir, readFile, readdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { ScanImports } from './scan-import.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkLocalFileChanged } from '../ai/local-files.js';
 import { classifyAuthorityUrl, urlKey } from '../ai/source-discovery.js';
@@ -19,6 +20,7 @@ import { MissingItemError, studyLanguagesSchema, uiText } from '../languages.js'
 import { SourceLanguages } from './source-languages.js';
 import { examQuestionHits, lexicalLimit, localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
+import { materialRole, readerSelection } from '../ai/review-materials.js';
 import { questionContext, requestsQuestionsOnly } from '../ai/review-paper.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
@@ -70,6 +72,7 @@ import { uploadedDocumentFormat, type OriginalFormat } from '../shared/document-
 import { figureNotice, figureRowPrefix, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
 import { isPaged } from './source-page-check.js';
 import { extractPdfTextWithMeta } from '../ai/pdf-parser.js';
+import { parseDocument } from '../ai/document-parser.js';
 import { extractPptxTextWithMeta } from '../ai/pptx-parser.js';
 import { buildFtsIndexText, buildFtsMatchQuery, openStudyBookDatabase } from './sqlite-db.js';
 
@@ -427,6 +430,7 @@ export class BookStore {
   readonly #semantic?: SemanticIndex;
 
   readonly #figures: SourceFigures;
+  readonly scans: ScanImports;
   readonly #languages: SourceLanguages;
   // A slow query rewrite can outlive an edit or removal of its source.
   readonly #sourceRevisions = new Map<string, number>();
@@ -440,6 +444,7 @@ export class BookStore {
     this.#legacyBooksDir = join(dataDir, 'books');
     this.#legacyBackupDir = join(dataDir, 'books_backup_v1');
     this.#db = openStudyBookDatabase(this.#dbPath);
+    this.scans = new ScanImports(this.#db);
     this.#review = new ReviewEngine(this.#db);
     this.#library = new SourceLibrary(this.#db);
     this.#languages = new SourceLanguages(this.#db);
@@ -493,6 +498,7 @@ export class BookStore {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.scans.close();
     this.#figures.close();
     this.#semantic?.close();
     clearInterval(this.#draftCleanup);
@@ -867,7 +873,7 @@ export class BookStore {
       updated_at: string;
     }>;
 
-    const bodies = ['question', 'content', 'feynman_json', 'citations_json', 'turns_json', 'quality_json']
+    const bodies = ['question', 'content', 'feynman_json', 'citations_json', 'turns_json', 'quality_json', 'review_focus_json']
       .map(field => generationChapter
         ? `CASE WHEN selected THEN ${field} ELSE ${field === 'content' ? "''" : 'NULL'} END AS ${field}`
         : field).join(', ');
@@ -905,6 +911,7 @@ export class BookStore {
       turns_json: string | null;
       quality_json: string | null;
       generation_languages_json: string | null;
+      review_focus_json: string | null;
       answer_number: number;
       answer_count: number;
       created_at: string;
@@ -943,6 +950,7 @@ export class BookStore {
         ...(row.provider_used ? { providerUsed: row.provider_used } : {}),
         ...(usage ? { usage } : {}),
         ...(row.quality_json ? { quality: JSON.parse(row.quality_json) } : {}),
+        ...(row.review_focus_json ? {reviewFocus:JSON.parse(row.review_focus_json)} : {}),
         ...(row.generation_languages_json ? { generationLanguages: JSON.parse(row.generation_languages_json) } : {}),
         ...(row.turns_json ? { turns: JSON.parse(row.turns_json) } : {}),
         ...(row.answer_count > 1 ? { version:row.answer_number, versionCount:row.answer_count } : {}),
@@ -1177,6 +1185,7 @@ export class BookStore {
     topic?: string,
     selectedText?: string,
     previous?: NodeCitation[],
+    priorFocus?: KnowledgeNode['reviewFocus'],
   ) {
     this.#figures.prioritize(book.id,refs);
     const revision = this.#sourceRevisions.get(book.id);
@@ -1204,14 +1213,44 @@ export class BookStore {
     const locked = guide?.restricted || !!book.focusDirective && /只(?:看|用|查|按|根据|限)|仅(?:限|用|看)|排除|忽略|不(?:查|用|要)|\b(?:only|without|skip|exclude|ignore)\b/i.test(book.focusDirective);
     const upload = !locked && book.learningMode === 'review' && question
       ? requestedUpload(sources,question,selectedText,chapter) : undefined;
-    if (question && !upload) {
+    if (question && (!upload || explicitSelection(question))) {
       const explicit = explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly,book,{
-        selectedText, refs, previous, restricted:locked, neighbor:index.neighbor, excluded:guide?.excluded,
+        selectedText, refs, previous, priorFocus, restricted:locked, neighbor:index.neighbor, excluded:guide?.excluded,
         pagesOnly:book.learningMode !== 'review',
       });
       if (explicit) return checked(explicit);
     }
     const selection = book.learningMode === 'review' ? explicitSelection(upload?.text ?? question ?? query) : undefined;
+    // "How did the lecturer explain this condition?" needs terms from the
+    // original exercise, never an invented explanation from a previous reply.
+    const focus = priorFocus?.length === 1 ? priorFocus[0] : undefined;
+    if (book.learningMode === 'review' && focus && question && !paperOnly && !selection &&
+        /课堂|课上|课件|讲义|老师|\b(?:lecturer?|slides?|in class|teacher)\b/i.test(question) &&
+        /这|那|上述|刚才|本题|该题|\b(?:it|this|that|these|here)\b/i.test(question)) {
+      const controls = readerSelection(sources,question);
+      const permitted = (s:BookSource,i:number) => s.kind!=='local-file' &&
+        (!locked || !!refs?.includes(s.id)) && !controls.omitted.has(i+1);
+      const doc = sources.find((s,i)=>s.id===focus.sourceId && permitted(s,i) &&
+        (!focus.sourceHash || focus.sourceHash===s.meta?.contentHash));
+      if (doc && !controls.requested.size) {
+        const docs=sources.filter((s,i)=>permitted(s,i) && s.id!==doc.id &&
+          (materialRole(s.title)==='讲义' || s.meta?.docFormat==='pptx'));
+        const original = numberedRecall(sources,[doc.id],{kind:'problem',numbers:[focus.number],
+          pages:focus.pages,part:focus.part,pageOnly:focus.pageOnly},4000,this.#library.chunks(book.id),true,book);
+        const terms = original && questionContext(original,sources,this.#library.chunks(book.id))
+          .citations.map(c=>c.snippet).join(' ').slice(0,600);
+        const lecture = terms && docs.length ? await retrievePassages({
+          bookId:book.id, docs, question:terms, semantic:this.#semantic, languages:this.#languages,
+          lexical:(text,scope)=>this.searchSourceChunks(book.id,text,lexicalLimit,scope),
+        }) : [];
+        const evidence = renderExcerpts(sources,lecture.slice(0,4).map(h=>({...h,
+          sourceIndex:sources.findIndex(s=>s.id===h.sourceId)+1})),budget,true);
+        if (!evidence.citations.length) evidence.promptText = studyText(book,
+          '未在可用讲义中找到本题条件的依据，请说明缺口，不要推测老师的说法。',
+          'No matching lecture passage was found. Do not attribute a claim to the teacher.');
+        return checked({...evidence,reviewFocus:[focus]});
+      }
+    }
     const newer = !locked && !upload && !selection && !paperOnly && review && question && chapter && refs?.length
       ? await recentPassages(sources,chapter,question,selectedText,(terms,ids)=>this.searchSourceChunks(book.id,terms,18,ids))
       : [];
@@ -1318,7 +1357,20 @@ export class BookStore {
         `You can only reattach the original file for an uploaded ${format.toUpperCase()} source.`,
       ));
     }
-    const parsed = format === 'pdf' ? await extractPdfTextWithMeta(bytes, previous.title, previous)
+    const scan = format === 'pdf' && previous.meta?.scanDigest;
+    if (scan) {
+      // For a photo the digest covers the generated PDF, just like the archived file.
+      const image = bytes.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n' ? 'png'
+        : bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' : undefined;
+      if (image) {
+        const { pdf } = await parseDocument({ format: image, bytes, title: previous.title });
+        bytes = Buffer.from(pdf.buffer, pdf.byteOffset, pdf.byteLength);
+      }
+      if (createHash('sha256').update(bytes).digest('hex') !== scan)
+        throw new Error(uiText('扫描件与导入时不同，请选择当时的原件。', 'Choose the same scanned file that you originally imported.'));
+    }
+    const parsed = scan ? {content:previous.content,meta:previous.meta!,pageCount:previous.meta!.pageCount}
+      : format === 'pdf' ? await extractPdfTextWithMeta(bytes, previous.title, previous)
       : await extractPptxTextWithMeta(bytes, previous.title);
     if ('slideCount' in parsed) {
       // The extracted text includes ordered page markers, notes and placeholders for image-only slides.
@@ -1334,7 +1386,8 @@ export class BookStore {
     }
     return this.#enqueue(bookId, async () => {
       const source = this.#library.readOne(bookId, sourceId);
-      if (!source || source.content !== previous.content || uploadedDocumentFormat(source) !== format) {
+      if (!source || source.content !== previous.content || source.meta?.scanDigest !== previous.meta?.scanDigest ||
+          uploadedDocumentFormat(source) !== format) {
         throw new Error(uiText('资料已变化，请刷新后再补选原件。', 'The source has changed. Refresh before selecting the original file again.'));
       }
       return this.#originals.save(source, bytes, original => this.#runInTx(() => {
@@ -1385,6 +1438,7 @@ export class BookStore {
   }
 
   expireDrafts(now = Date.now()): void {
+    this.scans.expire();
     this.#runInTx(() => this.#library.expire(now));
     this.#originals.collect();
   }

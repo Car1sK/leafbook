@@ -1217,9 +1217,16 @@ export function BookWorkspace({
     };
   }
 
+  function openAnswerQuestion(node: KnowledgeNode, anchor: AnchorQuote, rect: DOMRect, turn?: DiscussionTurn) {
+    setAskPopover({
+      parentNodeId: node.id,
+      anchor: { ...anchor, sourceTurnId: turn?.id ?? '', sourceVersion: (turn ?? node).version ?? 1 },
+      rect,
+    });
+  }
+
   function renderDiscussion(node: KnowledgeNode) {
     if (!activeChapter) return null;
-    const openQuestion = (anchor: AnchorQuote, rect: DOMRect) => setAskPopover({ parentNodeId: node.id, anchor, rect });
     return (
       <Discussion
         node={node}
@@ -1234,8 +1241,8 @@ export function BookWorkspace({
             citations={turn.citations}
             quizContext={answerContext(activeChapter, node, turn)}
             isStreaming={turn.status === 'streaming'}
-            onTermClick={openQuestion}
-            onTextSelect={openQuestion}
+            onTermClick={(anchor, rect) => openAnswerQuestion(node, anchor, rect, turn)}
+            onTextSelect={(anchor, rect) => openAnswerQuestion(node, anchor, rect, turn)}
             onHighlightClick={handleHighlightClick}
             onCitationClick={handleCitationClick}
           />
@@ -1547,9 +1554,9 @@ export function BookWorkspace({
             onToggleLeafStyle={(id, nextStyle) => void handleConvertOrMoveNode(id, { branchStyle: nextStyle })}
             onToggleMastery={handleToggleMastery}
             onRunFeynman={handleRunFeynman}
-            onTermClick={(parentId, anchor, rect) => setAskPopover({ parentNodeId: parentId, anchor, rect })}
+            onTermClick={(_, anchor, rect) => openAnswerQuestion(activeLeafNode, anchor, rect)}
             onHighlightClick={handleHighlightClick}
-            onTextSelect={(parentId, anchor, rect) => setAskPopover({ parentNodeId: parentId, anchor, rect })}
+            onTextSelect={(_, anchor, rect) => openAnswerQuestion(activeLeafNode, anchor, rect)}
             onCitationClick={handleCitationClick}
           />
         )}
@@ -1742,13 +1749,9 @@ export function BookWorkspace({
                         quizContext={answerContext(activeChapter, trunkNode)}
                         isStreaming={isStreaming}
                         flashQuote={isJumped ? jump.quote : undefined}
-                        onTermClick={(anchor, rect) =>
-                          setAskPopover({ parentNodeId: trunkNode.id, anchor, rect })
-                        }
+                        onTermClick={(anchor, rect) => openAnswerQuestion(trunkNode, anchor, rect)}
                         onHighlightClick={handleHighlightClick}
-                        onTextSelect={(anchor, rect) =>
-                          setAskPopover({ parentNodeId: trunkNode.id, anchor, rect })
-                        }
+                        onTextSelect={(anchor, rect) => openAnswerQuestion(trunkNode, anchor, rect)}
                         onCitationClick={handleCitationClick}
                       />
                     ) : isStreaming ? (

@@ -1,5 +1,16 @@
 # 版本记录 · Changelog
 
+## 0.7.0 · 2026-12-31
+
+- 复习档可以按卷名、年份、页码和题号找原文。讲完一道题，直接问「第二问为什么不等于？」。从旧回答划词开分支或重试时，沿用那一轮的资料。指定的试卷缺题时会提示核对。
+- 只要原题时，取材会跳过标明的答案和提示，并隔离历史回答。同一页的多道题可分别定位。
+- 支持本机识别扫描 PDF 和 PNG、JPEG 照片。可按页查看进度，中断后一天内重新选择同一文件可接着处理。点引用能回到原页，请核对自动识别的数字和公式。
+- 可导入 Word（DOCX）、EPUB、Excel（XLSX）、CSV、TSV。文档保留段落位置，表格标出单元格。大批讲义生成目录时，优先保留点名考点与少见标题。
+
+Exam review now follows paper titles, years, pages, question numbers and subparts. Ask about the next step, branch from an earlier answer or retry that turn. Questions-only requests leave out marked solutions, hints and earlier replies.
+
+Import scanned PDFs, PNG and JPEG images locally. Select the same file again within a day to reuse completed pages. Check numbers and formulas against the original page. DOCX, EPUB, XLSX, CSV and TSV imports include paragraph or cell locations. Outline planning gives more weight to requested topics and distinctive headings.
+
 ## 0.6.6 · 2026-12-30
 
 - 复习档按题号分组的作业支持同时讲解。可逐组点选，也可一键生成还没开始的小节。最多同时生成 5 组，其余自动排队。

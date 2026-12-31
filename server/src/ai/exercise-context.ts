@@ -29,7 +29,7 @@ function pieces<T extends Row>(row: T) {
     const key = answerNumber(rest);
     const startsAnswer = key !== undefined || answerHeading.exec(rest.trimStart())?.index === 0 ||
       (!!mark && answerSuffix.exec(rest)?.index === 0);
-    parts.push({hit, number:mark ? Number(mark[1] ?? mark[2] ?? mark[3]) : key,
+    parts.push({hit, number:mark ? Number(mark[1] ?? mark[2] ?? mark[3] ?? mark[4]) : key,
       continues:continuation.test(rest), startsAnswer, hasAnswer:startsAnswer || answerHeading.test(rest)});
   }
   return parts;

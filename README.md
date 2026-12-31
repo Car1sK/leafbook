@@ -2,7 +2,7 @@
 
 **把你的资料，变成一本可以追问的书。**
 
-LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按章节学习。读到不懂的一句，把问题放在旁支里慢慢问，弄明白了再回到原来的段落。
+LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件、试卷照片或笔记，按章节学习。读到不懂的一句，把问题放在旁支里慢慢问，弄明白了再回到原来的段落。
 
 [**开始使用**](#快速开始) · [先试一道题](#先试一道题) · [使用指南](docs/guide.md) · [English](README.en.md)
 
@@ -42,7 +42,7 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 ## 按自己的思路学
 
 - **一个概念没听懂**　选中文字提问，在知识树里继续问、另开子问题。想换一种解法，就在小节之间点「从此分叉」，原来的学习路线仍然保留。[了解分支与追问](docs/guide.md#阅读和追问)
-- **要准备一门考试**　把考纲、样卷和讲义放进「复习」，按题型逐步讲解。可以用中文问英文课件，按考试要求指定作答语言，点击引文核对 PDF 原页或 PPTX 幻灯片。
+- **要准备一门考试**　把考纲、样卷和讲义放进「复习」。用中文问英文试卷「讲 S2 第 3 页第 4 题」，再问「第二问怎么算？」。也可以只看原题，点击引文核对原页。[按卷名、页码和题号提问](docs/guide.md#资料检索与核对)
 - **要系统学一门课**　用「深学」逐节推进，结合图解、复述和间隔复习。只有一个疑问，用「速查」直接问。
 - **想让 AI 更懂你的需求**　伴学的「发现」对照双方原话，给出可复制的纠偏指令。「拓展」可以从对话或你勾选的 Agent 记忆里，找出工作中还能交给 AI 的事。[了解伴学](docs/guide.md#边做边学)
 
@@ -69,14 +69,14 @@ LeafBook 是一款开源的 AI 学习工具。导入 PDF、课件或笔记，按
 
 ### 下载安装
 
-三个平台的安装包都内置中英文示例和本地检索模型，无需另装 Node.js。
+三个平台的安装包都内置中英文示例、本地检索模型和 RapidOCR（PP-OCRv6），无需另装 Node.js。扫描版 PDF 和照片可用本机 CPU 离线识字，请对照原件核对数字和符号。Word、EPUB、Excel、CSV 和 TSV 只导入文字及章节或行号。[查看格式与大小限制](docs/guide.md#导入扫描件和其他资料)
 
-[LeafBook 0.6.6](https://github.com/Car1sK/leafbook/releases/tag/v0.6.6) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
+[LeafBook 0.7.0](https://github.com/Car1sK/leafbook/releases/tag/v0.7.0) · [校验值](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/SHA256SUMS.txt) · [所有版本](https://github.com/Car1sK/leafbook/releases)
 
-- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
-- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-macOS-universal.pkg) · 从「应用程序」打开。
-- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-arm64.deb)
-- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.6.6/LeafBook-0.6.6-Linux-aarch64.rpm)
+- **Windows**　[64 位安装包](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Windows-x64-Setup.exe) · 安装后从开始菜单打开。
+- **macOS**　[Apple 芯片与 Intel 通用包](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-macOS-universal.pkg) · 从「应用程序」打开。
+- **Ubuntu / Debian**　[amd64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-amd64.deb) · [arm64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-arm64.deb)
+- **Fedora / RPM**　[x86_64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-x86_64.rpm) · [aarch64](https://github.com/Car1sK/leafbook/releases/download/v0.7.0/LeafBook-0.7.0-Linux-aarch64.rpm)
 
 Windows 包未做发布者签名，macOS 包未经开发者签名和 Apple 公证。系统阻止安装时可[从源码启动](#从源码启动)。Linux 支持离线阅读和本机 Ollama，暂不支持加密保存 API 密钥或账号登录。
 
@@ -97,7 +97,7 @@ Windows 包未做发布者签名，macOS 包未经开发者签名和 Apple 公�
 ### 从源码启动
 
 <details>
-<summary>Node.js 24 · 首次构建与本地检索模型</summary>
+<summary>Node.js 24 · 首次构建与可选模型</summary>
 
 安装 [Node.js 24](https://nodejs.org/) 和 npm。克隆仓库或解压源码到可写目录。Windows 可双击 `start.cmd` 自动安装、构建与启动。也可在仓库根目录执行：
 
@@ -109,6 +109,8 @@ npm start
 
 以后运行 `npm start`，打开 [本机书架](http://127.0.0.1:4310) 或终端给出的地址。安装包内含本地语义检索模型。源码版可在首次构建后运行 `npm run prepare:semantic` 下载并校验约 135 MB 的模型，重启生效。可选第三方镜像 `npm run prepare:semantic -- --mirror`。不下载也能按关键词和标题检索。
 
+源码版默认用 Tesseract 识别扫描页和照片。要使用安装包同款模型，构建后运行 `npm run prepare:scans` 下载并校验 RapidOCR（PP-OCRv6）模型，然后重启。
+
 </details>
 
 ### 可选的 ChatGPT 账号登录
@@ -117,8 +119,8 @@ Windows 和 macOS 用户可按[独立组件说明](docs/guide.md#可选的-chatg
 
 ## 数据与隐私
 
-- 书本、笔记、索引和原件保存在[本机书库](docs/guide.md#数据位置)。PDF 和 PPTX 原文件不会发给模型。分享导出文件前请检查其中的提取文本和笔记。
-- 使用在线模型时，会发送相关文本（可能含图表识别文字），生成目录时还会发送资料摘要。**较短资料或选中的代码可能整份发送**。跨书提问仅附带本次手选的概念名，不会附带另一本书的划词、题目或作答。
+- 书本、笔记、索引和原件保存在[本机书库](docs/guide.md#数据位置)。PDF、PPTX 和照片不会发给模型。分享导出文件前请检查其中的提取文本和笔记。
+- 使用在线模型时，会发送相关文本（可能含扫描页、照片和图表中识别出的文字），生成目录时还会发送资料摘要。**较短资料或选中的代码可能整份发送**。跨书提问仅附带本次手选的概念名，不会附带另一本书的划词、题目或作答。
 - 本机 Ollama 在你的电脑上推理。公开资料检索默认关闭，主动启用或补充资料时会用书名或书名与章名联网查询。[查看联网范围](docs/guide.md#为本章补充资料)
 
 ## 反馈与贡献
