@@ -16,6 +16,8 @@
 
 ## 检索与补查
 
+- 建书、追加与调整目录共用当前资料索引。根据原文核实题目、续页和讲义位置，保存时使用固定的资料标识。更换资料后不能把旧题号挪到新卷。见[提纲与备份测试](../server/test/review-bindings.test.ts)和[长资料索引测试](../server/test/inventory.test.ts)。
+- 从题意定位到一份试卷的一道题后，开讲和追问记录实际选中的题号。追问指定小问时保留共用条件和同一问的续解，解答中提及的其他小问不会改写当前位置。见[按题意选卷](../server/test/topicpaper.test.ts)、[开讲定位](../server/test/questionfocus.test.ts)和[小问边界](../server/test/subparts.test.ts)。
 - 逐份核对分页标记和实际检索记录，分开统计未提取文字、正文过少、参考文献和缺页。原文及引用行号保持不变。
 - 小节、划选和追问按真实页码与题号定位。同题的题干与续解双向补查，限定页、排除项和只要题面的要求优先。见[跨页与题号测试](../server/test/numbered-recall.test.ts)和[多轮追问测试](../server/test/dialogue.test.ts)。
 - 按作业题号分组的各节独立生成，保留题号顺序、分支和未完成的草稿。见[并行提纲测试](../server/test/parallel-roadmap.test.ts)与[生成保存测试](../server/test/quality-flow.test.ts)。

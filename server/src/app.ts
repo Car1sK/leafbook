@@ -51,7 +51,9 @@ import { improvesCoverage, rememberQuestions, reviewNeeds, supplementReview, sup
 import { requestsQuestionsOnly } from './ai/review-paper.js';
 import { coverProblems, explicitSelection, partQuery } from './ai/numbered-recall.js';
 import { recoverReviewGuide } from './ai/review-recovery.js';
-import { reviewInventory } from './ai/review-materials.js';
+import { reviewInventory, type ReviewRequest } from './ai/review-materials.js';
+import { compileRevision, reviewRefs } from './ai/review-revision.js';
+import type { PlanningIndex } from './ai/review-links.js';
 import { generateReviewOutline } from './ai/outline-coverage.js';
 import { compactReviewOutline, needsReviewLookup, prepareReviewChapter, requestsCompactReview } from './ai/review-plan.js';
 import { streamTextWithContinuation } from './ai/continuation.js';
@@ -798,6 +800,37 @@ export function createApp(options: CreateAppOptions): Express {
     }
   });
 
+  function planningIndex(input: ReviewRequest, bookId?: string): PlanningIndex {
+    const inventory:PlanningIndex=reviewInventory(input);
+    if (bookId) inventory.preview=(n,budget)=>{
+      const id=input.sources?.[n-1]?.id;
+      return id ? bookStore.reviewPreview(bookId,id,budget) : '';
+    };
+    if (bookId) inventory.checkPage=(n,page,phrase)=>{
+      const source=input.sources?.[n-1];
+      if (!source?.id || source.content!==undefined) return undefined;
+      return bookStore.hasReviewPassage(bookId,{id:source.id},page,phrase);
+    };
+    return inventory;
+  }
+
+  function revisionIndex(book:Book,direction?:string) {
+    return book.learningMode==='review' ? planningIndex({
+      ...book, focusDirective:[book.focusDirective,direction].filter(Boolean).join('\n'),
+    },book.id) : undefined;
+  }
+
+  function bindProposal<T extends {title?:string;sourceRefs?:string[];methods?:unknown[]}>(
+    book:Book, index:PlanningIndex|undefined, item:T, old?:Chapter,
+  ) {
+    const {methods,sourceRefs,...fields}=item;
+    const review=compileRevision(book,index,item,old);
+    const references=resolveSourceRefsToIds(sourceRefs,book.sources,true)?.filter(id=>
+      !index || index.entries.some(e=>e.permitted && book.sources?.[e.n-1]?.id===id));
+    const ids=review ? [...new Set([...(references??[]),...reviewRefs(review)])] : references;
+    return {...fields,...(ids ? {sourceRefs:ids}:{}),...(review ? {review}:{})};
+  }
+
   app.post('/api/books/generate-outline', async (req, res) => {
     const controller = new AbortController();
     const onClose = () => {
@@ -811,7 +844,7 @@ export function createApp(options: CreateAppOptions): Express {
       assertSourceCapacity(inputs);
       const languages = forNewBook(body);
       const request = { ...body, ...languages, sources: inputs };
-      const inventory = body.learningMode === 'review' ? reviewInventory(request) : undefined;
+      const inventory = body.learningMode === 'review' ? planningIndex(request, body.sourceDraft?.id) : undefined;
       const generateStandard = async () => {
         const prompt = buildOutlinePrompt({
           ...request,
@@ -881,7 +914,8 @@ export function createApp(options: CreateAppOptions): Express {
         });
         return;
       }
-      const prompt = buildNextChapterPrompt(existing, direction);
+      const index=revisionIndex(existing,direction);
+      const prompt = buildNextChapterPrompt(existing, direction,index);
       const result = await aiProvider.streamText({
         instructions: prompt.instructions,
         messages: prompt.messages,
@@ -889,15 +923,8 @@ export function createApp(options: CreateAppOptions): Express {
       });
       if (controller.signal.aborted) return;
       const parsed = parseNextChapterResponse(result.text, existing);
-      const resolvedRefs = parsed.sourceRefs
-        ? resolveSourceRefsToIds(parsed.sourceRefs, existing.sources, true)
-        : undefined;
-      const appended = await bookStore.appendChapter(existing.id, {
-        title: parsed.title,
-        summary: parsed.summary,
-        keyConcepts: parsed.keyConcepts,
-        ...(resolvedRefs ? { sourceRefs: resolvedRefs } : {}),
-      });
+      const appended = await bookStore.appendChapter(existing.id, bindProposal(existing,index,parsed),
+        index ? adaptationSnapshot(existing) : undefined);
       res.status(201).json({ ...appended, modelUsed: result.modelUsed, providerUsed: result.providerUsed });
     } catch (error) {
       if (!controller.signal.aborted) sendHttpError(res, error);
@@ -929,11 +956,12 @@ export function createApp(options: CreateAppOptions): Express {
         res.status(404).json({ error: { code: 'not_found', message: uiText('找不到对应的书本。', 'Book not found.'), retryable: false } });
         return;
       }
+      const index=revisionIndex(existing,body.userNote);
       const prompt = buildAdaptOutlinePrompt({
         book: existing,
         diagnosticAnswers: body.diagnosticAnswers,
         userNote: body.userNote,
-      });
+      },index);
       const result = await aiProvider.streamText({
         instructions: prompt.instructions,
         messages: prompt.messages,
@@ -945,14 +973,8 @@ export function createApp(options: CreateAppOptions): Express {
       // preventing concurrent source deletion from silently shifting bindings onto another source.
       const ops = {
         ...rawOps,
-        updates: rawOps.updates.map((upd) => ({
-          ...upd,
-          ...(upd.sourceRefs ? { sourceRefs: resolveSourceRefsToIds(upd.sourceRefs, existing.sources, true) } : {}),
-        })),
-        inserts: rawOps.inserts.map((ins) => ({
-          ...ins,
-          ...(ins.sourceRefs ? { sourceRefs: resolveSourceRefsToIds(ins.sourceRefs, existing.sources, true) } : {}),
-        })),
+        updates: rawOps.updates.map(upd=>bindProposal(existing,index,upd,existing.chapters.find(c=>c.id===upd.id))),
+        inserts: rawOps.inserts.map(ins=>bindProposal(existing,index,ins)),
       };
       const diagnostic = body.diagnosticAnswers?.length && body.questions?.length
         ? {
@@ -1208,7 +1230,7 @@ export function createApp(options: CreateAppOptions): Express {
             learnerProfile,
           })
         : buildChapterLecturePrompt(active, chapter, { groundedSources: grounded, learnerProfile });
-    return { ...prompt, problemNumbers: grounded.problemNumbers, planOutline: active.learningMode !== 'fast' && !keep, replaceOutline: !keep };
+    return { ...prompt, reviewFocus:grounded.reviewFocus, problemNumbers: grounded.problemNumbers, planOutline: active.learningMode !== 'fast' && !keep, replaceOutline: !keep };
   }
 
   async function runNodeStream<T extends { node: KnowledgeNode; chapter: Chapter; alreadyReady?: boolean; turnId?: string; resume?: boolean; regenerate?: boolean }>(
@@ -1718,7 +1740,8 @@ export function createApp(options: CreateAppOptions): Express {
     const root = chapter.rootNodeId ? chapter.nodes[chapter.rootNodeId] : undefined;
     if (root?.content.trim()) return;
     if (book.learningMode === 'review' && !requestsQuestionsOnly(book,chapter) &&
-        (!chapter.outline || needsReviewLookup(chapter)) && !hasLaterParts(chapter)) {
+        (!chapter.outline || needsReviewLookup(chapter) || (chapter.outline.review &&
+          !requestsCompactReview(book,chapter) && !chapter.outline.review.excluded.length)) && !hasLaterParts(chapter)) {
       const plan = bookStore.planExercises(book,chapter,chapterSourceBudget(book));
       if (plan) {
         chapter.outline = plan;
@@ -1847,7 +1870,7 @@ export function createApp(options: CreateAppOptions): Express {
           groundedSources: grounded,
           learnerProfile,
         });
-        return prompt;
+        return {...prompt,reviewFocus:grounded.reviewFocus,problemNumbers:grounded.problemNumbers};
       });
     } catch (error) {
       if (!res.headersSent) sendHttpError(res, error);

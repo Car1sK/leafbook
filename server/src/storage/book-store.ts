@@ -18,9 +18,11 @@ import { withFigureContext } from '../ai/figure-context.js';
 import { languageOf, studyText, type Language, type StudyLanguages } from '../shared/language.js';
 import { MissingItemError, studyLanguagesSchema, uiText } from '../languages.js';
 import { SourceLanguages } from './source-languages.js';
-import { examQuestionHits, lexicalLimit, localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
+import { examQuestionHits, lectureAnchors, lexicalLimit, localTopicTerms, recentPassages, requestedUpload, relevantMethods, retrievePassages, supplementMethods } from './passage-retrieval.js';
 import type { SearchRewrite } from '../ai/search-rewrite.js';
-import { materialRole, readerSelection } from '../ai/review-materials.js';
+import { topicPaper } from './topic-paper.js';
+import { subquestion } from '../ai/review-location.js';
+import { containsQuestion, materialRole, readerSelection } from '../ai/review-materials.js';
 import { questionContext, requestsQuestionsOnly } from '../ai/review-paper.js';
 export { buildChunksForSource, type SourceChunkInput } from '../ai/source-chunks.js';
 import { sourceMetaWithSkeleton } from '../ai/source-skeleton.js';
@@ -63,7 +65,8 @@ import { SemanticIndex } from './semantic-index.js';
 import type { Encoder } from '../ai/semantic-encoder.js';
 import { ReviewEngine } from './review-engine.js';
 import { archiveAnswer, getAnswer, interruptedMessages, recoverTurns, switchAnswer, type VersionChange } from './answers.js';
-import { groundReview, selectReviewEvidence } from '../ai/review-evidence.js';
+import { groundReview, hasReviewBody, selectReviewEvidence } from '../ai/review-evidence.js';
+import { editedTarget, linkAddedMaterial, reviseGuide } from '../ai/review-revision.js';
 import { prepareReviewChapter, studyOutline } from '../ai/review-plan.js';
 import type { ReviewGuide } from '../types.js';
 import { SourceFigures, searchText, searchSources, type FigureReader } from './source-figures.js';
@@ -107,17 +110,6 @@ function sourceBindings(
 ): Pick<Chapter, 'sourceRefs'> {
   const resolved = resolveSourceRefsToIds(refs, sources, allowPositional);
   return resolved === undefined ? {} : { sourceRefs: resolved };
-}
-
-function refreshReviewOutline(book: Book, chapter: Chapter) {
-  const draft: Chapter = { ...chapter, rootNodeId: undefined, outline: undefined };
-  prepareReviewChapter(book, draft);
-  if (!chapter.rootNodeId) chapter.outline = draft.outline;
-  else if (chapter.outline?.review && draft.outline) {
-    chapter.outline = { ...draft.outline, parts: chapter.outline.parts.map(part => ({
-      ...part, title: chapter.title, goal: chapter.summary,
-    })) };
-  }
 }
 
 function retainExerciseSources(chapter: Chapter, ids: string[]) {
@@ -1136,9 +1128,10 @@ export class BookStore {
     return this.#enqueue(bookId, async () => this.#library.readOne(bookId, sourceId));
   }
 
-  hasReviewPassage(bookId: string, source: BookSource, pageNum: number, label: string) {
-    const index = this.#library.reviewIndex(bookId, async () => []);
-    return !!index.locate({sourceId:source.id, pageNum, label}, source);
+  hasReviewPassage(bookId: string, source: Pick<BookSource,'id'>, pageNum: number, label: string) {
+    for (const row of this.#library.chunks(bookId).scan(source.id,new Set([pageNum])))
+      if (containsQuestion(row.text,label)) return true;
+    return false;
   }
 
   async semanticHits(book: Book, queries: string[], refs?: string[]) {
@@ -1213,7 +1206,21 @@ export class BookStore {
     const locked = guide?.restricted || !!book.focusDirective && /只(?:看|用|查|按|根据|限)|仅(?:限|用|看)|排除|忽略|不(?:查|用|要)|\b(?:only|without|skip|exclude|ignore)\b/i.test(book.focusDirective);
     const upload = !locked && book.learningMode === 'review' && question
       ? requestedUpload(sources,question,selectedText,chapter) : undefined;
-    if (question && (!upload || explicitSelection(question))) {
+    if (question && book.learningMode==='review' && !explicitSelection(question) && !paperOnly && !locked) {
+      const reader=this.#library.chunks(book.id);
+      const topic=await topicPaper({sources,question,selectedText,chapter,priorFocus,previous,guide:review,reader,
+        search: (doc,text)=>retrievePassages({
+          bookId:book.id,docs:[doc],question:text,semantic:this.#semantic,languages:this.#languages,rewrite,
+          lexical:(q,ids)=>this.searchSourceChunks(book.id,q,lexicalLimit,ids),
+        }),
+      });
+      if (topic) {
+        const evidence=numberedRecall(sources,[topic.doc.id],{kind:'problem',numbers:[topic.number],part:subquestion(question)},
+          budget,reader,false,book);
+        if (evidence) return checked(evidence);
+      }
+    }
+    if (question && (!upload || explicitSelection(question) || /同一(?:道)?题|同题|same (?:problem|question)/i.test(question))) {
       const explicit = explicitDocumentRequest(sources,question,budget,this.#library.chunks(book.id),chapter,paperOnly,book,{
         selectedText, refs, previous, priorFocus, restricted:locked, neighbor:index.neighbor, excluded:guide?.excluded,
         pagesOnly:book.learningMode !== 'review',
@@ -1224,9 +1231,10 @@ export class BookStore {
     // "How did the lecturer explain this condition?" needs terms from the
     // original exercise, never an invented explanation from a previous reply.
     const focus = priorFocus?.length === 1 ? priorFocus[0] : undefined;
+    const requestedPart=question && subquestion(question);
     if (book.learningMode === 'review' && focus && question && !paperOnly && !selection &&
         /课堂|课上|课件|讲义|老师|\b(?:lecturer?|slides?|in class|teacher)\b/i.test(question) &&
-        /这|那|上述|刚才|本题|该题|\b(?:it|this|that|these|here)\b/i.test(question)) {
+        (requestedPart || /这|那|上述|刚才|本题|该题|\b(?:it|this|that|these|here)\b/i.test(question))) {
       const controls = readerSelection(sources,question);
       const permitted = (s:BookSource,i:number) => s.kind!=='local-file' &&
         (!locked || !!refs?.includes(s.id)) && !controls.omitted.has(i+1);
@@ -1236,19 +1244,38 @@ export class BookStore {
         const docs=sources.filter((s,i)=>permitted(s,i) && s.id!==doc.id &&
           (materialRole(s.title)==='讲义' || s.meta?.docFormat==='pptx'));
         const original = numberedRecall(sources,[doc.id],{kind:'problem',numbers:[focus.number],
-          pages:focus.pages,part:focus.part,pageOnly:focus.pageOnly},4000,this.#library.chunks(book.id),true,book);
-        const terms = original && questionContext(original,sources,this.#library.chunks(book.id))
-          .citations.map(c=>c.snippet).join(' ').slice(0,600);
-        const lecture = terms && docs.length ? await retrievePassages({
-          bookId:book.id, docs, question:terms, semantic:this.#semantic, languages:this.#languages,
+          pages:focus.pages,part:requestedPart || focus.part,pageOnly:focus.pageOnly},Math.min(4000,Math.floor(budget/2)),
+          this.#library.chunks(book.id),true,book);
+        if (requestedPart && original && !original.reviewFocus?.length) return checked(original);
+        const stem = original && questionContext(original,sources,this.#library.chunks(book.id));
+        const terms = stem?.citations.map(c=>c.snippet).join(' ').slice(0,600);
+        const includeStem=requestedPart && stem?.citations.length && canLinkPages(question);
+        // A named concept takes priority over the exercise's introductory text.
+        // Only the reader's own question may go to the search translator.
+        const concept=question.replace(/老师|课上|课堂|课件|讲义|教材|上面|怎么|如何|解释|说明|讲解|这[个道种]?|那[个道种]?|本题|该题|条件|刚才|[在中的讲说呢]|[，？。!！?,.]|\b(?:how|does?|did|our|the|teacher|lecturer?|slides?|in|class|explain|this|that|condition|it)\b/gi,' ').trim();
+        const specific=/\p{L}{2}/u.test(concept);
+        const anchors = specific && review ? await lectureAnchors(docs,review,concept,index) : [];
+        const lecture = anchors.length ? anchors : docs.length && (specific || terms) ? await retrievePassages({
+          bookId:book.id, docs, question:specific ? concept : terms!, rewrite:specific ? rewrite : undefined,
+          semantic:this.#semantic, languages:this.#languages,
           lexical:(text,scope)=>this.searchSourceChunks(book.id,text,lexicalLimit,scope),
         }) : [];
-        const evidence = renderExcerpts(sources,lecture.slice(0,4).map(h=>({...h,
-          sourceIndex:sources.findIndex(s=>s.id===h.sourceId)+1})),budget,true);
+        const body = lecture.filter(hit=>hasReviewBody(hit.text) &&
+          !/^(?:#+\s*)?(?:any questions|questions|thank you|thanks|谢谢|有问题吗)[!。?？！\s]*$/i.test(hit.text.trim()) &&
+          !(hit.pageNum===1 && /^(?:#+\s*)?(?:lecture|chapter|课件|第.{1,4}讲)[\s\d.]*$/im.test(hit.text) &&
+            !/[。:：=]|[a-z]{3,}\s+[a-z]+[.?!]/i.test(hit.text)) &&
+          !review?.excluded.some(term=>containsQuestion(hit.text,term)));
+        const linked=body.filter(h=>refs?.includes(h.sourceId));
+        const evidence = renderExcerpts(sources,(linked.length ? linked : body).slice(0,4).map(h=>({...h,
+          sourceIndex:sources.findIndex(s=>s.id===h.sourceId)+1})),budget-(includeStem ? stem!.promptText.length+2 : 0),true);
         if (!evidence.citations.length) evidence.promptText = studyText(book,
           '未在可用讲义中找到本题条件的依据，请说明缺口，不要推测老师的说法。',
           'No matching lecture passage was found. Do not attribute a claim to the teacher.');
-        return checked({...evidence,reviewFocus:[focus]});
+        if (includeStem) {
+          evidence.promptText=stem!.promptText+'\n\n'+evidence.promptText;
+          evidence.citations.unshift(...stem!.citations);
+        }
+        return checked({...evidence,reviewFocus:requestedPart ? original?.reviewFocus : [focus]});
       }
     }
     const newer = !locked && !upload && !selection && !paperOnly && review && question && chapter && refs?.length
@@ -1820,11 +1847,16 @@ export class BookStore {
               updatedAt: now,
             };
             retainExerciseSources(next,next.sourceRefs??[]);
-            if (prev.outline?.review) {
+            if (current.learningMode==='review' && (!prev.outline || prev.outline.review)) {
+              const target=editedTarget(current,next,prev);
+              if (target) next.sourceRefs=target.refs;
               const changedBinding = !isDeepStrictEqual(prev.sourceRefs,next.sourceRefs);
               const changedContent = prev.title!==next.title || prev.summary!==next.summary ||
                 !isDeepStrictEqual(prev.keyConcepts,next.keyConcepts);
-              if (changedContent) refreshReviewOutline(current, next);
+              if (changedContent || changedBinding) reviseGuide(current,next,target ? undefined : prev);
+              if (target || changedBinding) linkAddedMaterial(current,next,
+                target?.refs ?? (next.sourceRefs??[]).filter(id=>!prev.sourceRefs?.includes(id)),
+                this.#library.chunks(current.id),target?.numbers);
               if (changedBinding && next.outline?.review) {
                 next.outline.review.restricted=true;
                 retainReviewSources(next.outline.review,next.sourceRefs??[]);
@@ -1832,7 +1864,7 @@ export class BookStore {
             }
             return next;
           }
-          return {
+          const created:Chapter={
             id: `ch_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
             index: idx + 1,
             title: item.title.trim(),
@@ -1843,6 +1875,13 @@ export class BookStore {
             nodes: {},
             updatedAt: now,
           };
+          const target=editedTarget(current,created);
+          if (target) {
+            created.sourceRefs=target.refs;
+            reviseGuide(current,created);
+            linkAddedMaterial(current,created,target.refs,this.#library.chunks(current.id),target.numbers);
+          }
+          return created;
         });
       }
       if (patch.title !== undefined) current.title = patch.title.trim();
@@ -2305,7 +2344,8 @@ export class BookStore {
 
   async appendChapter(
     bookId: string,
-    input: Pick<Chapter, 'title' | 'summary' | 'keyConcepts' | 'sourceRefs'>,
+    input: Pick<Chapter, 'title' | 'summary' | 'keyConcepts' | 'sourceRefs'> & {review?:ReviewGuide},
+    basePlan?:string,
   ): Promise<{ book: Book; chapter: Chapter }> {
     assertBookId(bookId);
     await this.#ensureMigrated();
@@ -2324,7 +2364,9 @@ export class BookStore {
           id, index:current.chapters.length+1, title:input.title, summary:input.summary, keyConcepts:input.keyConcepts,
           ...sourceBindings(input.sourceRefs,current.sources,false), status:'pending',nodes:{},updatedAt:now,
         };
-        if(current.learningMode==='review')prepareReviewChapter(current,chapter);
+        if (basePlan!==undefined && basePlan!==adaptationSnapshot(current))
+          throw new Error(uiText('目录或资料已更新，请刷新后再补充章节。','The outline or sources changed. Refresh and try again.'));
+        reviseGuide(current,chapter,undefined,input.review);
         this.#db.prepare('UPDATE books SET updated_at = ? WHERE id = ?').run(now, bookId);
         writeChapterChanges(this.#db,bookId,[],[chapter]);
       });
@@ -2353,8 +2395,8 @@ export class BookStore {
     bookId: string,
     ops: {
       overview?: string;
-      updates?: Array<{ id: string; title?: string; summary?: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
-      inserts?: Array<{ afterChapterId?: string | null; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+      updates?: Array<{ id: string; title?: string; summary?: string; keyConcepts?: string[]; sourceRefs?: string[]; review?:ReviewGuide }>;
+      inserts?: Array<{ afterChapterId?: string | null; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[]; review?:ReviewGuide }>;
       archiveIds?: string[];
       unarchiveIds?: string[];
       orderIds?: string[];
@@ -2380,12 +2422,13 @@ export class BookStore {
       for (const upd of ops.updates ?? []) {
         const ch = byId.get(upd.id);
         if (!ch) throw new Error(uiText('待调整的章节已变化，请重新规划目录。', 'A chapter you planned to edit has changed. Plan the outline again.'));
+        const previous={...ch};
         // An adaptation adds coverage. Replacing an existing set here can drop every
         // previous assignment when the model responds with just the newly supplied IDs.
         if (upd.sourceRefs?.length) {
           const existing = ch.sourceRefs ?? [];
           const extra = resolveSourceRefsToIds(upd.sourceRefs, current.sources, false) ?? [];
-          if (extra.length) ch.sourceRefs = [...new Set([...existing, ...extra])];
+          if (extra.length) ch.sourceRefs = upd.review?.restricted ? extra : [...new Set([...existing, ...extra])];
         }
         const replan = current.learningMode === 'review' && (!ch.rootNodeId || ch.outline?.review) &&
           (upd.title?.trim() && upd.title.trim()!==ch.title ||
@@ -2395,8 +2438,10 @@ export class BookStore {
           if (upd.title?.trim()) ch.title = upd.title.trim();
           if (upd.summary?.trim()) ch.summary = upd.summary.trim();
           if (upd.keyConcepts) ch.keyConcepts = upd.keyConcepts.map((k) => k.trim()).filter(Boolean).slice(0, 6);
-          if (replan) refreshReviewOutline(current, ch);
         }
+        if (replan || upd.review) reviseGuide(current,ch,previous,upd.review);
+        if (!upd.review && upd.sourceRefs?.length) linkAddedMaterial(current,ch,
+          (ch.sourceRefs??[]).filter(id=>!previous.sourceRefs?.includes(id)),this.#library.chunks(current.id));
         ch.updatedAt = now;
       }
 
@@ -2437,7 +2482,7 @@ export class BookStore {
           nodes: {},
           updatedAt: now,
         };
-        if (current.learningMode === 'review') prepareReviewChapter(current,newCh);
+        reviseGuide(current,newCh,undefined,ins.review);
         const group = placed.get(anchor) ?? [];
         group.push(newCh);
         placed.set(anchor, group);

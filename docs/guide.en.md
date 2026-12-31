@@ -81,7 +81,9 @@ Use **Go to** to read a section, **Stop** to stop just that section or **Cancel*
 
 ### Find a question
 
-In **Exam review**, ask about a paper by name or select a phrase in a question to ask about it. If several papers share a question number, include the title or source ID (such as `S2`) in your request. Unless you or the chapter restrict the search, LeafBook also checks later uploads without changing the outline.
+In **Exam review**, creating, extending and revising the outline links each method to its questions, verified continuation pages and relevant lecture passages. Wording edits retain these links. To switch papers, use the new title and question number. Unless you or the chapter restrict the search, LeafBook also checks later uploads.
+
+Try “Explain the convolution problem on Midterm 2”, then “What about part b?” or “How does the last method work?” To switch topics, try “What about the step function problem on this paper?” You only need to specify a year or title when the evidence is ambiguous.
 
 - **Several questions on one page.** Try “In the 2026 Final, explain Question 4” or “Explain S2 page 3 Question 4”. You can use English or Chinese numbering, including `S2 第 3 页第 4 题`.
 - **Follow up.** Once LeafBook has located a single question, ask “Why does part b work?” It can return to that question even if the previous answer omitted the citation. An explicit change such as “Explain Question 5” or “Switch to S3 Question 4” takes priority. If the last turn covered several papers or questions, specify both the paper and the number.

@@ -420,3 +420,46 @@ it('追问老师对本题条件的讲法，查到原课件后还能回到同一�
   expect(inputs[2]).toContain('条件-2026');
   expect(inputs[2]).not.toMatch(/条件-2025|干扰-/);
 });
+
+it('追问最后一种方法时也会连到独立答案卷，并只取对应的解法',async()=>{
+  await store.setBookLearningMode(bookId,'review');
+  for (const [title,text] of [['2025年期末试卷','第8题 原题条件。\n(a) 第一问。\n(b) 算出质量。'],
+    ['2025年期末试卷参考答案','第8题\n(b) Method 1. FIRST_APPROACH\nMethod 2. LAST_APPROACH']]) {
+    await store.addBookSource(bookId,{kind:'file',title:title!,content:text!});
+  }
+  replies.push('已讲','最后一种');
+  await send('/turns',{question:'讲2025年期末试卷第8题第二问的答案'});
+  expect(inputs[0]).toContain('FIRST_APPROACH');
+  await send('/turns',{question:'用最后一种方法'});
+  expect(inputs[1]).toContain('算出质量');
+  expect(inputs[1]).toContain('LAST_APPROACH');
+  expect(inputs[1]).not.toContain('FIRST_APPROACH');
+});
+
+it('从第一问跳去查讲义里的第二问，接着问这一步仍是第二问',async()=>{
+  await store.setBookLearningMode(bookId,'review');
+  await store.addBookSource(bookId,{kind:'file',title:'模拟试卷',content:'第8题 共同条件。\n(a) 计算平均收入。\n(b) 求边际成本。'});
+  await store.addBookSource(bookId,{kind:'file',title:'课堂讲义',content:'<!-- page:2 -->\n边际成本指多生产一件货物的成本变化。',meta:{docFormat:'pdf',pageCount:2}});
+  replies.push('收入','讲义','详细推导');
+  await send('/turns',{question:'讲 S2 第8题第一问'});
+  await send('/turns',{question:'老师在讲义中怎么解释第二问这个边际成本的？'});
+  expect(inputs[1]).toContain('多生产一件货物');
+  await send('/turns',{question:'这一步怎么算？'});
+  expect(inputs[2]).toContain('求边际成本');
+  expect(inputs[2]).not.toContain('计算平均收入');
+});
+
+it('问讲义中的两字术语时优先读提纲已核实的外文原词，跳过同册结束页',async()=>{
+  const docs=[{kind:'file' as const,title:'测验',content:'第1题 求分布。'},
+    {kind:'file' as const,title:'Lecture 1',content:'<!-- page:2 -->\n## Expected value\nA weighted average of the outcomes.\n<!-- page:3 -->\nAny Questions?',meta:{docFormat:'pdf' as const,pageCount:3}}];
+  const b=await store.createBook({title:'统计',learningMode:'review',overview:'',sources:docs,
+    chapters:[{title:'分布',summary:'理解定义',keyConcepts:[],sourceRefs:['S1','S2'],review:{
+      scopeSourceIds:[],excluded:[],methods:[{name:'计算期望值',scope:[],queries:['Expected value'],sourceIds:['S1','S2']}]}}]});
+  const c=b.chapters[0]!;
+  const q='老师在讲义中怎么讲这个期望的？';
+  const g=await store.groundSources(b,q,6000,c.sourceRefs,c.summary,c.outline?.review,q,c,async()=>{throw Error('无需翻译')},
+    undefined,undefined,undefined,[{sourceId:b.sources![0]!.id,number:1}]);
+  expect(g.promptText).toContain('weighted average');
+  expect(g.promptText).not.toContain('Any Questions');
+  expect(g.citations.map(t=>t.tag)).toEqual(['S2:p2']);
+});

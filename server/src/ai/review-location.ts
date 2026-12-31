@@ -21,9 +21,15 @@ export function printedOrdinals(text: string) {
 }
 
 export function subquestion(raw:string) {
-  const text = numericQuestions(raw.normalize('NFKC'));
-  const part = /(?:第\s*(\d{1,2})\s*小?问|(?:^|[\s那还有第题问，,])\s*\(([1-9]\d?|[a-z])\)(?:问|呢|$|[?？\s])|\bpart\s+([a-z]|\d{1,2})\b)/i.exec(text);
-  return (part?.[1] ?? part?.[2] ?? part?.[3])?.toLowerCase();
+  const text = numericQuestions(raw.normalize('NFKC')).toLowerCase();
+  const named = /(?:第\s*([1-9]\d?)|(?<![a-z0-9])([a-z])|\(\s*([a-z]|[1-9]\d?)\s*\))\s*小?问(?!题)|\bpart\s+([a-z]|[1-9]\d?)\b/.exec(text);
+  if (named) return named.slice(1).find(Boolean);
+  const ordinal = /\b(first|second|third)\s+part\b/.exec(text);
+  if (ordinal) return String(['first', 'second', 'third'].indexOf(ordinal[1]!) + 1);
+  // Whitespace alone cannot distinguish "f (x)" or "equation (2)"
+  // from a part. Require a question address or a conversational prefix.
+  const bracket = /(?:^|那|还有|第|题|问|,|讲解?|解释|只看|\b(?:explain|part|what about)|\b(?:problem|question|exercise|q)\.?\s*#?\s*\d+)\s*\(\s*([a-z]|[1-9]\d?)\s*\)(?!\d|\s*[=+*/^<>≥≤×÷−(-])/.exec(text);
+  return bracket?.[1];
 }
 
 function canonical(text: string) {

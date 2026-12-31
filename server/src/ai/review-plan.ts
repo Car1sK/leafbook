@@ -1,3 +1,5 @@
+import { lectureLocations, mergePages, planningPages, type PlanningIndex } from './review-links.js';
+import { askedProblems, printedProblemNumbers } from './numbered-recall.js';
 import { MAX_CHAPTERS_PER_BOOK } from '../source-limits.js';
 import { studyText, type StudyLanguages } from '../shared/language.js';
 import { hasReviewHeading } from '../shared/review-sections.js';
@@ -68,10 +70,13 @@ export function buildReviewOutlinePrompt(input: ReviewRequest, inventory: Review
       'Populate methods.queries with distinctive terms, numbers or phrases in the original source language. List only real example or evidence sources in sourceRefs. Handle scope documents separately. Prefer named files and avoid duplicates. Never invent documents or page numbers.'),
     t('用 questions 记录本项相关的 S数字Q数字 题目索引，包括没有印刷题号的课件情境题，只能选下面实际列出的编号。若条件、边界、立场或所求发生变化而需要对照，contrast 记录那道对照题。只换数且判据不变时不要重复示范。没有提供索引就留空。不要把编号写进标题或摘要。',
       'Use only listed S-number Q-number IDs in questions, including unnumbered slide examples. Use contrast for different conditions, boundaries, positions or requested quantities. No duplicate examples with merely changed numbers. If no index is provided, leave the list empty. Keep IDs out of titles and summaries.'),
+    t('对每种考法分别核对原题、续页解答和对应讲义的定义或条件。把相关讲义和配套答案也列在本项 sourceRefs，不能只列章级资料。pages 用 {"source":"S2","page":3,"phrase":"逐字原文短语"} 标明核对所需的各页。页码不确定就用 queries 写独特原文短语。不要让读者自己找资料编号。',
+      'For each method locate the question, continued solution, and relevant lecture definition or condition. Include the handouts and answer sources in method sourceRefs. In pages use {"source":"S2","page":3,"phrase":"verbatim phrase"} for each supporting page. If uncertain about a page use distinctive source terms in queries. Do not ask the reader for IDs.'),
     t('只输出一个严格合法的 JSON 对象。不可照抄示例占位内容。', 'Keep queries and excluded terms in the original source language. Return a single strict JSON object. Replace the sample values.'),
     t('{"overview":"交代范围依据与应试主线，说明冲突或缺少的材料","chapters":[{"title":"题型与解题任务","summary":"这类题如何判断和得分","sourceRefs":["S1"],"methods":[{"name":"可直接用于作答的具体方法","scope":["K1"],"queries":["原文术语","Question 2"],"questions":["S1Q1","S1Q2"],"contrast":"S1Q2","sourceRefs":["S1"]}]}]}',
       '{"overview":"Scope, evidence and missing materials","chapters":[{"title":"Question type","summary":"What the reader will learn to do","sourceRefs":["S1"],"methods":[{"name":"Compare the sources","scope":["K1"],"queries":["Original term","Question 2"],"questions":["S1Q1","S1Q2"],"contrast":"S1Q2","sourceRefs":["S1"]}]}]}'),
   ]).join('\n');
+  const lectures = !paperRequest(input) && lectureLocations(input,inventory,input.focusDirective ?? input.title).index;
   const messages: ChatMessage[] = [
     {
       role: 'user',
@@ -80,6 +85,7 @@ export function buildReviewOutlinePrompt(input: ReviewRequest, inventory: Review
         input.goal,
         input.background,
         input.focusDirective,
+        lectures && (t("讲义位置索引（仅供定位）\n","Lecture locations for lookup only\n")+lectures),
         inventory.digest
           ? t('以下是课程材料，编号仅用于关联。\n', 'Course materials follow. Use IDs only for linking.\n') + inventory.digest
           : t('没有上传资料。只按读者目标推定，明确说明范围未经材料确认。',
@@ -107,7 +113,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 /** The model suggests clusters. Only locally extracted scope items and real input numbers can be assigned. */
-export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
+export function compileReviewPlan(inventory: PlanningIndex, raw: unknown, mode: 'book'|'chapter'='book') {
   const t = (zh: string, en: string) => studyText(inventory, zh, en);
   const obj = record(raw);
   if (!Array.isArray(obj.chapters) || !obj.chapters.length)
@@ -134,6 +140,7 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
   const excluded = unique(inventory.excluded.map(e => e.label)).filter(
     t => !required.some(r => r.ref === '读者' && normalized(r.label) === normalized(t)),
   );
+  const locatePages=planningPages(inventory,excluded);
   const chapters: ReviewChapter[] = [];
   const matches = new Map(
     entries
@@ -158,6 +165,7 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
       sourceRefs: [],
       review: {
         scopeSourceIds,
+        ...(inventory.selection.omitted.size || inventory.selection.only && inventory.selection.requested.size ? { restricted:true } : {}),
         excluded,
         ...(inventory.conflicts.length ? { conflicts: inventory.conflicts } : {}),
         methods: [],
@@ -175,14 +183,22 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
       const context = normalized([name, ...queries, ...(proposed.length === 1 ? [title, summary] : [])].join(' '));
       const exact = required.filter(t => linked.includes(t.id));
       const links = exact.length ? exact : required.filter(t => context.includes(normalized(t.label)));
-      if (required.length && !links.length) continue;
+      if (mode==='book' && required.length && !links.length) continue;
       const scope = links.map(t => t.label);
       const specific = ids(m.sourceRefs);
       const sourceIds = unique([...(specific.length ? specific : fallback), ...named]).filter(s => !scopeOnly.has(s));
+      let pages = locatePages(m.pages,unique([...sourceIds,...fallback.filter(id=>entries[Number(id.slice(1))-1]?.role==='讲义')]),queries,refs=>ids(refs).filter(id=>!scopeOnly.has(id)));
+      for (const p of pages) if (!sourceIds.includes(p.sourceId)) sourceIds.push(p.sourceId);
       const questions: ReviewQuestion[] = [];
-      const selected = new Set(terms(m.questions).map(v => v.toUpperCase()));
+      const specified=askedProblems([name,...(proposed.length===1?[title]:[])].join(' '));
+      const numbers=specified.length ? specified : queries.flatMap(askedProblems);
+      const selected = new Set(terms(m.questions).map(v => v.toUpperCase()).filter(code=>{
+        const q=matches.get(code);
+        return q && (specific.length ? specific.includes(q.sourceId) : !fallback.length || fallback.includes(q.sourceId));
+      }));
       const contrast = field(m.contrast, 32).toUpperCase();
-      if (contrast) selected.add(contrast);
+      const compared=matches.get(contrast);
+      if (compared && (!specific.length || specific.includes(compared.sourceId))) selected.add(contrast);
       // A plain "Question 1" is ambiguous between different papers. Accept it only if
       // there is a unique match among this task's assigned documents.
       for (const query of queries) {
@@ -192,6 +208,13 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
             [q.label, (q.position + ' ' + q.label).trim()].some(label => normalized(label) === normalized(query)),
         );
         if (exact.length === 1) selected.add(exact[0]!.code);
+      }
+      if (!selected.size && queries.length) {
+        const anchors = queries.map(normalized).filter(term=>/\p{Script=Han}{3}|\p{L}{6}/u.test(term) &&
+          !/^(?:example|question|problem|exercise|solution|section|chapter)\b/i.test(term));
+        const candidates = [...matches.values()].filter(q=>sourceIds.includes(q.sourceId) &&
+          anchors.some(term=>normalized(q.excerpt).includes(term)));
+        if (candidates.length===1) selected.add(candidates[0]!.code);
       }
       // Numeric substitutions are not a reliable equivalence test. Preserve a change
       // in the comparison operator even when the two statements otherwise look identical.
@@ -205,7 +228,12 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
       for (const code of selected) {
         const q = matches.get(code);
         if (!q) continue;
+        const printed=printedProblemNumbers(q.label);
+        if (numbers.length && printed.length && !printed.some(n=>numbers.includes(n)) && code!==contrast) continue;
         const { sourceId, label, pageNum, lineStart } = q;
+        if (q.continued || q.parts) pages=mergePages(pages,
+          q.parts?.flatMap(p=>p.pageNum ? [{sourceId,pageNum:p.pageNum,label:p.label}] : []),
+          q.continued?.map(p=>({...p,sourceId})));
         const relation = predicate(q.excerpt);
         firstPredicate ??= relation;
         questions.push({
@@ -217,10 +245,12 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
         });
         if (!sourceIds.includes(sourceId)) sourceIds.push(sourceId);
       }
-      const key = JSON.stringify([normalized(name).replace(/[，、。:：\s]/g, ''), scope]);
+      const key = JSON.stringify([normalized(name).replace(/[，、。:：\s]/g, ''), scope,
+        questions.map(q=>[q.sourceId,q.pageNum,q.lineStart,q.label])]);
       const same = byName.get(key);
       for (const link of links) covered.add(link.id);
       if (same) {
+        if (pages.length) same.pages = mergePages(same.pages,pages);
         same.scope = unique([...same.scope, ...scope]);
         same.queries = unique([...same.queries, ...queries]);
         same.sourceIds = unique([...same.sourceIds, ...sourceIds]);
@@ -231,7 +261,7 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
         continue;
       }
       // A repeated scope heading should not become a second chapter of background or variations.
-      const groupKey = links.length === 1 ? links[0]!.id : normalized(title);
+      const groupKey = mode==='book' && links.length === 1 ? links[0]!.id : normalized(title);
       const group = owner.get(groupKey) ?? chapter;
       if (!group.review.methods.length) chapters.push(group);
       if (excluded.some(e => normalized(group.title).includes(normalized(e)))) {
@@ -239,14 +269,14 @@ export function compileReviewPlan(inventory: ReviewInventory, raw: unknown) {
         group.summary = group.title;
       }
       const concise = name.length <= 70 ? name : (scope[0] || title).slice(0, 100);
-      const method = { name: concise, queries, scope, sourceIds, ...(questions.length ? { questions } : {}) };
+      const method = { name: concise, queries, scope, sourceIds, ...(pages.length ? {pages} : {}), ...(questions.length ? { questions } : {}) };
       group.review.methods.push(method);
       owner.set(groupKey, group);
       byName.set(key, method);
     }
   }
   // Missing explicit requirements stay visible even if the model omitted the last material.
-  for (const point of required.filter(t => !covered.has(t.id))) {
+  for (const point of required.filter(t => mode==='book' && !covered.has(t.id))) {
     chapters.push({
       title: point.label,
       summary: t('按范围原文补入，核对材料后说明如何作答。', 'Added from the original scope. Check the sources to see how to answer.'),
@@ -324,6 +354,7 @@ function combineQuestionSteps(guide: ReviewGuide, study: StudyLanguages) {
     first.name = name;
     first.queries=unique([...first.queries,...method.queries]);
     first.scope=unique([...first.scope,...method.scope]);
+    if (method.pages?.length) first.pages=mergePages(first.pages,method.pages);
     first.sourceIds=unique([...first.sourceIds,...method.sourceIds]);
     return false;
   });
@@ -385,11 +416,13 @@ export function studyOutline(
     parts: [{ id: 'part_1', index: 1, title, goal: summary || title }],
     review: {
       scopeSourceIds: resolve(guide.scopeSourceIds),
+      ...(guide.restricted ? {restricted:true} : {}),
       excluded: guide.excluded,
       ...(guide.conflicts?.length ? { conflicts: guide.conflicts } : {}),
       methods: guide.methods.map(m => ({
         ...m,
         sourceIds: resolve(m.sourceIds),
+        ...(m.pages ? { pages:m.pages.flatMap(p=>resolve([p.sourceId]).map(sourceId=>({...p,sourceId}))) } : {}),
         ...(m.questions ? { questions: m.questions.map(q => ({ ...q, sourceId: resolve([q.sourceId])[0]! })) } : {}),
       })),
     },

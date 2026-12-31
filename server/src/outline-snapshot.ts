@@ -12,7 +12,7 @@ export function outlineSnapshot(book: Book): string {
 // A model plan also depends on the learner's direction and the order of the numbered material.
 export function adaptationSnapshot(book: Book): string {
   return JSON.stringify([
-    outlineSnapshot(book), book.learningMode, book.focusDirective, languageOf(book), book.examAnswerLanguage,
+    outlineSnapshot(book), book.chapters.map(ch=>ch.outline?.review), book.learningMode, book.focusDirective, languageOf(book), book.examAnswerLanguage,
     (book.sources ?? []).map(source => [source.id, source.meta?.contentHash]),
   ]);
 }

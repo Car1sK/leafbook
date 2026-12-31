@@ -5,6 +5,7 @@ import type { BookSource, Chapter, ChapterOutline, ChapterOutlinePart, NodeCitat
 import { excerptCost, renderExcerpts, type ExternalSourceChunkHit, type GroundedSourceContext } from './source-context.js';
 import { linkedExercise, type Neighbor } from './exercise-context.js';
 import { isSolutionBook, materialRole, readerReferenceText, readerSelection } from './review-materials.js';
+import { lastMethod, questionParts } from './question-parts.js';
 
 export interface ChunkRow {
   chunkIndex: number;
@@ -19,8 +20,12 @@ export interface ChunkReader {
   range: (sourceId: string, first: number, last: number) => Iterable<ChunkRow>;
 }
 
-type Selection = { kind: 'problem' | 'page'; numbers: number[]; pages?: number[]; part?: string; pageOnly?: boolean };
+type Selection = { kind: 'problem' | 'page'; numbers: number[]; pages?: number[]; part?: string; pageOnly?: boolean; lastMethod?: boolean; questionsOnly?: boolean };
 type Hit = ExternalSourceChunkHit & { sourceIndex: number };
+
+// A mixed address ("只看 S2 Problem 6(c) 的原题") can be more specific
+// than the book's general paper mode. Only a standalone request qualifies.
+const partStemOnly = /^(?:请)?(?:只|仅)(?:看|要|给我?|列出|展示)\s*[^,。;!?\n]{0,64}(?:原题|题干|题面)[。.!?]?$/;
 
 const series = String.raw`\d{1,5}(?:(?:\s*(?:至|到|和|及|、|,|&|[-~—–−]|to\b|and\b)\s*(?:(?:第|Q|p\.?)\s*)?)\d{1,5}){0,99}`;
 const zh = new RegExp('(第\\s*)?(' + series + ')\\s*(题|页|张)(?!号)', 'gi');
@@ -77,13 +82,17 @@ export function explicitSelection(raw: string): Selection | undefined {
   }
   for (const m of text.matchAll(en)) {
     const page = /^p(?:ages?)?\.?$/i.test(m[1]!);
-    if (/^[pq]$/i.test(m[1]!) && /^[=+\-*/^<>≥≤]/.test(text.slice(m.index + m[0].length).trimStart()))
+    if (/^[pq]$/i.test(m[1]!) && /^(?:\([^()]*\)\s*)?[=+\-*/^<>≥≤]/.test(text.slice(m.index + m[0].length).trimStart()))
       continue;
     add(m, page);
   }
   for (const n of omitted) problems.delete(n);
   for (const n of omittedPages) pages.delete(n);
-  if (problems.size) return { kind: 'problem', numbers: [...problems], ...(pages.size ? {pages:[...pages]} : {}) };
+  if (problems.size) {
+    const part = subquestion(text);
+    return { kind: 'problem', numbers: [...problems], ...(pages.size ? {pages:[...pages]} : {}),
+      ...(part ? {part} : {}), ...(part && partStemOnly.test(text.trim()) ? {questionsOnly:true} : {}) };
+  }
   if (pages.size) return { kind: 'page', numbers: [...pages] };
 }
 
@@ -126,6 +135,7 @@ export function printedProblemNumbers(text: string) {
 }
 interface Anchor {
   n: number;
+  run: number;
   first: number;
   start: number;
   last: number;
@@ -172,6 +182,7 @@ function scanLocations(doc: BookSource, wanted: Set<number> | undefined, mode: S
       if (row.pageNum && wanted?.has(row.pageNum))
         found.push({
           n: row.pageNum,
+          run: found.length,
           first: row.chunkIndex,
           start: 0,
           last: row.chunkIndex,
@@ -207,7 +218,7 @@ function scanLocations(doc: BookSource, wanted: Set<number> | undefined, mode: S
     const answerTo = answerNumber(row.text);
     if (!division && !markers.length && (answerTo || answerHeading.exec(row.text)?.index === 0)) {
       const n = answerTo ?? (active && (!active.page || !row.pageNum || row.pageNum <= active.page + 1) ? active.n : undefined);
-      active = n && (!wanted || wanted.has(n)) ? {n, first:row.chunkIndex, last:row.chunkIndex, start:0,
+      active = n && (!wanted || wanted.has(n)) ? {n, run:active?.n === n ? active.run : found.length, first:row.chunkIndex, last:row.chunkIndex, start:0,
         page:row.pageNum, solution:true, lead:''} : undefined;
       if (active) found.push(active);
       continue;
@@ -236,6 +247,12 @@ function scanLocations(doc: BookSource, wanted: Set<number> | undefined, mode: S
         active.end = match.index;
       }
       const n = Number(match[1] ?? match[2] ?? match[3] ?? match[4]);
+      // A printed continuation is part of the same occurrence, even when
+      // another unit later restarts the numbering at exactly this number.
+      const suffix = row.text.slice(match.index + match[0].length).split('\n', 1)[0]!;
+      const answer = /^[ \t.:：()（—–-]*(?:solutions?|answers?|解答|答案|解析)(?=\s*(?:[)）.:：]|$))/i.test(suffix);
+      const continued = /^[ \t.:：—–-]*(?:[（(]?(?:cont(?:inued|['’]?d)\b|续|接上页)|[（(](?:[a-z]|[1-9]\d?)[)）])/i.test(suffix);
+      const previous: Anchor | undefined = active?.n === n && (continued || answer) ? active : undefined;
       active = undefined;
       if (wanted && !wanted.has(n)) continue;
       const lead = row.text
@@ -249,11 +266,12 @@ function scanLocations(doc: BookSource, wanted: Set<number> | undefined, mode: S
         .slice(0, 68);
       active = {
         n,
+        run: previous?.run ?? found.length,
         first: row.chunkIndex,
         start: match.index,
         last: row.chunkIndex,
         page: row.pageNum,
-        solution,
+        solution: solution || answer || !!previous?.solution,
         lead,
       };
       found.push(active);
@@ -291,9 +309,9 @@ export function repairTruncatedPlan(sources: BookSource[], chapter: Chapter, rea
   return outline.parts.length > before;
 }
 
-function readSpan(reader: ChunkReader, source: BookSource, sourceIndex: number, anchor: Anchor) {
+function readSpan(reader: ChunkReader, source: BookSource, sourceIndex: number, anchor: Anchor, full = false) {
   const hits: Hit[] = [];
-  for (const row of reader.range(source.id, anchor.first, Math.min(anchor.first + 12, anchor.last))) {
+  for (const row of reader.range(source.id, anchor.first, full ? anchor.last : Math.min(anchor.first + 12, anchor.last))) {
     const start = row.chunkIndex === anchor.first ? anchor.start : 0;
     const text = row.text.slice(start, row.chunkIndex === anchor.last ? anchor.end : undefined).trimEnd();
     if (!text.trim()) continue;
@@ -314,36 +332,6 @@ function readSpan(reader: ChunkReader, source: BookSource, sourceIndex: number, 
     });
   }
   return hits;
-}
-
-// Retain shared givens and earlier prerequisites, including across pages.
-// A subsequent numbered subpart is outside the question. An answer section
-// starts a fresh run of subparts and can supply the requested solution.
-function subpartSpans(hits: Hit[], part?: string) {
-  if (!part) return hits;
-  const number = (label:string) => /^\d+$/.test(label) ? +label : label.toLowerCase().charCodeAt(0)-96;
-  const target = number(part);
-  const subset: Hit[] = [];
-  let section = 0, found = false;
-  for (const hit of hits) {
-    const lines = hit.text.split('\n');
-    let start = 0;
-    for (const [i,line] of lines.entries()) {
-      if (/^[\s>#*【]*(?:参考答案|答案|解析|解答|解法|答[:：]|answers?\b|solutions?\b)/i.test(line)) section=0;
-      const m = /^\s*(?:[（(]([a-z]|\d{1,2})[）)]|第(\d{1,2})小?问)/i.exec(numericQuestions(line));
-      if (m) {
-        section = number(m[1] ?? m[2]!);
-        if (section===target) found=true;
-      }
-      if (section>target || i===lines.length-1) {
-        const end=i+Number(section<=target);
-        const text=lines.slice(start,end).join('\n').trimEnd();
-        if (text) subset.push({...hit, text, lineStart:hit.lineStart!+start, lineEnd:hit.lineStart!+end-1});
-        start=i+1;
-      }
-    }
-  }
-  return found ? subset : hits;
 }
 
 export function numberedSpans(doc: BookSource, numbers: Set<number>, reader: ChunkReader) {
@@ -506,7 +494,9 @@ export function explicitDocumentRequest(
   context: PageContext = {},
 ): GroundedSourceContext | undefined {
   const direct = readerSelection(sources, question);
-  const title = !context.pagesOnly && explicitSelection(question)
+  const sameProblem=/同一(?:道)?题|同题|\bsame (?:problem|question)\b/i.test(question);
+  const asksLast=/最后一?种(?:解法|方法)|\blast (?:method|approach|solution)\b/i.test(question);
+  const title = !context.pagesOnly && (explicitSelection(question) || sameProblem)
     ? bindPaperTitles(sources,question) : undefined;
   function unavailable(zh:string,en:string): GroundedSourceContext {
     const note = studyText(study,zh,en);
@@ -521,6 +511,7 @@ export function explicitDocumentRequest(
   const {text, requested: named, omitted, only, mentions} = title?.text ? readerSelection(sources,title.text) : direct;
   const remaining = /剩余|其余|余下|未讲|还没讲|没讲过|剩下|\b(?:remaining|uncovered|not (?:yet )?covered|rest of)\b/i.test(text);
   const partNumber = subquestion(text);
+  if (partNumber && partStemOnly.test(text.trim())) questionsOnly = true;
   const targetQuestion = explicitSelection(text);
   const sole = mentions.filter(m=>!m.excluding).length === 1;
   const bySource: {doc:BookSource; selection:Selection}[] = [];
@@ -545,8 +536,12 @@ export function explicitDocumentRequest(
       continue;
     }
     if (!selection && sole && !omitted.size && targetQuestion) selection = targetQuestion;
+    if (!selection && sameProblem && sole && context.priorFocus?.length===1) {
+      const prior=context.priorFocus[0]!;
+      selection={kind:'problem',numbers:[prior.number],part:partNumber ?? prior.part};
+    }
     if (selection?.kind==='problem') {
-      selection.part = subquestion(part) ?? (sole ? partNumber : undefined);
+      selection.part ??= sole ? partNumber : undefined;
       if (selection.pages && only) selection.pageOnly=true;
     }
     if (!selection && remaining && chapter) {
@@ -572,11 +567,13 @@ export function explicitDocumentRequest(
   const focus = selectedPage(sources, context);
   const ordinal = numericQuestions(text).match(/第(\d+)道(?!路)|\b(first|second|third) (?:one|problem|question)\b/i);
   const order = ordinal && (ordinal[1] ? Number(ordinal[1]) : ['first','second','third'].indexOf(ordinal[2]!.toLowerCase())+1);
-  const continuing = partNumber || order || /这(?:道|一)?题|这(?:个|一步|一问|里|个条件|种解法)|上(?:一题|一问|面|一步)|刚才|前面|本题|同一题|接着|再讲|没懂|第\s*[\d一二三四五六七八九十]+\s*小?问|第[（(][a-z\d]+[)）]问|(?:^|\s)[(（][a-z\d]+[)）]|为什么(?:不|要|是|呢|这样|这么|[？?]|$)|怎么算|只(?:要|看|给我)(?:原题|题面|题干)|\b(?:this (?:question|problem|answer|step)|that step|part [a-z\d]|second part|first part|explain it|why (?:is|does|did|not)|continue)\b/i.test(text);
+  const answerFollowup=asksLast || /(?:原|卷上|试卷上?的?|参考)(?:方法|解答|解法|答案|解)|第[一二三四五六\d]+种(?:解法|方法)|\b(?:worked solution|answer key)\b/i.test(text);
+  const continuing = partNumber || order || answerFollowup || /这(?:道|一)?题|这(?:个|一步|一问|里|个条件|种解法)|上(?:一题|一问|面|一步)|刚才|前面|本题|同一题|接着|再讲|没懂|为什么(?:不|要|是|呢|这样|这么|[？?]|$)|怎么算|只(?:要|看|给我)(?:原题|题面|题干)|\b(?:this (?:question|problem|answer|step)|that step|second part|first part|explain it|why (?:is|does|did|not)|continue)\b/i.test(text);
   if (!context.pagesOnly && !named.size && !omitted.size && !next && !prev && !remaining &&
       !focus && !/这页|这一页|本页|当前页|\bthis page\b/i.test(text) &&
       (targetQuestion?.kind === 'problem' || !targetQuestion && continuing) &&
-      !/其他(?:卷|试卷)|别的(?:卷|试卷)|各(?:卷|年)|历年|所有|全部|换(?:成|到|一份)|对比|比较|今年|去年|\d{4}\s*年|试卷|课件|讲义|课堂|老师|\b(?:each|compare|all|lecture|paper)\b/i.test(text)) {
+      (!!partNumber || answerFollowup || !/试卷|\bpaper\b/i.test(text)) &&
+      !/其他(?:卷|试卷)|别的(?:卷|试卷)|各(?:卷|年)|历年|所有|全部|换(?:成|到|一份)|对比|比较|今年|去年|\d{4}\s*年|课件|讲义|课堂|老师|\b(?:each|compare|all|lecture)\b/i.test(text)) {
     let prior: import('../types.js').ReviewFocus[] = context.priorFocus ?? (context.previous ?? []).flatMap(c => {
       const numbers = printedProblemNumbers(c.snippet);
       return numbers.map(number=>({sourceId:c.sourceId,sourceHash:c.sourceHash,number,pages:undefined}));
@@ -592,7 +589,7 @@ export function explicitDocumentRequest(
       const ambiguous = files.size > 1 || (!targetQuestion && choices.length !== 1);
       const doc = sources.find(s=>s.id===prior[0]!.sourceId);
       const stale = !doc || doc.kind==='local-file' || (context.restricted && !context.refs?.includes(doc.id)) ||
-        prior.some(p=>p.sourceHash && p.sourceHash!==doc.meta?.contentHash);
+        prior.some(p=>p.sourceId===doc.id && p.sourceHash && p.sourceHash!==doc.meta?.contentHash);
       if (ambiguous || stale) {
         const note = studyText(study, stale ? '原题资料已变化，请重新指定资料和题号。' : '上次涉及多道题或多份资料，请先确认哪份资料的哪一道题。',
           stale ? 'The original source changed. Ask for the paper and question number.' : 'Several problems or sources were used. Ask which one the reader means.');
@@ -625,7 +622,7 @@ export function explicitDocumentRequest(
         if (next) ns.push(target.page+1);
         pages(target.doc,ns);
       }
-    } else if (target && current && joint.test(text) && !only && !prev && !next) {
+    } else if (target && current && joint.test(text) && !bySource.some(b => b.selection.part) && !only && !prev && !next) {
       pages(target.doc,[target.page]);
     } else if (!target && !named.size && (next || prev) && !absolute) {
       const note = studyText(study, '无法确定从哪一页继续，请读者指定资料编号和页码。不要用其他页面代替。',
@@ -643,9 +640,10 @@ export function explicitDocumentRequest(
   if (room < 180) return;
   const allowRelated = !only && !remaining && !omitted.size && bySource.length === 1 && canLinkPages(text);
   const contexts = bySource.map(({ doc, selection }) => {
+    if (asksLast && selection.kind==='problem') selection.lastMethod=true;
     const result = numberedRecall(sources, [doc.id], selection, room, reader, questionsOnly, study, allowRelated ? context : undefined);
-    if (!result || questionsOnly || !allowRelated || selection.kind!=='problem' || selection.pages ||
-        isSolutionBook('',doc.title) || !/答案|解答|解法|\b(?:solutions?|answers?)\b/i.test(text)) return result;
+    if (!result || questionsOnly || (!allowRelated && !asksLast) || selection.kind!=='problem' || selection.pages ||
+        isSolutionBook('',doc.title) || !/答案|解答|解法|方法|\b(?:solutions?|answers?|method|approach)\b/i.test(text)) return result;
     // A separately uploaded answer key has to match the entire file stem,
     // not just a year, a shared question number or a lecture keyword.
     const keys=sources.filter(other => other!==doc && other.kind!=='local-file' && isSolutionBook('',other.title) &&
@@ -684,25 +682,41 @@ export function numberedRecall(
   study?: StudyLanguages,
   context?: PageContext,
 ): GroundedSourceContext | undefined {
+  questionsOnly ||= !!selection.questionsOnly;
   const allowed = ids && new Set(ids);
   const wanted = new Set(selection.numbers);
+  const excerpts = new Map<Anchor, Hit[]>();
   const docs = sources.flatMap((s, i) => {
     if ((allowed && !allowed.has(s.id)) || s.kind === 'local-file') return [];
-    let anchors = locate(s, wanted, selection.kind, reader, questionsOnly).filter((a) => !questionsOnly || !a.solution);
+    let anchors = locate(s, wanted, selection.kind, reader, questionsOnly);
     // Numbers can restart in each unit. A page plus an exercise number
     // selects their intersection; don't import every identically numbered item.
-    if (selection.pages && !selection.pageOnly && selection.part) {
-      // Use the page to disambiguate the problem, then follow that same
-      // problem across a page break to find the requested subquestion.
-      anchors = anchors.filter(a=>[...reader.range(s.id,a.first,a.last)].some(r=>r.pageNum && selection.pages!.includes(r.pageNum)));
-    } else if (selection.pages) anchors = anchors.flatMap(a =>
+    if (selection.kind === 'problem' && (selection.part || selection.lastMethod || questionsOnly)) {
+      const runs = new Map<number, Anchor[]>();
+      for (const a of anchors) {
+        if (!runs.has(a.run)) runs.set(a.run, []);
+        runs.get(a.run)!.push(a);
+      }
+      anchors = [...runs.values()].flatMap(run => {
+        if (questionsOnly && run[0]!.solution) return [];
+        const spans = run.map(a => ({ solution:a.solution, hits:readSpan(reader, s, i + 1, a, !!selection.part) }));
+        if (selection.pages && !spans.some(span => span.hits.some(h => h.pageNum && selection.pages!.includes(h.pageNum)))) return [];
+        let hits = questionParts(spans, selection.part, questionsOnly, selection.pageOnly || !selection.part ? selection.pages : undefined);
+        if (selection.lastMethod && !questionsOnly) hits=lastMethod(hits);
+        if (!hits.length) return [];
+        const first = { ...run[0]!, page: hits[0]!.pageNum, lead:'' };
+        excerpts.set(first, hits);
+        return [first];
+      });
+    } else if (questionsOnly) anchors = anchors.filter(a => !a.solution);
+    else if (selection.pages) anchors = anchors.flatMap(a =>
       [...reader.range(s.id, a.first, a.last)].filter(r => r.pageNum && selection.pages!.includes(r.pageNum)).map(r => ({
         ...a, first:r.chunkIndex, last:r.chunkIndex, page:r.pageNum,
         start:r.chunkIndex === a.first ? a.start : 0, end:r.chunkIndex === a.last ? a.end : undefined,
       })));
     return anchors.length ? [{ s, i: i + 1, anchors }] : [];
   });
-  if (!docs.length) return;
+  if (!docs.length && !selection.part) return;
   const groups = new Map<number, { anchor: Anchor; src: BookSource; index: number }[]>();
   for (const { s, i, anchors } of docs)
     for (const anchor of anchors) {
@@ -722,7 +736,11 @@ export function numberedRecall(
     (selection.kind === 'page' ? '' : entry.anchor.solution ? studyText(study, ' 解答', ' solution') : studyText(study, ' 题目', ' question'));
   const note = [en ? 'Check each ' + unit + ' number. Compare the actual conditions when numbering overlaps across sources.'
     : '本次按' + kind + '号定位，请逐项核实。不同资料中的同号题还须核对题意与条件。'];
-  if (missing.length)
+  if (missing.length && selection.part)
+    note.push(studyText(study,
+      '未定位到第 ' + missing.join('、') + ' 题的小问 (' + selection.part + ')，请说明材料缺口，不用其他小问代替。',
+      'Could not locate part (' + selection.part + ') of question ' + missing.join(', ') + '. State the gap without substituting another part.'));
+  else if (missing.length)
     note.push(
       en ? 'Unmatched ' + unit + ' numbers: ' + missing.slice(0, 80).join(', ') + '. Name the missing items without assuming missing pages.'
         : '未定位到第 ' + missing.slice(0, 80).join('、') + ' ' + kind + '，请说明具体缺项，不推断原件缺页。',
@@ -741,16 +759,14 @@ export function numberedRecall(
   // next one. Headers are navigation only and never generate citation tags.
   const selected: Hit[] = [];
   const included = new Set<number>();
-  let room = budget - header.length - 180;
+  let room = budget - header.length - (selection.part ? 0 : 180);
   let count = 0;
   for (const n of matched) {
     const entries = groups.get(n)!;
     if (docs.length > 1) entries.sort((a,b) => Number(a.anchor.solution) - Number(b.anchor.solution));
-    const hits = entries.flatMap((e) => subpartSpans(readSpan(reader, e.src, e.index, e.anchor),selection.part));
-    const cost = hits.reduce(
-      (size, h) => size + h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + 44,
-      0,
-    );
+    const hits = entries.flatMap(e => excerpts.get(e.anchor) ?? readSpan(reader, e.src, e.index, e.anchor));
+    const cost = hits.reduce((size, h) => size + (selection.part ? excerptCost(h)
+      : h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + 44), 0);
     if (cost > room && selected.length) break;
     selected.push(...hits);
     included.add(n);
@@ -759,11 +775,11 @@ export function numberedRecall(
     count++;
   }
   const partial = count < matched.length;
-  const notice = partial ? studyText(study,
+  const notice = partial && !selection.part ? studyText(study,
     '\n上方是定位目录，只有下方带引用标签的段落是实际原文。本节只讲下方已取齐的' + kind + '，其余按原编号安排在后续小节中逐项回读。',
     '\nThe list above is an index. Only tagged excerpts below are evidence. Cover only complete items here and retrieve the rest by number in later sections.',
   ) : '';
-  if ((selection.kind === 'page' || selection.pages) && !selection.pageOnly && !questionsOnly && !partial && !missing.length &&
+  if ((selection.kind === 'page' || selection.pages) && !selection.part && !selection.pageOnly && !questionsOnly && !partial && !missing.length &&
       docs.length === 1 && context?.neighbor && selected.length) {
     // Reserve all requested pages before adding anything. Read the statement
     // first, then complete continuation pages in document order.
@@ -793,6 +809,14 @@ export function numberedRecall(
     selected.sort((a,b)=>a.chunkIndex-b.chunkIndex);
   }
   const result = renderExcerpts(sources, selected, budget, false, header + notice);
+  // A page tag can refer just to a long shared stem. Do not remember a
+  // subquestion as available when the excerpt was cut before its contents.
+  if (selection.part && result.excerptChars !== selected.reduce((n,h) => n + h.text.length, 0)) {
+    const gap = studyText(study,
+      '本轮摘录篇幅不足，小问 (' + selection.part + ') 的原文未取齐。请说明缺口，不推测缺失内容。',
+      'The excerpt budget did not fit all of part (' + selection.part + '). State the gap without guessing.');
+    return { ...renderExcerpts(sources,selected,budget,false,gap), locationNotes:[gap], problemNumbers:[] };
+  }
   if (missing.length) result.locationNotes = [note[1]!];
   if (selection.kind === 'problem') {
     result.problemNumbers = matched;

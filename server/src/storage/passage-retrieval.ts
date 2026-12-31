@@ -154,9 +154,9 @@ const handout = /讲义|讲稿|复习手册|复习资料|考纲|课件|lecture|d
 // with inferred titles; explicit source numbers are handled separately.
 const keepScope = /不(?:要|必|需(?:要)?|用|许|看|读|查|讲|引|参考|结合|使用)|别(?:查|看|用)|无需|排除|忽略|跳过|不含|除外|改为|只(?:按|根据|基于|从|限)|仅(?:按|根据|基于|从)|\b(?:no|not|never|skip|omit|except|ignore|without|exclude|excluding|instead|avoid|don['’]t)\b/i;
 
-function documentKeys(text: string) {
+function documentKeys(text: string, includeGeneric = false) {
   const raw = text.normalize('NFKC').replace(/[_-]+/g,' ').replace(/mid\s*term\s+exam\s*(?=\d)/gi,'midterm ');
-  const keys = examStages(raw).filter(s=>s!=='mid' && (s!=='final'||/\bfinals?\s*(?:exam|paper|test|review)|期末/i.test(raw)));
+  const keys = examStages(raw).filter(s=>includeGeneric || s!=='mid' && (s!=='final'||/\bfinals?\s*(?:exam|paper|test|review)|期末/i.test(raw)));
   for (const m of raw.matchAll(/(?<![a-z])(?:hw|homework|assignment|worksheet|lecture|chapter|week|quiz|problem set|lab|作业|讲义|课件)\s*#?\s*\d+(?!\d)/gi)) {
     keys.push(m[0].toLowerCase().replace(/[\s#]/g,'').replace(/^(?:homework|作业)/,'hw').replace(/^(?:讲义|课件)/,'lecture'));
   }
@@ -165,6 +165,32 @@ function documentKeys(text: string) {
 
 function isUpload(s: BookSource) {
   return (!s.provenance || s.provenance === 'user') && (s.kind === 'file' || s.kind === 'text');
+}
+
+// The date, stage and source label must identify the same upload. A handout
+// or assignment can have the exam's name in its title as well.
+const otherMaterial = /作业|讨论班|课堂|老师|课上|习题集|笔记|(?:^|[^a-z])(?:hw|assignment|homework|worksheet|problem[ _-]*set|recitation|tutorial|notes?|teacher)(?![a-z])/i;
+function isPaper(doc: BookSource) {
+  return isUpload(doc) && examFile.test(doc.title) && !handout.test(doc.title) && !otherMaterial.test(doc.title);
+}
+
+export function topicPapers(sources: BookSource[], question: string) {
+  const { requested, omitted, only, text } = readerSelection(sources, question);
+  if (only || omitted.size || requested.size > 1 || keepScope.test(text) ||
+      handout.test(text) || otherMaterial.test(text)) return;
+  const keys = documentKeys(text, true);
+  const years = new Set(text.match(/(?<!\d)(?:19|20)\d{2}(?!\d)/g));
+  if (keys.length > 1 || years.size > 1 ||
+      keys.length && /\d\s*(?:和|与|及|、|&|and)\s*\d/i.test(text)) return;
+  const stage = keys[0];
+  const year = [...years][0];
+  const papers = sources.filter((doc, i) => {
+    if (!isPaper(doc)) return false;
+    if (requested.size && !requested.has(i + 1) || year && !doc.title.includes(year)) return false;
+    if (!stage) return true;
+    return documentKeys(doc.title, true).some(key => stage === 'mid' ? key.startsWith('mid') : key === stage);
+  });
+  return { papers, named: !!(stage || year || requested.size), pointer: pointer.test(text.trim()) };
 }
 
 export function requestedUpload(docs: BookSource[], question: string, quote?: string, chapter?: Chapter) {
@@ -481,8 +507,16 @@ export async function retrievePassages(options: Options): Promise<Hit[]> {
   if (glossary.length) lists.push(glossary);
   for (const route of alternatives) {
     const hits = await lexical(route.terms.join(' ').trim() || route.text, route.ids);
-    if (consistent(original, route, hits))
-      lists.push(hybridHits(hits, route.passages, route.text).slice(0, candidates));
+    if (!consistent(original, route, hits)) continue;
+    const ranked = hybridHits(hits, route.passages, route.text).slice(0, candidates);
+    lists.push(ranked);
+    // On a single paper, the two semantic lists can tie even when a
+    // translated phrase occurs in just one problem. Count that evidence
+    // once, without crediting a match in the shared filename or metadata.
+    if (!raw.length && docs.length === 1 && isPaper(docs[0]!)) {
+      const exact = ranked.filter(hit => sourcePhrase(hit, route.terms));
+      if (exact.length) lists.push(exact);
+    }
   }
   if (!raw.length && lists.length === 1) {
     const expansion = expandBilingualQuery(q).slice(q.length).trim();
@@ -491,4 +525,39 @@ export async function retrievePassages(options: Options): Promise<Hit[]> {
       lists.push(await lexical(options.chapterTitle, ids));
   }
   return fusePassages(lists);
+}
+
+// A short translated concept can have several valid names in the original
+// language. Re-read the course's own terms before asking for a translation.
+export async function lectureAnchors(docs: BookSource[], guide: ReviewGuide, concept: string, index: ReviewIndex) {
+  const key = normalized(concept);
+  const matches = new Set(relevantMethods(guide, concept));
+  if (/^\p{Script=Han}{2}$/u.test(key)) {
+    for (const m of guide.methods) if (normalized(m.name).includes(key)) matches.add(m);
+  }
+  const hits = new Map<string, Hit>();
+  const ids = docs.map(d => d.id);
+  function add(hit?: Hit) {
+    if (!hit || !hit.text.split('\n').some(hasBodyLine) ||
+        guide.excluded.some(term => normalized(hit.text).includes(normalized(term)))) return;
+    hits.set(chunkKey(hit), hit);
+  }
+  for (const m of [...matches].slice(0, 4)) {
+    const allowed = ids.filter(id => !m.sourceIds.length || m.sourceIds.includes(id));
+    if (!allowed.length) continue;
+    const phrases = m.queries.filter(t => /\p{L}{4}|\p{Script=Han}{2}/u.test(t) &&
+      !/^(?:case|question|problem|exercise|example|chapter|section|lecture)\s*\d+[.:]?$/i.test(t));
+    for (const q of [...(m.pages ?? []), ...(m.questions ?? [])]) {
+      const doc = docs.find(d => d.id === q.sourceId && allowed.includes(d.id));
+      if (!doc) continue;
+      const hit = index.locate(q, doc);
+      if (hit && (!('lineStart' in q) || sourcePhrase(hit, phrases))) add(hit);
+    }
+    if (phrases.length) {
+      const found = await index.search(phrases.slice(0, 8).join(' '), allowed);
+      for (const hit of found) if (sourcePhrase(hit, phrases)) add(hit);
+    }
+    if (hits.size >= 4) break;
+  }
+  return [...hits.values()];
 }

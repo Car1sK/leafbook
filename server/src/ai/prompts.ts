@@ -14,8 +14,9 @@ import { focusDirectiveInstructions } from './instructions.js';
 import { reviewGuidance, reviewSteps, workedReading } from './review-teaching.js';
 import { reviewLesson, type ReviewLesson } from './review-lesson.js';
 import { paperOutlineRule, paperOutlineRuleEn, paperRequest, requestsQuestionsOnly } from './review-paper.js';
-import { reviewInventory, type ReviewInventory } from './review-materials.js';
-import { buildReviewOutlinePrompt, compileReviewPlan, reviewOutlineRule, reviewOutlineRuleEn } from './review-plan.js';
+import type { ReviewInventory } from './review-materials.js';
+import { buildReviewOutlinePrompt, compileReviewPlan } from './review-plan.js';
+import { reviewPromptUpdate } from './review-prompt-update.js';
 import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
 import { MAX_SOURCE_REFS } from '../source-limits.js';
 import { parseReferenceAnchors } from './reference-anchors.js';
@@ -342,6 +343,13 @@ export interface ParsedNextChapter {
   summary: string;
   keyConcepts: string[];
   sourceRefs?: string[];
+  methods?: unknown[];
+}
+
+// Keep the original proposals together for compileReviewPlan. An omitted field
+// on an update leaves the existing methods and their anchors untouched.
+function parsedMethods(value: unknown, book?: Pick<Book, 'learningMode'>): { methods?: unknown[] } {
+  return (!book || book.learningMode === 'review') && Array.isArray(value) ? { methods: value } : {};
 }
 
 function bookContext(book: Book, chapter?: Chapter) {
@@ -365,14 +373,21 @@ function bookContext(book: Book, chapter?: Chapter) {
 export function buildNextChapterPrompt(
   book: Book,
   direction: string,
+  inventory?: ReviewInventory,
 ): { instructions: string; messages: ChatMessage[] } {
-  const digest = book.learningMode === 'review' ? reviewInventory(book).digest :
+  const review = reviewPromptUpdate(book, direction, inventory);
+  const digest = review?.digest ??
     buildOutlineCorpusDigest(book.sources, { focusDirective: book.focusDirective, title: book.title, goal: book.goal, explanationLanguage: book.explanationLanguage, totalBudgetChars: outlineBudget(book.sources?.length, 14_000) });
   const en = languageOf(book) === 'en';
-  const task = en ? [
+  const task = review ? [
+    ...review.rules,
+    studyText(book,
+      '按读者这次的方向在书末只追加一章，承接旧章，避免重复已覆盖的题目与任务。输出一个严格的 JSON 对象，替换示例值。',
+      'Append exactly one chapter for the current request. Build on the existing chapters and avoid repeating covered questions or tasks. Return a single strict JSON object. Replace the example values.'),
+    JSON.stringify(review.example),
+  ] : en ? [
     'Plan exactly one new chapter at the end of the book. Build on existing chapters without repeating them. Distill the new direction into a short, precise textbook title without numbering. Use one or two sentences to specify the core question, scope, focus and any requested exam task. Include 3–5 key concepts.',
     digest ? 'Include only attached source IDs actually used, e.g. ["S1","S3"]. Omit sourceRefs if none apply.' : 'Omit sourceRefs because no sources are attached.',
-    ...(digest && book.learningMode === 'review' ? ['Prioritize relevant lecture notes, papers and sample exams. Include the source IDs for the selected exam questions.'] : []),
     'Return only strict JSON in this shape. {"title":"Chapter title","summary":"Scope and focus","keyConcepts":["First concept","Second concept","Third concept"]}',
   ] : [
     '你是一位善于编写高质量专题教材与学习路径的课程设计者。',
@@ -388,26 +403,21 @@ export function buildNextChapterPrompt(
     '- 标题由你根据读者的方向提炼成教材级章节名，清晰准确，不直接照抄口语原话，也不要重复已有章节标题。',
     '- summary 必须准确承载读者提出的具体方向、重点或题型诉求，作为后续开讲本章的直接依据。',
     '- 给出 3 到 5 个核心概念词（专有名词可附英文）。',
-    ...(digest
-      ? [
-          '- sourceRefs 仅填写本章实际取材的已挂载资料编号（如 ["S1", "S3"]），没有对应资料则省略；严禁杜撰不存在的编号。',
-          ...(book.learningMode === 'review'
-            ? ['- 当前为复习档：优先紧扣已上传课件、论文或样卷中与读者方向对应的内容；若涉及例题或考题，把相关样卷/课件编号一并写入 sourceRefs。']
-            : []),
-        ]
-      : ['- 当前书本未挂载外部资料，省略 sourceRefs。']),
+    digest
+      ? '- sourceRefs 仅填写本章实际取材的已挂载资料编号（如 ["S1", "S3"]），没有对应资料则省略；严禁杜撰不存在的编号。'
+      : '- 当前书本未挂载外部资料，省略 sourceRefs。',
     '- 只输出纯 JSON 对象。',
   ];
   const instructions = [
     studyLanguageInstructions(book),
     ...focusDirectiveInstructions(book),
     ...(digest ? [sourceTaskRule(book)] : []),
-    ...(requestsQuestionsOnly(book, undefined, direction) ? [en ? paperOutlineRuleEn : paperOutlineRule] : []),
     ...task,
   ].join('\n');
 
   const existingChapters = book.chapters.map(
-    (ch) => `${ch.index}. ${ch.title}${ch.archived ? studyText(book, '（已折叠）', ' (archived)') : ''} — ${ch.summary}`,
+    (ch) => `${ch.index}. ${ch.title}${ch.archived ? studyText(book, '（已折叠）', ' (archived)') : ''} — ${ch.summary}` +
+      (review?.bindings(ch) ?? ''),
   );
   const userLines = [
     ...bookContext(book),
@@ -427,7 +437,7 @@ export function buildNextChapterPrompt(
   };
 }
 
-export function parseNextChapterResponse(raw: string, study?: StudyLanguages): ParsedNextChapter {
+export function parseNextChapterResponse(raw: string, study?: StudyLanguages & Pick<Book, 'learningMode'>): ParsedNextChapter {
   const candidate = extractJsonCandidate(raw);
   let parsed: unknown;
   try {
@@ -453,7 +463,7 @@ export function parseNextChapterResponse(raw: string, study?: StudyLanguages): P
         .map((v) => v.trim().slice(0, 60))
         .slice(0, 6)
     : [];
-  return { title, summary, keyConcepts, ...parsedSourceRefs(record.sourceRefs) };
+  return { title, summary, keyConcepts, ...parsedSourceRefs(record.sourceRefs), ...parsedMethods(record.methods, study) };
 }
 
 /**
@@ -548,8 +558,8 @@ export function parseDiagnosticQuestionsResponse(raw: string, study?: StudyLangu
 export interface AdaptiveOutlineOps {
   summary: string;
   overview?: string;
-  updates: Array<{ id: string; title?: string; summary?: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
-  inserts: Array<{ afterChapterId?: string | null; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[] }>;
+  updates: Array<{ id: string; title?: string; summary?: string; keyConcepts?: string[]; sourceRefs?: string[]; methods?: unknown[] }>;
+  inserts: Array<{ afterChapterId?: string | null; title: string; summary: string; keyConcepts?: string[]; sourceRefs?: string[]; methods?: unknown[] }>;
   archiveIds: string[];
   unarchiveIds: string[];
   orderIds?: string[];
@@ -563,27 +573,41 @@ export function buildAdaptOutlinePrompt(params: {
   book: Book;
   diagnosticAnswers?: Array<{ question: string; topicTag: string; selectedText: string }>;
   userNote?: string;
-}): {
+}, inventory?: ReviewInventory): {
   instructions: string;
   messages: ChatMessage[];
 } {
   const { book } = params;
+  const review = reviewPromptUpdate(book, params.userNote, inventory);
   const en = languageOf(book) === 'en';
+  const update = review?.example ?? (en
+    ? { title: 'Revised title', summary: 'New scope', keyConcepts: ['Concept'] }
+    : { title: '可选新标题', summary: '可选新简介', keyConcepts: ['概念1', '概念2'] });
+  const insert = review?.example ?? (en
+    ? { title: 'New title', summary: 'Scope', keyConcepts: ['Concept'] }
+    : { title: '新章节标题', summary: '简介', keyConcepts: ['概念1'] });
+  const updates = [{ id: en ? 'existing ID' : '原章节id', ...update }];
+  const inserts = [{ afterChapterId: en ? 'existing ID' : '插在哪个章节id后面，填 null 表示插在最前面', ...insert }];
   const task = en ? [
     'Adapt only the chapters affected by diagnostic answers or reader feedback. Keep existing IDs and preserve every chapter. Never archive a chapter with notes or change its core purpose. Prefer editing unwritten chapters. Archive only unstarted basics the reader has mastered.',
-    'Use only listed IDs. In updates and inserts, optional sourceRefs may list only the sources used, e.g. ["S1","S3"]. Updates add references while keeping the existing ones. Use null for afterChapterId to insert at the beginning.',
+    review ? 'Use only listed IDs. At chapter level, updates add sourceRefs while keeping the existing ones. Use null for afterChapterId to insert at the beginning.'
+      : 'Use only listed IDs. In updates and inserts, optional sourceRefs may list only the sources used, e.g. ["S1","S3"]. Updates add references while keeping the existing ones. Use null for afterChapterId to insert at the beginning.',
     'Return only strict JSON. Summarize the changes in one or two sentences. Omit overview unless the overall path changed. Omit orderIds unless reordering all existing chapters. Include only changed fields in updates. Use empty arrays when no operations apply.',
-    '{"summary":"What changed and why","overview":"Revised overview","updates":[{"id":"existing ID","title":"Revised title","summary":"New scope","keyConcepts":["Concept"]}],"inserts":[{"afterChapterId":"existing ID","title":"New title","summary":"Scope","keyConcepts":["Concept"]}],"archiveIds":[],"unarchiveIds":[],"orderIds":["existing ID"]}',
+    JSON.stringify({
+      summary: 'What changed and why', overview: 'Revised overview', updates, inserts,
+      archiveIds: [], unarchiveIds: [], orderIds: ['existing ID'],
+    }),
   ] : [
     '你是一位严谨的课程规划师。请根据读者的摸底作答或调整要求，为现有书本目录给出**非破坏性、保留原章节 ID** 的增量调整方案。',
-    'updates 与 inserts 可附 sourceRefs，如 ["S1", "S3"]，只指向实际取材的资料。更新已有章时只需给出新增的资料编号，保留原资料。定向变更优先调整未生成章节。',
+    review ? '更新已有章时，章级 sourceRefs 只需给出新增的资料编号，保留原资料。定向变更优先调整未生成章节。'
+      : 'updates 与 inserts 可附 sourceRefs，如 ["S1", "S3"]，只指向实际取材的资料。更新已有章时只需给出新增的资料编号，保留原资料。定向变更优先调整未生成章节。',
     '铁律：严禁删除任何章节（尤其是已生成正文的章节）；如果某基础章节读者已经非常熟练，只能将其放入 `archiveIds` 折叠归档，而不是删除。',
     '只输出严格合法的 JSON 对象：',
     '{',
     '  "summary": "1-2 句说明本次根据摸底/反馈做了哪些个性化调整",',
     '  "overview": "可选，若全书主线微调则给出新概览，否则省略",',
-    '  "updates": [{"id": "原章节id", "title": "可选新标题", "summary": "可选新简介", "keyConcepts": ["概念1", "概念2"]}],',
-    '  "inserts": [{"afterChapterId": "插在哪个章节id后面，填 null 表示插在最前面", "title": "新章节标题", "summary": "简介", "keyConcepts": ["概念1"]}],',
+    '  "updates": ' + JSON.stringify(updates) + ',',
+    '  "inserts": ' + JSON.stringify(inserts) + ',',
     '  "archiveIds": ["读者已完全掌握、可折叠跳过的未学习基础章 id"],',
     '  "unarchiveIds": ["需要重新展开的章节 id"],',
     '  "orderIds": ["可选：全部现有章节按新顺序排列的 id 列表"]',
@@ -594,20 +618,24 @@ export function buildAdaptOutlinePrompt(params: {
     studyLanguageInstructions(book),
     ...focusDirectiveInstructions(book),
     ...(book.sources?.length ? [sourceTaskRule(book)] : []),
-    ...(book.learningMode === 'review' ? [paperRequest(book, undefined, params.userNote)
-      ? studyText(book, paperOutlineRule, paperOutlineRuleEn)
-      : studyText(book, reviewOutlineRule, reviewOutlineRuleEn)] : []),
+    ...(review ? [
+      ...review.rules,
+      studyText(book,
+        '每个 inserts 项和改变考法或取材的 updates 项各自给出完整 methods，列全每项的 sourceRefs，保留仍有效的原题、对照题、讲义定位和检索词。只改措辞时省略 methods，不能用空数组清除旧绑定。',
+        'Give complete methods with full per-method sourceRefs on each insert and each update that changes tasks or evidence. Retain valid original questions, contrasts, lecture locations and queries. For wording changes alone omit methods. Never clear existing anchors with an empty list.'),
+    ] : []),
     ...task,
   ].join('\n');
 
   const assigned = new Set(params.book.chapters.flatMap(ch => ch.sourceRefs ?? []));
-  const unassigned = (params.book.sources ?? []).flatMap((s, i) =>
+  const unassigned = review?.unassigned ?? (params.book.sources ?? []).flatMap((s, i) =>
     (!s.provenance || s.provenance === 'user') && !assigned.has(s.id) ? ['S' + (i + 1)] : []);
   const chapterLines = params.book.chapters.map((ch) => {
     const nodeCount = Object.keys(ch.nodes).length;
+    const bindings = review?.bindings(ch) ?? '';
     if (en) {
       const status = nodeCount ? `${nodeCount} nodes, preserve and keep active` : 'unstarted';
-      return `- id="${ch.id}" | Chapter ${ch.index}: ${ch.title} [${status}${ch.archived ? ', archived' : ''}] — ${ch.summary}`;
+      return `- id="${ch.id}" | Chapter ${ch.index}: ${ch.title} [${status}${ch.archived ? ', archived' : ''}] — ${ch.summary}${bindings}`;
     }
     const flags = [
       nodeCount > 0 ? `已生成 ${nodeCount} 个节点（禁止归档删除）` : '尚未生成',
@@ -615,7 +643,7 @@ export function buildAdaptOutlinePrompt(params: {
     ]
       .filter(Boolean)
       .join('，');
-    return `- id="${ch.id}" | 第${ch.index}章《${ch.title}》[${flags}] — ${ch.summary}`;
+    return `- id="${ch.id}" | 第${ch.index}章《${ch.title}》[${flags}] — ${ch.summary}${bindings}`;
   });
 
   const userLines = [
@@ -623,9 +651,7 @@ export function buildAdaptOutlinePrompt(params: {
     '',
     en ? 'Current chapters. Use these IDs exactly.' : '当前章节列表（请严格引用下列 id）：',
     ...chapterLines,
-    params.book.learningMode === 'review' ? reviewInventory({
-      ...params.book, focusDirective:[params.userNote, book.focusDirective].filter(Boolean).join('\n'),
-    }).digest :
+    review?.digest ??
       buildOutlineCorpusDigest(params.book.sources, { focusDirective: params.book.focusDirective, title: params.book.title, goal: params.book.goal, explanationLanguage: params.book.explanationLanguage, totalBudgetChars: outlineBudget(params.book.sources?.length) }),
     ...(unassigned.length ? [(en ? 'Unassigned reader sources: ' : '尚未分配到章节的用户资料编号：') + unassigned.join(en ? ', ' : '，')] : []),
   ];
@@ -672,7 +698,10 @@ export function parseAdaptOutlineResponse(raw: string, book: Book): AdaptiveOutl
       const keyConcepts = Array.isArray(rec.keyConcepts)
         ? rec.keyConcepts.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()).slice(0, 6)
         : undefined;
-      updates.push({ id, ...parsedSourceRefs(rec.sourceRefs), ...(title ? { title } : {}), ...(summary ? { summary } : {}), ...(keyConcepts ? { keyConcepts } : {}) });
+      updates.push({
+        id, ...parsedSourceRefs(rec.sourceRefs), ...parsedMethods(rec.methods, book),
+        ...(title ? { title } : {}), ...(summary ? { summary } : {}), ...(keyConcepts ? { keyConcepts } : {}),
+      });
     }
   }
 
@@ -695,6 +724,7 @@ export function parseAdaptOutlineResponse(raw: string, book: Book): AdaptiveOutl
         : undefined;
       inserts.push({
         ...parsedSourceRefs(rec.sourceRefs),
+        ...parsedMethods(rec.methods, book),
         ...(afterChapterId !== undefined ? { afterChapterId } : {}),
         title,
         summary,

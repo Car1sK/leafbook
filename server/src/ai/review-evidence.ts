@@ -15,7 +15,8 @@ import {
 import { caseSpan } from './review-spans.js';
 import { figureContext } from './figure-context.js';
 import { linkedExercise } from './exercise-context.js';
-import { exerciseHeading, exerciseWord, ordinalDigits } from './exercise-markers.js';
+import { answerBook, exerciseHeading, exerciseWord, markingGuide, ordinalDigits } from './exercise-markers.js';
+import { localSpans, matchesQuestion, originalNumbers, reviewFocus } from './review-focus.js';
 
 export type ReviewIndex = {
   supplement?: (tasks: {index:number; name:string; ids:string[]}[]) =>
@@ -128,12 +129,13 @@ export async function selectReviewEvidence(
   const allowed = new Set(refs?.length || guide.restricted ? refs : sources.map(s => s.id));
   const methods = guide.methods.map(m => ({
     terms: termsFor(m),
-    requested: new Set([...m.queries,...(m.questions??[]).map(q=>q.label)].flatMap(askedProblems)),
+    requested: new Set([...m.queries.flatMap(askedProblems), ...(m.questions ?? []).flatMap(q => printedProblemNumbers(q.label))]),
     ids: new Set(m.sourceIds),
     questions: m.questions ?? [],
     pages: m.pages ?? [],
   }));
   const pool = new Map<string, Hit>();
+  const appendix = new Map<string, number>();
   const unreadable: Hit[] = [];
   const validHit = (hit: Hit, caption = false) => {
     if (positions.has(hit.sourceId) && hit.text.trim()) {
@@ -169,6 +171,13 @@ export async function selectReviewEvidence(
     }
   };
   const add = (hit: Hit) => {
+    // Capture a combined volume's answer boundary before cutting out the
+    // numbered span, since the appendix heading itself may be cut away.
+    const marker = answerBook.exec(hit.text);
+    if (marker && hit.lineStart) {
+      const line = hit.lineStart + hit.text.slice(0, marker.index).split('\n').length - 1;
+      appendix.set(hit.sourceId, Math.min(line, appendix.get(hit.sourceId) ?? Infinity));
+    }
     const valid = validHit(hit);
     if (valid) pool.set(valid.sourceId + '#' + valid.chunkIndex, valid);
   };
@@ -235,19 +244,6 @@ export async function selectReviewEvidence(
     });
     return rank;
   });
-  // Explicit numbers survive single-digit token filtering and the top-k
-  // cutoff. Keep continuations attached to their own heading, even across pages.
-  const continuations=new Map<string,Hit[]>();
-  if(index.problems) for (const doc of bound) {
-    const wanted=new Set(methods.flatMap(m=>m.ids.size && !m.ids.has(doc.id)?[]:[...m.requested]));
-    if (!wanted.size)continue;
-    for (const [first,...rest] of index.problems(doc,wanted)){
-      if(!first)continue;
-      const key=first.sourceId+'#'+first.chunkIndex;
-      if (!pool.has(key) || printedProblemNumbers(pool.get(key)!.text).length<=1)add(first);
-      if(rest.length)continuations.set(key,rest);
-    }
-  }
   // A translation can locate a passage, but is never inserted into the
   // guide or shown in place of that passage. Recheck the returned words
   // against this method's own permitted sources after all exclusions.
@@ -273,34 +269,56 @@ export async function selectReviewEvidence(
       verified.set(key,confirmed);
     }
   }
-  const hits = [...pool.values()];
+  // Replace a whole search hit with every requested span that starts in it.
+  // Two questions on the same page can have different continuations.
+  const continuations = new Map<Hit, Hit[]>();
+  const questionSources = new Set(methods.flatMap(m => m.questions.map(q => q.sourceId)));
+  for (const doc of bound) {
+    const wanted = new Set(methods.flatMap(m => m.ids.size && !m.ids.has(doc.id) ? [] : [...m.requested]));
+    if (!wanted.size) continue;
+    const indexed = index.problems?.(doc, wanted);
+    if (indexed && !indexed.length && !questionSources.has(doc.id)) continue;
+    const spans = indexed?.length ? indexed : localSpans(doc, wanted, pool.values());
+    for (const [first, ...rest] of spans) {
+      if (!first) continue;
+      pool.delete(first.sourceId + '#' + first.chunkIndex);
+      const hit = validHit(first);
+      if (hit) continuations.set(hit, rest);
+    }
+  }
+  const hits = [...pool.values(), ...continuations.keys()];
+  // A clipped heading may have another problem before or after it in the
+  // original chunk. Do not jump over that boundary when expanding a seed.
+  function neighbor(hit: Hit, offset: number) {
+    if (continuations.has(hit)) {
+      const full = index.neighbor(hit, 0);
+      if (offset > 0 && hit.lineEnd && full?.lineEnd && hit.lineEnd < full.lineEnd) return;
+      if (offset < 0 && hit.lineStart && full?.lineStart && hit.lineStart > full.lineStart) return;
+    }
+    return index.neighbor(hit, offset);
+  }
   const cases = caseQuestions(hits);
   for (const id of new Set(hits.map(hit => hit.sourceId))) {
-    solutions.set(id, isSolutionBook(index.opening(id), docById.get(id)?.title));
+    const title = docById.get(id)?.title;
+    solutions.set(id, isSolutionBook(index.opening(id), title) || markingGuide.test(title ?? ''));
   }
   const all = hits
     .map(hit => {
       const text = normalized(hit.text);
       const role = materialRole(hit.sourceTitle);
-      const solution = solutions.get(hit.sourceId);
+      const solution = solutions.get(hit.sourceId) || (hit.lineStart ?? 0) >= (appendix.get(hit.sourceId) ?? Infinity);
       const activity = activeLearning(hit.text);
       const answeredCase = caseAnswer.test(hit.text);
       const key = solution || keyText.test(hit.sourceTitle + ' ' + text) || answerMarker.test(hit.text) || answeredCase || activity?.answer;
-      const anchored = methods.map(m =>
-        m.questions.filter(
-          q =>
-            q.sourceId === hit.sourceId &&
-            (q.pageNum === undefined || q.pageNum === hit.pageNum) &&
-            (q.pageNum !== undefined || q.lineStart === undefined ||
-              ((hit.lineStart ?? 1) <= q.lineStart && (hit.lineEnd ?? Infinity) >= q.lineStart)) &&
-            containsQuestion(text, q.label),
-        ),
-      );
+      const anchored = methods.map(m => m.questions.filter(q => matchesQuestion(hit, q)));
+      const printed = printedProblemNumbers(hit.text);
       const example = !solution && !answeredCase && (activity ? activity.question : anchored.some(a => a.length) ||
-        printedProblemNumbers(hit.text).length > 0 || sampleText.test(hit.text) || cases.has(hit) || (!key && role === '题目'));
+        printed.length > 0 || sampleText.test(hit.text) || cases.has(hit) || (!key && role === '题目'));
       const support = key || !example;
       const needsBody = headerOnly.test(hit.text.trim());
-      const tail = example && (needsBody || /[：:（(=+，,]$/.test(hit.text.trim())) ? index.neighbor(hit, 1) : undefined;
+      const span = continuations.get(hit);
+      const tail = example && (needsBody || /[：:（(=+，,]$/.test(hit.text.trim()))
+        ? (span ? span[0] : index.neighbor(hit, 1)) : undefined;
       const next = tail && !questionHeading.test(tail.text.trim()) && !activeLearning(tail.text) ? validHit(tail) : undefined;
       const roles = support
         ? evidenceRoles.flatMap((regex, i) => (regex.test(text + ' ' + hit.sourceTitle) ? [i] : []))
@@ -310,17 +328,17 @@ export async function selectReviewEvidence(
       );
       const located = methods.map(m => m.pages.filter(p => p.sourceId === hit.sourceId &&
         p.pageNum === hit.pageNum && containsQuestion(hit.text, p.label)));
-      const printed = printedProblemNumbers(hit.text);
       const strength = methods.map((m, i) => {
-        if (printed.length && m.requested.size && !printed.some(n=>m.requested.has(n))) return 0;
+        if (questionsOnly && solution) return 0;
+        if (guide.restricted && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
         if (needsBody && !next) return 0;
         if (anchored[i]!.length) return 25;
-        if (guide.restricted && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
-        if (solution && m.questions.some(q => q.sourceId === hit.sourceId)) return 0;
-        if (solution && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
+        if (printed.length && m.requested.size && !printed.some(n=>m.requested.has(n))) return 0;
+        if ((solution || printed.length) && m.questions.some(q => q.sourceId === hit.sourceId)) return 0;
+        if (solution && printed.length && m.ids.size && !m.ids.has(hit.sourceId)) return 0;
         if (activity && m.questions.some(q => q.sourceId === hit.sourceId) &&
           !m.questions.some(q => q.sourceId === hit.sourceId && activeLearning(q.label)?.number === activity.number)) return 0;
-        if (example && !key && m.questions.some(q => solutions.get(q.sourceId) === false && q.pageNum)) return 0;
+        if (example && m.questions.some(q => solutions.get(q.sourceId) === false && (printed.length || (!key && q.pageNum)))) return 0;
         if (questionHeading.test(hit.text.trim()) && !key && m.questions.some(q => q.sourceId === hit.sourceId))
           return 0;
         if (located[i]!.length && !outside && allowed.has(hit.sourceId) && !scope.has(hit.sourceId)) return 18;
@@ -397,6 +415,8 @@ export async function selectReviewEvidence(
   const filled = methods.map(() => new Set<number>());
   const objectives = methods.map(() => new Set<string>());
   const selected: Array<Hit & { sourceIndex: number }> = [];
+  const originals = new Map<Hit, number[]>();
+  const covered = new Set<ReviewQuestion>();
   const included = new Set<string>();
   const picked: typeof all = [];
   const excluded = guide.excluded.map(normalized);
@@ -410,12 +430,20 @@ export async function selectReviewEvidence(
   let remainingBudget = missing && all.length ? Math.floor(budget*0.8) : budget;
   const cost = (h: Hit) =>
     h.text.length + h.sourceTitle.length + (h.authorityLabel?.length ?? 0) + (h.heading?.length ?? 0) + 68;
-  function take(h: Hit) {
+  function take(h: Hit, numbers?: number[]) {
     if (included.has(fingerprint(h.text)) || cost(h) > remainingBudget) return;
-    selected.push({ ...h, sourceIndex: positions.get(h.sourceId)! });
+    const excerpt = { ...h, sourceIndex: positions.get(h.sourceId)! };
+    const answer = questionsOnly && answerMarker.exec(h.text);
+    if (answer && answer.index > 0 && numbers?.length === 1) {
+      excerpt.text = h.text.slice(0, answer.index).trimEnd();
+      excerpt.heading = undefined;
+      if (h.lineStart) excerpt.lineEnd = h.lineStart + excerpt.text.split('\n').length - 1;
+    }
+    selected.push(excerpt);
+    if (numbers?.length) originals.set(excerpt, numbers);
     included.add(fingerprint(h.text));
-    remainingBudget -= cost(h);
-    return formatCitationTag(positions.get(h.sourceId)!, h);
+    remainingBudget -= cost(excerpt);
+    return formatCitationTag(excerpt.sourceIndex, excerpt);
   }
 
   // Greedy weighted coverage: first cover unseen methods, then the missing question or solution
@@ -432,15 +460,10 @@ export async function selectReviewEvidence(
         const ev = evidence[i]!;
         if (!w) continue;
         const newTask = !ev.support.length && !ev.examples.length;
-        const neededContrast = !ev.contrasts.length && c.anchored[i]!.some(q => q.contrast);
-        const neededPrimary = c.example && !ev.primary && c.anchored[i]!.some(q => !q.contrast);
-        const neededAnswer = c.solution && !ev.answers.length && c.anchored[i]!.length > 0;
         const fills =
           (c.example && !ev.examples.length ? 1 : 0) +
           (c.support && !ev.support.length ? 1 : 0) +
-          Number(neededContrast) +
-          Number(neededPrimary) +
-          Number(neededAnswer);
+          Number(c.anchored[i]!.some(q => !covered.has(q)));
         if (!supplement && !newTask && !fills) continue;
         const newRoles = c.roles.filter(role => !filled[i]!.has(role)).length;
         const newObjectives = c.objectives[i]!.filter(t => !objectives[i]!.has(t)).length;
@@ -463,27 +486,33 @@ export async function selectReviewEvidence(
       continue;
     }
     if (!best) break;
-    const tag = take(best.hit);
+    const numbers = best.example ? originalNumbers(best.hit) : undefined;
+    const tag = take(best.hit, numbers);
     if (!tag) break;
     picked.push(best);
     const tags = [tag];
     if (best.next) {
-      const nextTag = take(best.next);
+      const nextTag = take(best.next, numbers);
       if (nextTag && nextTag !== tag) tags.push(nextTag);
     }
-    for(const extra of continuations.get(best.hit.sourceId+'#'+best.hit.chunkIndex)??[]){
-      const part=validHit(extra);
-      if(!part || guide.excluded.some(t=>normalized(part.text).includes(normalized(t))))break;
-      const extraTag=take(part);
-      if(extraTag && !tags.includes(extraTag))tags.push(extraTag);
+    for (const extra of continuations.get(best.hit) ?? []) {
+      const part = validHit(extra);
+      if (!part || excluded.some(t => normalized(part.text).includes(t))) break;
+      const extraTag = take(part, numbers);
+      if (extraTag && !tags.includes(extraTag)) tags.push(extraTag);
     }
+    const append = (list: string[]) => list.push(...tags.filter(t => !list.includes(t)));
     for (const [i, w] of best.strength.entries()) {
       if (!w) continue;
-      if (best.example) evidence[i]!.examples.push(...tags);
-      if (best.solution && best.anchored[i]!.length) evidence[i]!.answers.push(...tags);
+      for (const q of best.anchored[i]!) covered.add(q);
+      if (best.example) append(evidence[i]!.examples);
+      if (questionsOnly && best.example && best.anchored[i]!.length) append(evidence[i]!.linkedQuestions);
+      if (best.solution && (best.anchored[i]!.length ||
+          (methods[i]!.ids.has(best.hit.sourceId) && printedProblemNumbers(best.hit.text).some(n=>methods[i]!.requested.has(n)))))
+        append(evidence[i]!.answers);
       if (best.example && best.anchored[i]!.some(q => q.contrast)) evidence[i]!.contrasts.push(tag);
       if (best.example && best.anchored[i]!.some(q => !q.contrast)) evidence[i]!.primary = true;
-      if (best.support) evidence[i]!.support.push(...tags);
+      if (best.support) append(evidence[i]!.support);
       for (const role of best.roles) filled[i]!.add(role);
       for (const goal of best.objectives[i]!) objectives[i]!.add(goal);
     }
@@ -495,7 +524,7 @@ export async function selectReviewEvidence(
   function includeExercise(c: (typeof all)[number]) {
     const { hit } = c;
     if (!hit.pageNum || scope.has(hit.sourceId) || !allowed.has(hit.sourceId)) return;
-    const parts = linkedExercise(hit, index.neighbor, excluded);
+    const parts = linkedExercise(hit, neighbor, excluded);
     // Some "Solutions" PDFs actually print the question before the worked
     // answer. Require both a real task and a separate answer marker.
     const combined = c.solution && !questionsOnly && parts.some(p => p.answer || answerMarker.test(p.hit.text)) &&
@@ -504,19 +533,27 @@ export async function selectReviewEvidence(
     if (!combined && parts.every(p => !p.answer && p.hit.pageNum === hit.pageNum)) return;
     const tasks = methods.flatMap((m, i) => {
       if (m.ids.size && !m.ids.has(hit.sourceId)) return [];
-      const anchored = m.questions.some(q => q.sourceId === hit.sourceId && q.pageNum &&
-        parts.some(p => p.hit.pageNum === q.pageNum && containsQuestion(p.hit.text,q.label)));
+      const anchored = m.questions.some(q => parts.some(p => matchesQuestion(p.hit, q)));
       return anchored || (c.strength[i] && !m.questions.length) ? [i] : [];
     });
     if (!tasks.length) return;
     expanded.add(hit);
     const stems = new Set(parts.filter(p => !p.answer).map(p => p.hit.pageNum));
     for (const {hit: part, answer} of parts) {
-      if (questionsOnly && answer) continue;
+      const present = selected.find(s => s.sourceId === part.sourceId && s.chunkIndex === part.chunkIndex &&
+        s.lineStart === part.lineStart);
+      if (present && answer) originals.delete(present);
+      if (questionsOnly && answer) {
+        if (present) {
+          selected.splice(selected.indexOf(present), 1);
+          remainingBudget += cost(present);
+        }
+        continue;
+      }
       const usable = validHit(part);
       if (!usable) continue;
-      const present = selected.some(s => s.sourceId === part.sourceId && s.chunkIndex === part.chunkIndex);
-      const tag = present ? formatCitationTag(positions.get(part.sourceId)!,part) : take(usable);
+      const tag = present ? formatCitationTag(positions.get(part.sourceId)!,part)
+        : take(usable, !answer && !c.solution ? printedProblemNumbers(part.text) : undefined);
       if (!tag) continue;
       for (const i of tasks) {
         const ev = evidence[i]!;
@@ -531,7 +568,7 @@ export async function selectReviewEvidence(
   }
   // Only spend space on chart context after every method has had a turn.
   for (const c of picked) {
-    for (const extra of figureContext(c.hit, index.neighbor)) {
+    for (const extra of figureContext(c.hit, neighbor)) {
       if (excluded.some(term => normalized(extra.text).includes(term))) continue;
       // A title alone is insufficient as primary evidence. It can still
       // carry the units or column labels for an already selected figure.
@@ -574,12 +611,12 @@ export async function selectReviewEvidence(
   // its answer. Require overlap or an immediately adjacent bare answer. Keep
   // the source/page of each answer, even if the search terms occur only in the stem.
   for (const c of picked) {
-    if (!c.example || !c.hit.pageNum || expanded.has(c.hit) || answerMarker.test(c.hit.text)) continue;
+    if (questionsOnly || !c.example || !c.hit.pageNum || expanded.has(c.hit) || answerMarker.test(c.hit.text)) continue;
     const stem = fingerprint(c.hit.text);
     const activity = activeLearning(c.hit.text);
     let prev = c.next ?? c.hit;
     while (remainingBudget > 0) {
-      const hit = index.neighbor(prev, 1);
+      const hit = neighbor(prev, 1);
       if (!hit || hit.sourceId !== prev.sourceId || hit.chunkIndex <= prev.chunkIndex || !hit.pageNum) break;
       const answer = validHit(hit);
       const marker = answer && answerMarker.exec(answer.text);
@@ -637,11 +674,23 @@ export async function selectReviewEvidence(
       }
     }
   }
-  return { selected, evidence, titles, usedFts: jobs.size > 0 };
+  if (questionsOnly) {
+    const visible = new Set(selected.map(hit => formatCitationTag(hit.sourceIndex, hit)));
+    for (const ev of evidence) {
+      for (const field of ['examples', 'linkedQuestions', 'support', 'answers', 'contrasts'] as const)
+        ev[field] = ev[field].filter(tag => visible.has(tag));
+    }
+  }
+  return { selected, evidence, originals, titles, usedFts: jobs.size > 0 };
 }
 
 export async function groundReview(...args: Parameters<typeof selectReviewEvidence>): Promise<GroundedSourceContext> {
-  const { selected, evidence, usedFts } = await selectReviewEvidence(...args);
-  selected.sort((a,b) => a.sourceIndex - b.sourceIndex || a.chunkIndex - b.chunkIndex);
-  return { ...renderExcerpts(args[0], selected, args[3], usedFts), evidence };
+  const { selected, evidence, originals, usedFts } = await selectReviewEvidence(...args);
+  selected.sort((a, b) => a.sourceIndex - b.sourceIndex || a.chunkIndex - b.chunkIndex ||
+    (a.lineStart ?? 0) - (b.lineStart ?? 0));
+  return {
+    ...renderExcerpts(args[0], selected, args[3], usedFts),
+    evidence,
+    reviewFocus: reviewFocus(args[0], selected, originals),
+  };
 }

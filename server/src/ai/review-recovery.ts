@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_REVIEW_PAGES } from '../source-limits.js';
 import type { Book, BookSource, Chapter, ReviewGuide, ReviewMethod } from '../types.js';
 import { languageOf, studyText } from '../shared/language.js';
 import { studyLanguageInstructions } from './language.js';
@@ -12,9 +13,11 @@ import { hasReviewBody } from './review-evidence.js';
 import { parseCheckJson } from './check-json.js';
 import { isSolutionBook, normalized, reviewInventory } from './review-materials.js';
 import { compileReviewPlan, studyOutline } from './review-plan.js';
+import { mergePages } from './review-links.js';
 
 // The outline compiler already bounds query lengths and checks source numbers.
 const terms = z.array(z.string()).nullish();
+
 const proposal = z.object({
   methods: z.array(
     z.object({
@@ -203,7 +206,7 @@ export async function recoverReviewGuide(
   type Proposed = z.infer<typeof proposal>['methods'][number];
   const sourceFor = (ref: string) => sources[Number(/^S([1-9]\d*)$/i.exec(ref)?.[1]) - 1];
   const verifiedPages = (m: Proposed, ids: string[]) =>
-    (m.pages ?? []).slice(0, 12).flatMap(p => {
+    (m.pages ?? []).slice(0, MAX_REVIEW_PAGES).flatMap(p => {
       const source = sourceFor(p.source);
       if (
         !source ||
@@ -257,7 +260,7 @@ export async function recoverReviewGuide(
         ...old,
         sourceIds: ids,
         queries: [...new Set([...old.queries, ...queries])].slice(0, 2048),
-        ...(pages.length ? { pages: [...pages, ...(old.pages ?? [])].slice(0, 12) } : {}),
+        ...(pages.length ? { pages: mergePages(pages,old.pages) } : {}),
         ...(questions.length ? { questions: [...(old.questions ?? []), ...questions].slice(0, 10000) } : {}),
       };
     }

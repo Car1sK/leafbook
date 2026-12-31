@@ -1,5 +1,12 @@
 # 版本记录 · Changelog
 
+## 未发布 · Unreleased
+
+- 复习档生成、补充或修改提纲时，会把考法和对应的原题、续页解答、讲义原文关联起来。只改措辞时保留原有定位。
+- 可以按题意找试卷上的题，接着问某个小问、另一种解法或老师在讲义里的讲法。切换试卷时会重新核对同号题。
+
+Exam review links problems, continued solutions and lecture passages while creating or revising the outline. Find a problem by topic, then ask about a subpart or the lecturer’s explanation.
+
 ## 0.7.0 · 2026-12-31
 
 - 复习档可以按卷名、年份、页码和题号找原文。讲完一道题，直接问「第二问为什么不等于？」。从旧回答划词开分支或重试时，沿用那一轮的资料。指定的试卷缺题时会提示核对。

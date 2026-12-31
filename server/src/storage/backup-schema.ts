@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { studyLanguagesSchema, uiText } from '../languages.js';
 import { protectSharedCopy, publicLink } from './sharing-privacy.js';
 import { referenceAnchorSchema } from '../ai/reference-anchors.js';
-import { MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, MAX_SOURCE_REFS } from '../source-limits.js';
+import { MAX_REVIEW_PAGES, MAX_AUTO_SOURCES_PER_BOOK, MAX_SOURCES_PER_BOOK, MAX_SOURCE_REFS } from '../source-limits.js';
 import type { Book, Chapter } from '../types.js';
 
 export const MAX_BACKUP_BYTES = 256 * 1024 * 1024;
@@ -114,7 +114,7 @@ const chapter = z.object({
       conflicts: boundedList(text(200), 2048).optional(),
       restricted:z.boolean().optional(),
       methods: boundedList(z.object({
-        pages: z.array(z.object({ sourceId:id, label:text(120), pageNum:positive }).strict()).max(12).optional(),
+        pages: boundedList(z.object({ sourceId:id, label:text(120), pageNum:positive }).strict(),MAX_REVIEW_PAGES).optional(),
         questions: boundedList(z.object({
           sourceId:id, label:text(100), pageNum:positive.optional(), lineStart:positive.optional(), contrast:z.boolean().optional(),
         }).strict(),10000).optional(),

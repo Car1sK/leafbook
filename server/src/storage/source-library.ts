@@ -3,8 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { numberedSpans, type ChunkReader } from '../ai/numbered-recall.js';
 import {figurePages, searchText, searchSources} from './source-figures.js';
 import { spreadIndexes } from '../ai/source-chunks.js';
-import { planningText } from '../ai/review-boundary.js';
-import { containsQuestion } from '../ai/review-materials.js';
+import { containsQuestion, indexedReviewSource } from '../ai/review-materials.js';
 import type { ReviewIndex } from '../ai/review-evidence.js';
 import { sourceTitle } from '../ai/source-name.js';
 import { sourceLimitError } from '../ai/source-text.js';
@@ -151,8 +150,6 @@ export class SourceLibrary {
     return sources;
   }
 
-  // Short notices and problem sheets fit locally. For large books consult the existing index
-  // for buried scope declarations instead of loading every document body into the planner.
   forSearch(bookId:string,id:string) {
     return this.read(bookId,'full',id).map(s=>{
       const content=searchText(this.db,bookId,id,s.content!);
@@ -162,53 +159,14 @@ export class SourceLibrary {
 
   forReview(bookId: string, sources: BookSource[]) {
     sources = searchSources(this.db, bookId, sources);
-    const small = this.db.prepare('SELECT content FROM sources WHERE book_id=? AND id=?');
-    const extracts = new Map<string, string[]>();
-    const large = sources.filter(s => s.charCount > 24_000).map(s => s.id);
-    if (large.length) {
-      const matches = this.db
-        .prepare(
-          `WITH hits AS (
-        SELECT f.source_id,f.chunk_id,sc.chunk_index,
-          CASE WHEN sc.text LIKE '%考试范围%' OR sc.text LIKE '%复习范围%' OR sc.text LIKE '%考核范围%'
-            OR sc.text LIKE '%不考%' OR sc.text LIKE '%exam topic%' OR sc.text LIKE '%exam scope%'
-            OR sc.text LIKE '%excluded%' THEN 0 ELSE 1 END AS priority
-        FROM source_chunks_fts f JOIN source_chunks sc ON sc.id=f.chunk_id AND sc.book_id=f.book_id
-        WHERE f.book_id=? AND f.source_id IN (${large.map(() => '?').join(',')}) AND source_chunks_fts MATCH ?
-      ), ranked AS (
-        SELECT chunk_id,
-          row_number() OVER (PARTITION BY source_id ORDER BY priority,chunk_index) AS first_match,
-          row_number() OVER (PARTITION BY source_id ORDER BY priority,chunk_index DESC) AS last_match
-        FROM hits
-      )
-      SELECT sc.source_id,sc.text,sc.page_num FROM ranked JOIN source_chunks sc ON sc.id=ranked.chunk_id
-      WHERE (first_match<=4 OR last_match<=4) AND sc.book_id=? ORDER BY sc.chunk_index`,
-        )
-        .all(
-          bookId,
-          ...large,
-          'text : ("考纲" OR "考点" OR "复习" OR "排除" OR "不考" OR "考试" OR "考核" OR "必考" OR "exam" OR "final" OR "midterm" OR "excluded" OR "syllabus")',
-          bookId,
-        );
-      for (const hit of matches) {
-        const key = String(hit.source_id);
-        const collected = extracts.get(key) ?? [];
-        collected.push((hit.page_num ? '<!-- page:' + hit.page_num + ' -->\n' : '') + String(hit.text));
-        extracts.set(key, collected);
-      }
-    }
+    const reader = this.chunks(bookId);
+    const body = this.db.prepare('SELECT content FROM sources WHERE book_id=? AND id=?');
     return sources.map(source => {
-      if (source.charCount <= 24_000)
-        return { ...source, content: searchText(this.db,bookId,source.id,String(small.get(bookId, source.id)?.content ?? '')) };
-      // HTML exported as text often has CSS rather than course headings in its
-      // cached summary. Rebuild just the headings, never send the full file.
-      if (/<(?:!doctype\s+html|html\b|style\b)/i.test(source.meta?.skeletonSummary ?? '')) {
-        const plain = planningText(String(small.get(bookId,source.id)?.content ?? ''));
-        const headings = plain.split('\n').filter(line => /^#{1,3}\s/.test(line));
-        if (headings.length) source = {...source, meta:{...source.meta, skeletonSummary:headings.join('\n').slice(0,4500)}};
+      const original = () => String(body.get(bookId, source.id)?.content ?? '');
+      if (source.charCount <= 24_000) {
+        return { ...source, content: searchText(this.db, bookId, source.id, original()) };
       }
-      const extra = extracts.get(source.id);
-      return extra ? { ...source, reviewExcerpt: extra.join('\n') } : source;
+      return indexedReviewSource(source, reader.scan(source.id), original);
     });
   }
 
@@ -261,10 +219,11 @@ export class SourceLibrary {
       opening: id => String(opening.get(bookId, id)?.intro ?? ''),
       locate: (q, doc) => {
         if (!q.lineStart && !q.pageNum) return;
-        const chunks = q.lineStart && !q.pageNum
+        const chunks = q.lineStart
           ? atLine.iterate(bookId, doc.id, q.lineStart, q.lineStart)
           : onPage.iterate(bookId, doc.id, q.pageNum!);
         for (const row of chunks) {
+          if (q.pageNum && Number(row.page_num) !== q.pageNum) continue;
           if (containsQuestion(String(row.text), q.label))
             return {
               sourceId: doc.id,

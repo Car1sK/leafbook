@@ -1,18 +1,25 @@
-import { answerHeading, answerBook, answerFile, numberedLine } from './exercise-markers.js';
+import { answerHeading, answerBook, answerFile } from './exercise-markers.js';
 import { createHash } from 'node:crypto';
 import type { BookSource } from '../types.js';
 import { documentFormat } from '../shared/document-format.js';
 import { studyText, type StudyLanguages } from '../shared/language.js';
 import { hasBodyLine, passageText, withoutPagePlaceholders } from '../shared/page-text.js';
 import { buildOutlineCorpusDigest, outlineBudget } from './source-skeleton.js';
-import { buildChunksForSource } from './source-chunks.js';
+import { buildChunksForSource, type SourceChunkInput } from './source-chunks.js';
 import { examStages, planningText, reviewIntent, stageMatches } from './review-boundary.js';
+import { extractTextFromHtml } from './html-parser.js';
 import { withoutReferences } from './source-text.js';
+import { catalogBody, collectStems, htmlLocations, question, questionDigest, questionRequest, type Stem } from './review-catalog.js';
+
+// A local planning projection. Never accept a catalog from upload metadata
+// or serialize it as part of a document, book or model request.
+const reviewCatalog = Symbol('reviewCatalog');
 
 export type ReviewSource = Pick<BookSource, 'title'> &
   Partial<BookSource> & {
     /** Selected text from the indexed draft, never part of a published book. */
     reviewExcerpt?: string;
+    [reviewCatalog]?: { stems: Stem[]; opening: string };
   };
 
 export interface ReviewRequest extends StudyLanguages {
@@ -36,9 +43,6 @@ const noMarker =
   /不讲|略过|不(?:在考试范围|考(?!虑)(?:查|察|核)?|要求|包含|包括|列入)|排除(?:项)?|无需掌握|非考点|不是考点|\b(?:not\s+(?:be\s+)?(?:covered|included|examined|tested|on the exam|required)|out of scope|exclud(?:ed?|es|ing)|exclusions?|will not cover|does not include)\b/i;
 const logistics =
   /^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|联系方式|开卷|闭卷|exam (?:date|time|format)|duration|location|instructor|date|room|office hours)\b|^(?:考试时间|考试地点|考试形式|考试时长|考场|注意事项|总分|满分|分值)/i;
-const otherExercises =
-  /^(?:#+\s*)?(?:(?:example|case|q)\s*[\d一二三四五六七八九十]+(?:[.:-]|\b)|(?:第\s*)?[\d一二三四五六七八九十]+\s*题)/;
-const question = new RegExp(numberedLine.source + '|' + otherExercises.source, 'iu');
 
 // A question may ask how to calculate "test coverage". Only a scope
 // declaration at the start of a line introduces an administrative list.
@@ -357,74 +361,77 @@ export function containsQuestion(text: string, label: string) {
   return false;
 }
 
-function stems(text: string, n: number, full: boolean, slides: boolean) {
-  const lines = text.split(/\r?\n/);
-  const items: {
-    code: string;
-    label: string;
-    position: string;
-    excerpt: string;
-    pageNum?: number;
-    lineStart?: number;
-  }[] = [];
-  const cases = new Map<number, string>();
-  if (slides && full) {
-    for (const chunk of caseQuestions(buildChunksForSource(text))) {
-      if (!chunk.lineStart || (!chunk.pageNum && !activeLearning(chunk.text))) continue;
-      if (activeLearning(chunk.text) || !chunk.text.split('\n').some((line) => question.test(line.trim())))
-        cases.set(chunk.lineStart, chunk.text.split(answerMarker, 1)[0]!);
+function solutionSheet(title: string) {
+  return isSolutionBook('', title) || /答案(?:卷)?(?:\.\w+)?$/.test(title);
+}
+
+const hiddenMarkup = /<(?:script|style|template)\b|<\w+[^<>\n]*\s(?:aria-)?hidden(?:\s|=|>)/i;
+function visibleText(raw: string) {
+  return hiddenMarkup.test(raw) ? extractTextFromHtml(raw).content : planningText(raw);
+}
+
+function catalogForSource(source: ReviewSource, chunks: Iterable<SourceChunkInput>) {
+  const slides = documentFormat(source) === 'pptx' || classes.test(source.title);
+  const solutions = solutionSheet(source.title);
+  const lists = solutions || materialRole(source.title) === '题目' || !!source.meta?.scanPages?.length;
+  if (!slides) return collectStems(chunks, { lists, solutions });
+
+  const rows = Array.from(chunks);
+  const scenarios = new Map<number, { label: string; excerpt: string }>();
+  for (const chunk of caseQuestions(rows)) {
+    const activity = activeLearning(chunk.text);
+    if (!chunk.lineStart || (!chunk.pageNum && !activity)) continue;
+    if (!activity && chunk.text.split('\n').some(line => question.test(line.trim()))) continue;
+    const label = activity?.label ?? chunk.text.split('\n', 1)[0]!.replace(/^#+\s*/, '').trim().slice(0, 72);
+    const excerpt = chunk.text.split(answerMarker, 1)[0]!.replace(/\s+/g, ' ').trim().slice(0, 320);
+    scenarios.set(chunk.lineStart, { label, excerpt });
+  }
+  return collectStems(rows, { lists, solutions, scenarios });
+}
+
+// Question headings need a complete pass. Pick up the scope hits during
+// that same pass, without a second search or a full copy of the book.
+export function indexedReviewSource(source: BookSource, chunks: Iterable<SourceChunkInput>, original: () => string) {
+  const declarations: SourceChunkInput[] = [], mentions: SourceChunkInput[] = [];
+  let opening = '';
+  let html = false;
+  function* read(rows: Iterable<SourceChunkInput>) {
+    for (const row of rows) {
+      if (!html && (hiddenMarkup.test(row.text) ||
+          /<(?:!doctype\s+html|html\b|body\b|h[1-6]\b|p(?:\s|>))|<\/(?:div|span|li|p)>/i.test(row.text))) {
+        html = true;
+        return;
+      }
+      if (!opening) opening = row.text.slice(0, 240);
+      const hits = scopeMarker.test(row.text) || noMarker.test(row.text) ? declarations
+        : /考纲|考点|复习|考试|考核|\b(?:exam|final|midterm|syllabus)\b/i.test(row.text) ? mentions : undefined;
+      if (hits) {
+        hits.push(row);
+        if (hits.length > 8) hits.splice(4, 1);
+      }
+      yield row;
     }
   }
-  let page: number | undefined;
-  for (const [i, raw] of lines.entries()) {
-    const marker = raw.match(/<!--\s*page:(\d+)\s*-->/);
-    if (marker) {
-      page = Number(marker[1]);
-      continue;
-    }
-    const prefix = /^p\.(\d+)\s+/.exec(raw);
-    if (!full && prefix) page = Number(prefix[1]);
-    const line = raw
-      .replace(/^p\.\d+\s+/, '')
-      .replace(/^#+\s*/, '')
-      .trim();
-    const scenario = cases.get(i + 1);
-    const activity = slides && activeLearning(scenario ?? line);
-    if (activity && (!activity.question || (full && !scenario))) continue;
-    const label = activity
-      ? activity.label
-      : scenario
-        ? line.slice(0, 72).trim()
-        : question
-            .exec(line)?.[0]
-            ?.trim()
-            .replace(/[.:-]$/, '');
-    if (!label) continue;
-    const next = lines[i + 1]?.trim() ?? '';
-    if (slides && /^case\s*\d+/i.test(line)) {
-      const titleOnly = !hasBodyLine(raw) || /^case\s*\d+[.:：]?$/i.test(line);
-      if (titleOnly && (!next || next.startsWith('<!--') || answerMarker.test(next))) continue;
-      if (caseAnswer.test(line)) continue;
-    }
-    // A PDF heading can be followed by a stray formula fragment or wrap onto
-    // the next line. Stop before the next problem, answer or page boundary.
-    let extra = '';
-    for (let j=i+1; j<lines.length && j<=i+5 && line.length+extra.length<180; j++) {
-      const part = lines[j]!.trim();
-      if (!part || question.test(part) || part.startsWith('<!--') || answerMarker.test(part) || /^#+\s/.test(part)) break;
-      extra += ' ' + part;
-      if (slides || !full) break;
-    }
-    items.push({
-      code: 'S' + n + 'Q' + (items.length + 1),
-      label,
-      position: page ? 'p.' + page : '',
-      excerpt: scenario ? scenario.replace(/\s+/g, ' ').slice(0, 320) : (line + extra).slice(0, 180),
-      ...(page ? { pageNum: page } : {}),
-      ...(full ? { lineStart: i + 1 } : {}),
-    });
+  let stems = catalogForSource(source, read(chunks));
+  if (html) {
+    // Legacy HTML pasted as text can open a hidden subtree many chunks
+    // before it closes. Parse the document once, never isolated HTML slices.
+    const raw = withoutReferences(original());
+    const plain = visibleText(raw);
+    const headings = plain.split('\n').filter(line => /^#{1,3}\s/.test(line));
+    source = { ...source, meta: { ...source.meta, skeletonSummary: headings.join('\n').slice(0, 4500) || plain.slice(0, 2000) } };
+    declarations.length = mentions.length = 0;
+    opening = '';
+    stems = htmlLocations(catalogForSource(source, read(buildChunksForSource(plain))), raw, plain);
   }
-  return items;
+  const reviewExcerpt = [...declarations, ...mentions].slice(0, 8).sort((a, b) => a.chunkIndex - b.chunkIndex)
+    .map(row => (row.pageNum ? '<!-- page:' + row.pageNum + ' -->\n' : '') + row.text).join('\n');
+  return {
+    ...source,
+    content: undefined,
+    reviewExcerpt: reviewExcerpt || undefined,
+    [reviewCatalog]: { stems, opening },
+  };
 }
 
 export type ReviewInventory = ReturnType<typeof reviewInventory>;
@@ -437,6 +444,18 @@ export function reviewInventory(input: ReviewRequest) {
   const permitted = (n: number) => !selection.omitted.has(n)
     && (!selection.only || !selection.requested.size || selection.requested.has(n));
   const named = new Set([...namedSourceNumbers(docs, instructions)].filter(permitted));
+  const parts = new Map<number, string[]>();
+  for (const [i, mention] of selection.mentions.entries()) {
+    if (!permitted(mention.n)) continue;
+    const part = selection.text.slice(mention.end, selection.mentions[i + 1]?.start);
+    parts.set(mention.n, [...(parts.get(mention.n) ?? []), part]);
+  }
+  const common = questionRequest(selection.text);
+  const requests = docs.map((_, i) => {
+    const local = parts.get(i + 1);
+    if (local && selection.mentions.length > 1) return questionRequest(local.join('\n'));
+    if (local || (!parts.size && (!named.size || named.has(i + 1)))) return common;
+  });
   const priority = (i: number) =>
     Number(!docs[i]?.provenance || docs[i]?.provenance === 'user') * 2 + Number(named.has(i + 1));
   const hashes = docs.map((s) =>
@@ -450,8 +469,9 @@ export function reviewInventory(input: ReviewRequest) {
   });
   const entries = docs.map((source, index) => {
     const n = index + 1;
-    const raw = withoutReferences(source.content ?? source.reviewExcerpt ?? source.meta?.skeletonSummary ?? '');
-    const body = planningText(raw);
+    const catalog = source[reviewCatalog];
+    const raw = withoutReferences(source.content ?? source.reviewExcerpt ?? '');
+    const body = visibleText(raw);
     const owner = hashes[index] && originals.get(hashes[index]!);
     const alias = owner && owner !== n ? owner : undefined;
     const role = materialRole(source.title);
@@ -474,35 +494,28 @@ export function reviewInventory(input: ReviewRequest) {
     const stageOnly = stages.length > 0 && (intent.across || intent.relative || (!named.has(n) &&
       (intent.stages.length ? !stages.some(s => stageMatches(s, intent.stages)) : docs.length > 1)));
     const isScope = user && declared && !stageOnly && permitted(n);
-    const questions =
-      slides ||
-      role === '题目' ||
-      isScope ||
-      named.has(n) ||
-      source.meta?.hasExercises ||
-      numberedLine.test(body)
-        ? stems(
-            source.reviewExcerpt ? body + '\n' + (source.meta?.skeletonSummary ?? '') : body,
-            n,
-            source.content !== undefined,
-            slides,
-          )
-        : [];
+    const stems = !permitted(n) ? [] : catalog?.stems ?? (source.content === undefined ? []
+      : htmlLocations(catalogForSource(source, buildChunksForSource(body)), raw, body));
+    const request = requests[index];
+    const questions = stems.map((q, i) => ({ code: 'S' + n + 'Q' + (i + 1), ...q }))
+      .filter(q => !request?.omitted(q));
     const skeleton = body !== raw && !source.reviewExcerpt ? body.split('\n').filter(l => /^#+\s/.test(l)).join('\n') || body.slice(0,2000)
-      : planningText(source.meta?.skeletonSummary ?? '');
+      : visibleText(source.meta?.skeletonSummary ?? '');
     // Large documents expose only scope hits in reviewExcerpt. The outline
     // can identify a lecture, but must not contribute additional scope items.
     if (isScope && slides && source.reviewExcerpt && skeleton && !scope.teaching.length) {
       scope.teaching = scopePoints(skeleton.replace(/^p\.\d+ +/gm, ''), false, true).teaching;
     }
+    // The catalog is the only source of numbered rows. Cached headings
+    // may repeat a continuation, an answer, or a line no longer indexed.
+    const overview = stems.length && !(slides || body !== raw || stages.length > 0)
+      ? '' : skeleton || (!stems.length ? body.slice(0, 2000) : '');
     const summary = alias
       ? t('S' + n + ' 与 S' + alias + ' 内容相同，合并取材。', 'S' + n + ' duplicates S' + alias + '. Use it only once.')
-      : questions.length
-        ? [
-            ...questions.map((q) => [q.code, q.position, q.excerpt].filter(Boolean).join(' ')),
-            ...((slides || body !== raw || stages.length > 0) && skeleton ? [skeleton] : []),
-          ].join('\n')
-        : skeleton || body.slice(0, 2000);
+      : solutionSheet(source.title) ? '' : overview.split('\n').filter(line => {
+        const value = line.replace(/^p\.\d+\s+/, '');
+        return !question.test(value) && !answerMarker.test(value);
+      }).join('\n');
     return {
       n,
       alias,
@@ -515,13 +528,13 @@ export function reviewInventory(input: ReviewRequest) {
       scope,
       isScope,
       questions,
-      body,
+      body: catalog || body !== raw ? catalogBody(questions, catalog?.opening ?? body, body) : body,
       digest: {
         ...source,
         content: undefined,
         meta: {
           ...source.meta,
-          skeletonSummary: summary,
+          skeletonSummary: summary || source.title + '\n',
           hasExercises: questions.length > 0 || source.meta?.hasExercises,
         },
       },
@@ -570,41 +583,37 @@ export function reviewInventory(input: ReviewRequest) {
   const required = [...uniquePoints.values()]
     .filter((t) => !negatives.has(normalized(t.label)))
     .map((t, i) => ({ ...t, id: 'K' + (i + 1) }));
-  const digest = buildOutlineCorpusDigest(
-    entries.map(e => e.permitted ? e.digest : { title: t('不在读者选定范围', 'Outside the requested sources') }),
-    { focusDirective: input.focusDirective, title: input.title, goal: input.goal, explanationLanguage: input.explanationLanguage, totalBudgetChars: outlineBudget(docs.length) },
-  );
-  // The ordinary digest samples the beginning, middle and end of a long file.
-  // Reserve whole missing question rows across sheets, not just the first one.
-  const sheets = entries.filter(e => e.user && e.permitted && !e.alias && (e.named || e.role === '题目'))
-    .sort((a,b) => Number(b.named)-Number(a.named) || Number(answerFile.test(a.digest.title))-Number(answerFile.test(b.digest.title)));
-  const seen = new Set(digest.split('\n').filter(line=>/^S\d+Q\d+\s/.test(line)));
-  const queues = sheets.map(e => e.questions.map(q => [q.code,q.position,q.excerpt].filter(Boolean).join(' '))
-    .filter(row => !seen.has(row)));
-  const missedStems: string[] = [];
-  let room = 12000;
-  for (let i=0; room>0 && queues.some(rows=>i<rows.length); i++) {
-    for (const rows of queues) {
-      const row = rows[i];
-      if (!row || row.length+1>room) continue;
-      missedStems.push(row);
-      room -= row.length+1;
-    }
-  }
+  const sheets = entries.filter(e => e.permitted && !e.alias && e.questions.length)
+    .sort((a, b) => Number(b.named) - Number(a.named) || Number(b.user) - Number(a.user)
+      || Number(solutionSheet(a.digest.title)) - Number(solutionSheet(b.digest.title)));
   // References and search phrases stay in their source language. Localize
   // only the annotations shown to the planner.
   const reference = (ref: string) => ref === '读者' ? t('读者', 'Reader') : ref;
   const notes = [
     ...(intent.across ? [t('本次跨阶段复习。各阶段的范围与不考项都仅对该阶段生效，不得据此遗漏其他阶段。', 'This review spans periods. Apply local scope and exclusions only within their period.')] : []),
-    ...entries.filter(e => e.permitted && e.stageOnly && e.user && !e.alias).map(e =>
-      t('仅限相应阶段，不能限定全书 ', 'Stage-specific, not a course-wide limit ') + 'S' + e.n + ' · ' + e.digest.title),
     ...required.map((item) => item.id + ' · ' + reference(item.ref) + ' · ' + item.label),
     ...excluded.map((item) => t('排除 · ', 'Excluded · ') + reference(item.ref) + ' · ' + item.label),
     ...conflicts.map((item) => t('范围冲突，暂不列入必讲：', 'Conflicting scope, omit for now — ') + item),
-    ...missedStems,
-    ...scopeDocs.map((e) => t('范围原文 S', 'Original scope S') + e.n + t('：', ' — ') + e.body.slice(0, 2200)),
     ...entries.filter((e) => e.named).map((e) => t('读者点名 S', 'Requested source S') + e.n + ' · ' + e.digest.title),
-  ];
+    ...entries.filter(e => e.permitted && e.stageOnly && e.user && !e.alias).map(e =>
+      t('仅限相应阶段，不能限定全书 ', 'Stage-specific, not a course-wide limit ') + 'S' + e.n + ' · ' + e.digest.title),
+    ...scopeDocs.filter(e => !e.questions.length).map((e) => t('范围原文 S', 'Original scope S') + e.n + t('：', ' — ') + e.body.slice(0, 2200)),
+  ].join('\n').slice(0, 14000);
+  // Reserve question space even when every document has long stage notes.
+  // The corpus builder still allocates a heading to every source first.
+  const normal = outlineBudget(docs.length);
+  const room = Math.min(48_000, normal + 14_000) - notes.length - 4;
+  const reserve = Math.min(12_000, sheets.reduce((n, e) => n + e.questions.length * 200, 0));
+  const digest = buildOutlineCorpusDigest(
+    entries.map(e => e.permitted ? e.digest : { title: t('不在读者选定范围', 'Outside the requested sources') }),
+    { focusDirective: input.focusDirective, title: input.title, goal: input.goal,
+      explanationLanguage: input.explanationLanguage, totalBudgetChars: Math.min(normal, room - reserve) },
+  );
+  const questions = questionDigest(sheets.map(e => ({
+    named: e.named,
+    questions: e.questions,
+    requested: requests[e.n - 1]?.requested ?? (() => false),
+  })), room - digest.length);
   return {
     ...(input.explanationLanguage ? { explanationLanguage: input.explanationLanguage } : {}),
     entries,
@@ -615,6 +624,6 @@ export function reviewInventory(input: ReviewRequest) {
     required,
     excluded,
     conflicts,
-    digest: [notes.join('\n').slice(0, 14000), digest].filter(Boolean).join('\n\n'),
+    digest: [notes, questions, digest].filter(Boolean).join('\n\n'),
   };
 }
