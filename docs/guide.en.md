@@ -2,7 +2,7 @@
 
 [English home](../README.en.md) · [Run from source](#run-from-source) · [中文指南](guide.md)
 
-LeafBook 0.7.0 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
+LeafBook 0.7.1 supports English and Simplified Chinese. [Download an installer](../README.en.md#install-leafbook) or [run from source](#run-from-source).
 
 ## Choose your languages
 
@@ -158,7 +158,7 @@ Upgrading from 0.6.5 reuses existing semantic indexes. There is no need to impor
 
 ## Optional ChatGPT sign-in
 
-On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.7.0 uses component 0.3.4. Skip installation if sign-in already works.
+On Windows and macOS, eligible users can install a separate component under the [upstream noncommercial license](https://github.com/openai/sign-in-with-chatgpt-devkit/blob/0a36fefeb913055c8c7a1a29b63d82b96b2e841a/LICENSE). LeafBook 0.7.1 uses component 0.3.4. Skip installation if sign-in already works.
 
 1. Choose **ChatGPT sign-in**, then **Download component** to open the [component repository](https://github.com/Car1sK/sign-in-chatgpt-leafbook).
 2. Open `sign-in-chatgpt-leafbook-0.3.4.sb-login` and select **Download raw file**. Do not save the web page.
